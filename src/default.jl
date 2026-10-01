@@ -1375,9 +1375,7 @@ because a later solve on the same matrix can fall back to QR after this one used
                 getrs!('C', A.factors, A.ipiv, copy(dy))
             end
         elseif alg == Symbol(DefaultAlgorithmChoice.NormalCholeskyFactorization)
-            # The cacheval is `cholesky(AᴴA)`, not a factorization of `A`, so the adjoint
-            # solve is `A (AᴴA)⁻¹ dy` rather than `F' \ dy`. Same form
-            # `_NormalAdjointFactorizationReuse` uses for the explicit algorithm.
+            # the cacheval factorizes `AᴴA`, so the adjoint solve is `A (AᴴA)⁻¹ dy`
             quote
                 cache.A * (getproperty(cache.cacheval, $(Meta.quot(alg))) \ dy)
             end

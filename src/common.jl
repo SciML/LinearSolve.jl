@@ -358,6 +358,10 @@ end
 
 function Base.resize!(cache::LinearCache, i::Int)
     resize_cacheval!(cache, cache.cacheval, i)
+    # `b` and `u` may have been resized in place, bypassing the release in `setproperty!`
+    if cache.scratch !== nothing && length(cache.scratch) != i
+        setfield!(cache, :scratch, nothing)
+    end
     setfield!(cache, :isfresh, true)
     return cache
 end

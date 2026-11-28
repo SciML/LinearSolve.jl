@@ -225,6 +225,27 @@ end
     @test cache.scratch === nothing
 end
 
+@testset "resize! after an in-place shrink releases the temporary" begin
+    precs = (A, p) -> (Diagonal(Vector(diag(A))), I)
+    cache = init(
+        LinearProblem(A1, copy(b1)), KrylovJL_GMRES(; precs, warm_start = WarmStart.Hegedus);
+        abstol = tol, reltol = tol
+    )
+    solve!(cache)
+    solve!(cache)
+    @test length(cache.scratch) == n
+    resize!(cache, n)
+    @test length(cache.scratch) == n
+    cache.A = A1[1:2, 1:2]
+    # in place, so `b` is never reassigned
+    resize!(cache.b, 2) .= 0
+    resize!(cache.u, 2) .= 0
+    resize!(cache, 2)
+    @test cache.scratch === nothing
+    @test iszero(solve!(cache).u)
+    @test cache.scratch === nothing
+end
+
 @testset "partitioned right-hand side whose layout changes" begin
     function copy_flat!(w, v, u, p, t)
         for i in 1:5

@@ -577,15 +577,15 @@ const _HEGEDUS_MAX_RESIDUAL_RATIO = 0.5
 const _HEGEDUS_MIN_COSINE = sqrt(1 - _HEGEDUS_MAX_RESIDUAL_RATIO^2)
 
 # `cache.scratch`, allocated on first use and again when the size of `b` changes. `nothing`
-# unless `b` and `u` are dense vectors of one type and shape: `axes` does not describe the
-# layout of partitioned and other non-dense arrays.
+# unless `b` and `u` are `Vector`s of one type and size: other arrays, such as partitioned
+# or device arrays, take the allocating path.
 function _krylov_scratch!(cache)
     b, u = cache.b, cache.u
-    (b isa DenseVector && typeof(u) === typeof(b) && axes(u) == axes(b)) || return nothing
+    (b isa Vector && typeof(u) === typeof(b) && axes(u) == axes(b)) || return nothing
     scratch = cache.scratch
     scratch !== nothing && axes(scratch) == axes(b) && return scratch
     scratch = similar(b)
-    scratch isa typeof(b) && setfield!(cache, :scratch, scratch)
+    setfield!(cache, :scratch, scratch)
     return scratch
 end
 

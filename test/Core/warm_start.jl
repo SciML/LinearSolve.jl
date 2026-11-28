@@ -1,6 +1,6 @@
 using LinearSolve, LinearAlgebra, SparseArrays, Test
 using LinearSolve.Krylov
-using RecursiveArrayTools, SciMLOperators
+using JLArrays, RecursiveArrayTools, SciMLOperators
 
 n = 100
 A1 = spdiagm(
@@ -244,6 +244,29 @@ end
     @test cache.scratch === nothing
     @test iszero(solve!(cache).u)
     @test cache.scratch === nothing
+end
+
+@testset "device right-hand side takes the allocating fallback: $mode" for mode in
+    (WarmStart.Previous, WarmStart.Hegedus)
+
+    # JLArray is a CPU-backed `DenseVector`; this does not exercise GPU hardware
+    @test JLArray <: DenseArray
+    A = Matrix(A1)
+    P = Diagonal(diag(A))
+    precs = (A, p) -> (Diagonal(JLArray(diag(P))), I)
+    cache = init(
+        LinearProblem(JLArray(A), JLArray(b2)), KrylovJL_GMRES(; precs, warm_start = mode);
+        abstol = tol, reltol = tol
+    )
+    cold_iters = solve!(cache).iters
+    # close enough to `b2` for the Hegedüs guess to be accepted
+    b3 = b2 .+ 0.1 .* cos.(1:n)
+    cache.b = JLArray(b3)
+    sol = solve!(cache)
+    @test cache.scratch === nothing
+    @test sol.iters < cold_iters
+    @test Array(sol.u) ≈ A \ b3
+    @test norm(P \ (b3 - A * Array(sol.u))) <= tol + tol * norm(P \ b3) + 100 * eps() * norm(P \ b3)
 end
 
 @testset "partitioned right-hand side whose layout changes" begin

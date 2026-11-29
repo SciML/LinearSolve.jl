@@ -1045,14 +1045,35 @@ function SciMLBase.solve(prob::StaticLinearProblem, args...; kwargs...)
     return SciMLBase.solve(prob, nothing, args...; kwargs...)
 end
 
+@inline __static_formula_scale_ok(x, n) = true
+
+@inline function __static_formula_scale_ok(x::T, n) where {T <: Union{Float16, Float32, Float64}}
+    # Each term in the determinant and numerator contains n factors. Bound
+    # nonzero factors away from underflow and leave headroom for the sums.
+    lo = ldexp(one(T), cld(exponent(floatmin(T)), n))
+    hi = ldexp(one(T), fld(exponent(floatmax(T)), n) - 2)
+    return iszero(x) || lo <= abs(x) <= hi
+end
+
+@inline function __static_formula_scale_ok(x::Complex, n)
+    return __static_formula_scale_ok(real(x), n) && __static_formula_scale_ok(imag(x), n)
+end
+
 @inline function __static_small_ldiv(A, b)
     u = A \ b
-    all(isfinite, u) && return u, true
+    finite_u = all(isfinite, u)
+    n = size(A, 1)
+    scale_ok = x -> __static_formula_scale_ok(x, n)
+    if finite_u && (n <= 1 || (all(scale_ok, A) && all(scale_ok, b)))
+        return u, true
+    end
+
+    finite_inputs = all(isfinite, A) && all(isfinite, b)
+    finite_u && !finite_inputs && return u, true
 
     F = lu(A, check = false)
     ok = LinearAlgebra.issuccess(F)
-    # The small direct formulas can overflow or underflow intermediate products.
-    if ok && all(isfinite, A) && all(isfinite, b)
+    if ok && finite_inputs
         u = F \ b
     end
     return u, ok

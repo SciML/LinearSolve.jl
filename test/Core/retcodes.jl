@@ -367,3 +367,26 @@ end
         end
     end
 end
+
+@testset "Independently scaled static one-shot solves" begin
+    I2 = SA[1.0 0.0; 0.0 1.0]
+    P3 = SA[0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 1.0]
+    b = MVector(1.0, 2.0)
+    X = SA[1.0 4.0; 2.0 5.0; 3.0 6.0]
+
+    for (A, rhs, expected) in (
+            (1.0e155 * I2, b, b / 1.0e155),
+            (1.0e-155 * I2, b, b / 1.0e-155),
+            (1.0e200 * I2, b, b / 1.0e200),
+            (1.0e-160 * I2, b, b / 1.0e-160),
+            (1.0e-100 * I2, 1.0e-240 * b, 1.0e-140 * b),
+            (1.0e105 * P3, P3 * X, X / 1.0e105),
+            (1.0e-106 * P3, P3 * X, X / 1.0e-106),
+        )
+        prob = LinearProblem(MMatrix(A), rhs)
+        for sol in (solve(prob), solve(prob, GESVFactorization()))
+            @test sol.retcode == ReturnCode.Success
+            @test all(isapprox.(sol.u, expected; rtol = 8 * eps(), atol = 0))
+        end
+    end
+end

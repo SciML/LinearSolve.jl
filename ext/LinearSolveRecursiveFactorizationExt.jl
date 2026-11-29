@@ -217,6 +217,27 @@ function pad!(P, A)
     return P
 end
 
+function LinearSolve._init_solution_buffer(::ButterflyFactorization, prob, A, b, u0)
+    # Use a replaceable vector in the precision needed by both forward and adjoint solves.
+    # Check the original inputs, since the cache may already hold private copies.
+    T = promote_type(eltype(A), eltype(b))
+    n = size(A, 2)
+    if u0 isa Vector{T} && length(u0) == n &&
+            !Base.mightalias(u0, prob.A) && !Base.mightalias(u0, prob.b)
+        return u0
+    end
+    return zeros(T, n)
+end
+
+function LinearSolve._store_solution!(cache, ::ButterflyFactorization, result)
+    u = cache.u
+    if axes(u) != axes(result) || Base.mightalias(u, cache.A) || Base.mightalias(u, cache.b)
+        u = similar(u, length(result))
+        cache.u = u
+    end
+    return copyto!(u, result)
+end
+
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::ButterflyFactorization;
         kwargs...
@@ -241,7 +262,7 @@ function SciMLBase.solve!(
     end
 
     workspace, F = cache.cacheval
-    (; b, U, V, tmp, out) = workspace
+    (; b, U, V, tmp) = workspace
     b[1:M] .= cache_b
     b[(M + 1):end] .= 0
     mul!(tmp, U', b)
@@ -250,12 +271,7 @@ function SciMLBase.solve!(
     TriangularSolve.ldiv!(F, tmp, thread)
 
     mul!(b, V, tmp)
-    out .= @view b[1:M]
-    u = if cache.u isa Array && size(cache.u) == size(out) && eltype(cache.u) == eltype(out)
-        copyto!(cache.u, out)
-    else
-        out
-    end
+    u = LinearSolve._store_solution!(cache, alg, view(b, 1:M))
     return SciMLBase.build_linear_solution(alg, u, nothing, nothing)
 end
 

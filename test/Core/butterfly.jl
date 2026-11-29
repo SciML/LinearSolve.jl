@@ -87,6 +87,44 @@ end
     @test init(LinearProblem(A, rand(8)), ButterflyFactorization()).A === A
 end
 
+@testset "Default aliasing for a matrix view" begin
+    parent = 2 * Matrix{Float64}(I, 8, 8)
+    A = @view parent[1:6, 1:6]
+    cache = init(LinearProblem(A, ones(6)), ButterflyFactorization())
+    @test solve!(cache).u ≈ fill(0.5, 6)
+    @test cache.A isa Matrix{Float64}
+    cache.A = 4 * Matrix{Float64}(I, 6, 6)
+    @test solve!(cache).u ≈ fill(0.25, 6)
+end
+
+@testset "Solution destination shares caller storage: $input" for input in (:A, :b)
+    A = fill(2.0, 1, 1)
+    b = [1.0]
+    u0 = input === :A ? vec(A) : b
+    cache = init(
+        LinearProblem(A, b; u0), ButterflyFactorization();
+        alias = LinearAliasSpecifier(alias_A = false, alias_b = false)
+    )
+    for adjoint in (false, false, true)
+        @test solve!(cache; adjoint).u ≈ [0.5]
+        @test A == fill(2.0, 1, 1)
+        @test b == [1.0]
+    end
+end
+
+@testset "Replacement destination shares cached storage: $input, adjoint = $adjoint" for
+    input in (:A, :b), adjoint in (false, true)
+
+    A = fill(2.0, 1, 1)
+    b = [1.0]
+    cache = init(LinearProblem(A, b), ButterflyFactorization())
+    solve!(cache)
+    cache.u = input === :A ? vec(cache.A) : cache.b
+    @test solve!(cache; adjoint).u ≈ [0.5]
+    @test cache.A == fill(2.0, 1, 1)
+    @test cache.b == [1.0]
+end
+
 @testset "Padding as in RecursiveFactorization: n = $n" for n in (5, 6, 7)
     pad! = Base.get_extension(LinearSolve, :LinearSolveRecursiveFactorizationExt).pad!
     A = rand(n, n)
@@ -99,6 +137,13 @@ end
     A = 1.0e-40 * Matrix{Float64}(I, 8, 8)
     sol = solve(LinearProblem(A, ones(Float32, 8)), ButterflyFactorization())
     @test sol.u ≈ fill(1.0e40, 8)
+    cache = init(LinearProblem(A, ones(Float32, 8)), ButterflyFactorization())
+    for adjoint in (false, true)
+        u = solve!(cache; adjoint).u
+        @test u === cache.u
+        @test all(isfinite, u)
+        @test u ≈ fill(1.0e40, 8)
+    end
 
     cache = init(LinearProblem(Matrix{Float64}(I, 8, 8), ones(8)), ButterflyFactorization())
     solve!(cache)
@@ -107,6 +152,23 @@ end
 
     prob = LinearProblem(Matrix{Float64}(I, 8, 8), ones(8); u0 = zero(SVector{8, Float64}))
     @test solve(prob, ButterflyFactorization()).u ≈ ones(8)
+end
+
+@testset "Public solves after resize: n = $n to $m" for (n, m) in ((6, 8), (8, 6))
+    cache = init(LinearProblem(2 * Matrix{Float64}(I, n, n), ones(n)), ButterflyFactorization())
+    solve!(cache)
+    A = 4 * Matrix{Float64}(I, m, m)
+    A[1, 2] = 1
+    b = ones(m)
+    reinit!(cache; A, b)
+    u = solve!(cache).u
+    @test u === cache.u
+    @test length(u) == m
+    @test u ≈ A \ b
+    u = solve!(cache; adjoint = true).u
+    @test u === cache.u
+    @test length(u) == m
+    @test u ≈ A' \ b
 end
 
 # `n = 102` is padded to 104. A new workspace would allocate several matrices.

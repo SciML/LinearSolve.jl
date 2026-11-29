@@ -890,19 +890,60 @@ end
         A = T[1 2; 2 4]
         b1 = T[1, 2]
         b2 = T[3, 6]
-        ref1 = qr(A, ColumnNorm()) \ b1
-        ref2 = qr(A, ColumnNorm()) \ b2
+        ref1 = T[1, 2] / 5
+        ref2 = T[3, 6] / 5
 
         cache = init(LinearProblem(copy(A), copy(b1)))
         sol1 = solve!(cache)
         @test sol1.retcode === ReturnCode.Success
         @test cache.cacheval.fell_back_to_qr
         @test sol1.u ≈ ref1
+        x1 = copy(sol1.u)
+        g = T[1, 0]
+        cache.b = g
+        y = solve!(cache; adjoint = true).u
+        @test dot(g, x1) ≈ dot(y, b1)
+        fact = cache.cacheval.QRFactorizationPivoted
 
         cache.b = copy(b2)
         sol2 = solve!(cache)
         @test sol2.retcode === ReturnCode.Success
         @test sol2.u ≈ ref2
+        @test cache.cacheval.QRFactorizationPivoted === fact
+    end
+
+    @testset "default QR fallback with a zero column" begin
+        sol = solve(LinearProblem(BigFloat[1 0; 2 0], BigFloat[1, 2]))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ BigFloat[1, 0]
+    end
+
+    @testset "pivoted QR with complex, batched right-hand sides" begin
+        T = Complex{BigFloat}
+        A = T[1 im 2; 2 2im 4]
+        b = T[1 im; 2 0]
+        for alg in (QRFactorization(ColumnNorm()), nothing)
+            sol = solve(LinearProblem(copy(A), copy(b)), alg)
+            @test sol.retcode === ReturnCode.Success
+            @test sol.u ≈ T[1, -im, 2] * transpose(T[1, T(im) / 5]) / 6
+        end
+
+        zero_sol = solve(LinearProblem(zeros(T, size(A)), b), QRFactorization(ColumnNorm()))
+        @test zero_sol.retcode === ReturnCode.Success
+        @test iszero(zero_sol.u)
+    end
+
+    @testset "explicit pivoted QR adjoint" begin
+        T = Complex{BigFloat}
+        A = T[1 im; 2 2im]
+        b = T[1, 2]
+        g = T[1 + im, 2]
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        x = copy(solve!(cache).u)
+        cache.b = g
+        y = solve!(cache; adjoint = true).u
+        @test x ≈ T[1, -im] / 2
+        @test dot(g, x) ≈ dot(y, b)
     end
 
     @testset "QRFactorization on $T" for T in (Float16, ComplexF16, BigFloat, Complex{BigFloat})
@@ -916,11 +957,14 @@ end
             @test sol.u ≈ ref
         end
 
-        Av = view(T[4 1 0; 1 3 0; 0 0 1], 1:2, 1:2)
-        for piv in (NoPivot(), ColumnNorm())
-            solv = solve(LinearProblem(copy(Av), copy(b)), QRFactorization(piv))
+        for piv in (NoPivot(), ColumnNorm()), inplace in (true, false)
+            Av = view(T[4 1 0; 1 3 0; 0 0 1], 1:2, 1:2)
+            alias = LinearAliasSpecifier(alias_A = true)
+            cache = init(LinearProblem(Av, copy(b)), QRFactorization(piv, inplace); alias)
+            @test cache.A === Av
+            solv = solve!(cache)
             @test solv.retcode === ReturnCode.Success
-            @test solv.u ≈ qr(Av, piv) \ b
+            @test solv.u ≈ T[1, 7] / 11
         end
 
         Atall = T[4 1; 1 3; 2 1]

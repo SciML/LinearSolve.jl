@@ -106,7 +106,51 @@ function _check_residual_safety(
     return nothing
 end
 
-_ldiv!(x, A, b) = ldiv!(x, A, b)
+_rank_aware_qr(F) = false
+_rank_aware_qr(::LinearAlgebra.QRPivoted{T, A}) where {T, A} =
+    !(T <: BLASELTYPES || A <: GPUArraysCore.AnyGPUArray)
+
+function _ldiv!(x, A, b)
+    _rank_aware_qr(A) && return copyto!(x, _generic_pivoted_qr_solve(A, b))
+    return ldiv!(x, A, b)
+end
+
+function _generic_pivoted_qr_row_space(F)
+    R = F.R
+    k, n = size(R)
+    k == 0 && return (0, R, nothing)
+    tol = k * eps(real(float(eltype(R)))) * abs(R[1, 1])
+    r = something(findfirst(i -> abs(R[i, i]) <= tol, 1:k), k + 1) - 1
+    # Factoring Rᵣ' gives orthogonal coordinates in the retained row space.
+    G = 0 < r < n ? qr(adjoint(view(R, 1:r, :))) : nothing
+    return (r, R, G)
+end
+
+function _generic_pivoted_qr_solve(F, b)
+    size(b, 1) == size(F, 1) || throw(DimensionMismatch("right-hand side has the wrong number of rows"))
+    r, R, G = _generic_pivoted_qr_row_space(F)
+    T = promote_type(eltype(F), eltype(b))
+    r == 0 && return zeros(T, size(F, 2), size(b)[2:end]...)
+    c = selectdim(F.Q' * b, 1, 1:r)
+    xp = G === nothing ? UpperTriangular(R) \ c : G.Q * (UpperTriangular(G.R)' \ c)
+    return selectdim(xp, 1, invperm(F.p))
+end
+
+function _generic_pivoted_qr_adjoint_solve(F, b)
+    size(b, 1) == size(F, 2) || throw(DimensionMismatch("right-hand side has the wrong number of rows"))
+    r, R, G = _generic_pivoted_qr_row_space(F)
+    T = promote_type(eltype(F), eltype(b))
+    z = zeros(T, size(F, 1), size(b)[2:end]...)
+    r == 0 && return z
+    bp = selectdim(b, 1, F.p)
+    c = G === nothing ? UpperTriangular(R)' \ bp :
+        UpperTriangular(G.R) \ selectdim(G.Q' * bp, 1, 1:r)
+    copyto!(selectdim(z, 1, 1:r), c)
+    return F.Q * z
+end
+
+_factorization_adjoint_solve(F, b) =
+    _rank_aware_qr(F) ? _generic_pivoted_qr_adjoint_solve(F, b) : F' \ b
 
 @static if VERSION < v"1.11"
     # Julia 1.10 solves with these through `reshape(x, n, 1)` or `view(x, 1:n, :)`, which
@@ -174,9 +218,10 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
     return x
 end
 
-_ldiv!(x, A, b::SVector) = (x .= A \ b)
-_ldiv!(::SVector, A, b::SVector) = (A \ b)
-_ldiv!(::SVector, A, b) = (A \ b)
+_factorization_solve(A, b) = _rank_aware_qr(A) ? _generic_pivoted_qr_solve(A, b) : A \ b
+_ldiv!(x, A, b::SVector) = (x .= _factorization_solve(A, b))
+_ldiv!(::SVector, A, b::SVector) = _factorization_solve(A, b)
+_ldiv!(::SVector, A, b) = _factorization_solve(A, b)
 
 function _direct_lu_factorize! end
 function _direct_lu_solve! end
@@ -1053,6 +1098,9 @@ function do_factorization(alg::QRFactorization, A, b, u)
     return fact
 end
 
+_qr_with_storage(F::LinearAlgebra.QR, A) = LinearAlgebra.QR(A, F.τ)
+_qr_with_storage(F::LinearAlgebra.QRPivoted, A) = LinearAlgebra.QRPivoted(A, F.τ, F.p)
+
 function init_cacheval(
         alg::QRFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
@@ -1075,6 +1123,11 @@ function init_cacheval(
             eltype(A_) <: Union{Float64, ComplexF64} &&
             return qr(similar(A_, 1, 1))
         return nothing
+    end
+    if alg.inplace && A_ isa SubArray && !(eltype(A_) <: BLASELTYPES) &&
+            ArrayInterface.can_setindex(typeof(A_))
+        # The first solve fills the factors in the view; initialization must leave it intact.
+        return _qr_with_storage(qr!(S, alg.pivot), A_)
     end
     return qr(S, alg.pivot)
 end

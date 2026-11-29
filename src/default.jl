@@ -1283,9 +1283,8 @@ forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+`Aᴴ λ = dy`. Generic pivoted QR uses the same retained row space as the
+forward solve. The other dense paths factor the adjoint of the backed-up `A`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1296,6 +1295,8 @@ forward solve is already the minimum-norm least-squares one).
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if cache.A isa DenseMatrix
+        pivoted = cv.QRFactorizationPivoted
+        _rank_aware_qr(pivoted) && return _generic_pivoted_qr_adjoint_solve(pivoted, dy)
         A = cv.A_backup
         Aq = adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1320,6 +1321,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, dy)
     end
     if F isa LinearAlgebra.QRPivoted
+        _rank_aware_qr(F) && return _generic_pivoted_qr_adjoint_solve(F, dy)
         return qr(adjoint(convert(AbstractMatrix, cache.A)), _qr_fallback_pivot(cache.A)) \ dy
     end
     return adjoint(F) \ dy
@@ -1356,6 +1358,10 @@ end
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.QRFactorizationPivoted)
+            quote
+                _factorization_adjoint_solve(getproperty(cache.cacheval, $(Meta.quot(alg))), dy)
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,
@@ -1369,7 +1375,6 @@ end
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,
-                    DefaultAlgorithmChoice.QRFactorizationPivoted,
                     DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
                 )
             )

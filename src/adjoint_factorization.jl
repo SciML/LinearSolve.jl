@@ -175,7 +175,7 @@ function _adjoint_factorization_solve(
         alg, cacheval, A, b
     )
     factorization = _cache_factorization(alg, cacheval)
-    return factorization === nothing ? nothing : factorization' \ b
+    return factorization === nothing ? nothing : _factorization_adjoint_solve(factorization, b)
 end
 
 function _adjoint_factorization_solve(

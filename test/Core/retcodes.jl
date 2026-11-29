@@ -420,11 +420,72 @@ end
 end
 
 @testset "Static one-shot default output buffer" begin
-    A = MMatrix(SA[2.0 1.0; 1.0 3.0])
-    b = MVector(1.0, 2.0)
-    u0 = [99.0, 99.0]
-    sol = solve(LinearProblem(A, b; u0))
-    @test sol.retcode == ReturnCode.Success
-    @test sol.u === u0
-    @test u0 ≈ [0.2, 0.6]
+    A = SA[2.0 1.0; 1.0 3.0]
+    b = SA[1.0, 2.0]
+    for (mat, rhs) in ((MMatrix(A), MVector(b)), (MMatrix(A), b), (A, b))
+        u0 = [99.0, 99.0]
+        sol = solve(LinearProblem(mat, rhs; u0))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.2, 0.6]
+        @test (sol.u === u0) == (mat isa MMatrix)
+        if mat isa SMatrix
+            @test sol.u isa SVector
+            @test u0 == [99.0, 99.0]
+        end
+    end
+end
+
+@testset "Small static one-shot formula input classes" begin
+    d = Int64(2)^32 + 1
+    large = Int64(2)^53
+    q = 1 // d
+    near = nextfloat(1.0)
+    C = SA[1.1 1.15; nextfloat(1.1) 1.15]
+    c = C[:, 2] - C[:, 1]
+    for (A, b, B, expected, expected_batch) in (
+                (SA[2.0;;], SA[1.0], SA[1.0 3.0], SA[0.5], SA[0.5 1.5]),
+                (SA[1.0e300;;], SA[1.0e300], SA[1.0e300 0.0], SA[1.0], SA[1.0 0.0]),
+                (SA[d 0; 0 d], SA[d, 2d], SA[d 3d; 2d 4d], SA[1.0, 2.0], SA[1.0 3.0; 2.0 4.0]),
+                (SA[d 0; 0 d], SA[1, 2], SA[1 3; 2 4], SA[1.0, 2.0] / d, SA[1.0 3.0; 2.0 4.0] / d),
+                (SA[large large; large (large + 1)], SA[large, large + 1], SA[large large; large (large + 1)], SA[0.0, 1.0], SA[1.0 0.0; 0.0 1.0]),
+                (SA[q 0; 0 q], SA[q, 2q], SA[q 3q; 2q 4q], SA[1.0, 2.0], SA[1.0 3.0; 2.0 4.0]),
+                (SA[1.0 1.0; 1.0 near], SA[2.0, 2.0], SA[2.0 2.0; 2.0 2near], SA[2.0, 0.0], SA[2.0 0.0; 0.0 2.0]),
+                (C, c, hcat(c, -c), SA[-1.0, 1.0], SA[-1.0 1.0; 1.0 -1.0]),
+                (1.0f20 * SA[1.0f0 0.0f0; 0.0f0 1.0f0], SA[1.0f0, 2.0f0], SA[1.0f0 2.0f0; 2.0f0 1.0f0], SA[1.0f-20, 2.0f-20], SA[1.0f-20 2.0f-20; 2.0f-20 1.0f-20]),
+            ), (rhs, target) in ((MVector(b), expected), (B, expected_batch))
+        prob = LinearProblem(MMatrix(A), rhs)
+        for alg in (nothing, GESVFactorization())
+            @testset "$(size(A)), $(typeof(rhs)), $(typeof(alg))" begin
+                sol = solve(prob, alg)
+                @test sol.retcode == ReturnCode.Success
+                @test size(sol.u) == size(rhs)
+                @test all(isapprox.(sol.u, target; rtol = 8 * eps(eltype(target)), atol = 0))
+            end
+        end
+    end
+
+    for (a, b, expected_default, expected_gesv) in (
+                (0.0, 1.0, ReturnCode.Success, ReturnCode.Failure),
+                (0.0, Inf, ReturnCode.APosterioriSafetyFailure, ReturnCode.APosterioriSafetyFailure),
+                (1.0e300, 1.0e-100, ReturnCode.APosterioriSafetyFailure, ReturnCode.APosterioriSafetyFailure),
+                (1.0e-300, 1.0e100, ReturnCode.APosterioriSafetyFailure, ReturnCode.APosterioriSafetyFailure),
+            ), rhs in (MVector(b), SA[b a])
+        prob = LinearProblem(MMatrix(SA[a;;]), rhs)
+        for (alg, expected) in ((nothing, expected_default), (GESVFactorization(), expected_gesv))
+            @testset "Scalar $a, $(typeof(rhs)), $(typeof(alg))" begin
+                sol = solve(prob, alg)
+                @test sol.retcode == expected
+                @test size(sol.u) == size(rhs)
+                iszero(a) && @test all(iszero, sol.u)
+            end
+        end
+    end
+
+    prob = LinearProblem(SA[1.0e308 1.0e308; 1.0e308 1.0e308], SA[1.0, 1.0])
+    @test solve(prob).retcode == ReturnCode.Failure
+    @test solve(prob, GESVFactorization()).retcode == ReturnCode.Failure
+
+    prob = LinearProblem(MMatrix(SA[0.0;;]), SA[1.0 2.0; 3.0 4.0])
+    @test_throws DimensionMismatch solve(prob)
+    @test_throws DimensionMismatch solve(prob, GESVFactorization())
 end

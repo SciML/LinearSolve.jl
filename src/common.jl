@@ -1061,6 +1061,7 @@ end
 
 __static_retry_eltype(::Type{T}) where {T} = T
 __static_retry_eltype(::Type{T}) where {T <: Union{Float16, Float32, Float64}} = Rational{BigInt}
+__static_retry_eltype(::Type{<:Rational}) = Rational{BigInt}
 __static_retry_eltype(::Type{Complex{T}}) where {T} = Complex{__static_retry_eltype(T)}
 
 __static_residual_abs(x) = abs(x)
@@ -1082,30 +1083,82 @@ function __static_scaled_residual_ok(A, b, u, tol)
     return true
 end
 
-@noinline function __static_retry_ldiv(A, b, u)
+__static_rounding_ok(x, y, tol) = abs(x - y) <= tol * abs(x)
+function __static_rounding_ok(x::Complex, y::Complex, tol)
+    return __static_rounding_ok(real(x), real(y), tol) &&
+        __static_rounding_ok(imag(x), imag(y), tol)
+end
+
+@noinline function __static_retry_ldiv(A, b, u, require_exact = false)
     T = promote_type(eltype(A), eltype(b), eltype(u))
     W = __static_retry_eltype(T)
+    require_exact && W === T && return u, ReturnCode.APosterioriSafetyFailure
     # Exact promotion on the exceptional IEEE path protects both the pivot
     # reciprocal and LU updates across the full input exponent range.
     Aw, bw = W === T ? (A, b) : (Matrix{W}(A), Array{W}(b))
     F = lu(Aw, RowMaximum(); check = false)
     LinearAlgebra.issuccess(F) || return u, ReturnCode.Failure
 
-    u = convert(typeof(u), F \ bw)
+    x = F \ bw
+    u = try
+        convert(typeof(u), x)
+    catch err
+        (err isa InexactError || err isa OverflowError) || rethrow()
+        return u, ReturnCode.APosterioriSafetyFailure
+    end
     all(isfinite, u) || return u, ReturnCode.APosterioriSafetyFailure
     R = real(eltype(u))
     tol = convert(real(W), applicable(eps, R) ? 8 * eps(R) : zero(R))
     uw = W === T ? u : Array{W}(u)
+    if W !== T && !all(((x, y),) -> __static_rounding_ok(x, y, tol), zip(x, uw))
+        return u, ReturnCode.APosterioriSafetyFailure
+    end
     ok = __static_scaled_residual_ok(Aw, bw, uw, tol)
     return u, ok ? ReturnCode.Success : ReturnCode.APosterioriSafetyFailure
 end
 
+@inline function __static_formula_cancellation_ok(A, b, u, n)
+    n <= 1 && return true
+    # Column maxima bound the products in Cramer's rule, up to n! terms.
+    # Retry when either the determinant or a numerator is small relative to
+    # its product bound, even if the computed solution has a small residual.
+    scales = ntuple(j -> maximum(abs, A[:, j]), n)
+    ratio = abs(LinearAlgebra.det(A)) / prod(scales)
+    isfinite(ratio) && ratio >= 1 / 32 || return false
+    for j in axes(b, 2)
+        rhs_scale = maximum(abs, b[:, j])
+        iszero(rhs_scale) && continue
+        for i in axes(A, 2)
+            abs(u[i, j]) * scales[i] * ratio >= rhs_scale / 32 || return false
+        end
+    end
+    return true
+end
+
 @inline function __static_small_ldiv(A, b)
-    u = A \ b
-    finite_u = all(isfinite, u)
     n = size(A, 1)
-    scale_ok = x -> __static_formula_scale_ok(x, n)
-    if finite_u && (n <= 1 || (all(scale_ok, A) && all(scale_ok, b)))
+    size(b, 1) == n || throw(DimensionMismatch("right-hand side must have $n rows"))
+    Aw, bw, _ = __promote_int_arrays(A, b, nothing)
+    if n == 1 && iszero(Aw[1])
+        retcode = all(isfinite, bw) ? ReturnCode.Failure : ReturnCode.APosterioriSafetyFailure
+        return zero(bw) / oneunit(eltype(Aw)), retcode
+    end
+
+    # For scalars, apply a range check to division as well as multiplication.
+    scale_ok = x -> __static_formula_scale_ok(x, max(n, 2))
+    rounded_inputs = (A !== Aw && A != Aw) || (b !== bw && b != bw)
+    bounded_rational = any(T -> T <: Rational && T !== Rational{BigInt}, (real(eltype(Aw)), real(eltype(bw))))
+    if rounded_inputs || bounded_rational || !all(scale_ok, Aw) || !all(scale_ok, bw)
+        u = zero(bw) / oneunit(eltype(Aw))
+        all(isfinite, A) && all(isfinite, b) || return u, ReturnCode.APosterioriSafetyFailure
+        return __static_retry_ldiv(A, b, u, rounded_inputs)
+    end
+
+    u = Aw \ bw
+    R = real(eltype(u))
+    tol = applicable(eps, R) ? 8 * eps(R) : zero(R)
+    if all(isfinite, u) && __static_scaled_residual_ok(Aw, bw, u, tol) &&
+            __static_formula_cancellation_ok(Aw, bw, u, n)
         return u, ReturnCode.Success
     end
 
@@ -1128,6 +1181,13 @@ function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where 
     if N <= 3
         u, retcode = __static_small_ldiv(A, b)
         retcode !== ReturnCode.Failure && return u, retcode
+        # A zero scalar has the zero minimum-norm solution, including for batches.
+        N == 1 && return u, ReturnCode.Success
+        # An unscaled SVD can itself overflow or underflow on these inputs.
+        scale_ok = x -> __static_formula_scale_ok(x, N)
+        all(scale_ok, A) && all(scale_ok, b) || return u, retcode
+        u = svd(A) \ b
+        return u, all(isfinite, u) ? ReturnCode.Success : ReturnCode.APosterioriSafetyFailure
     else
         F = lu(A, check = false)
         if LinearAlgebra.issuccess(F)
@@ -1161,7 +1221,11 @@ function SciMLBase.solve(
         alg::Nothing, args...; kwargs...
     )
     u, retcode = __static_default_ldiv(prob.A, prob.b)
-    retcode === ReturnCode.Success && prob.u0 isa AbstractArray{eltype(u)} && ArrayInterface.can_setindex(typeof(prob.u0)) && axes(prob.u0) == axes(u) && (u = copyto!(prob.u0, u))
+    if prob.A isa MMatrix && retcode === ReturnCode.Success &&
+            prob.u0 isa AbstractArray{eltype(u)} && ArrayInterface.can_setindex(typeof(prob.u0)) &&
+            axes(prob.u0) == axes(u)
+        u = copyto!(prob.u0, u)
+    end
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing; retcode
     )
@@ -1191,9 +1255,8 @@ function SciMLBase.solve(
         # The static analog of the dense `gesv` driver: a one-shot
         # factorize-and-solve whose singular failures are reported through the
         # return code — no SVD rescue (that is the default algorithm's
-        # behavior, which gesv semantics do not include). Uses the direct
-        # small-size formulas, so this is the fastest explicit static
-        # algorithm at small N.
+        # behavior, which gesv semantics do not include). Small systems use
+        # the direct formula when it passes the numerical checks.
         u, retcode = __static_gesv_ldiv(prob.A, prob.b)
         if retcode !== ReturnCode.Success
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)

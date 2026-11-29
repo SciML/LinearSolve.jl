@@ -375,7 +375,18 @@ end
 
 _check_reinit_problem_sizes(cache::LinearCache, A, b) = _check_linear_problem_sizes(A, b)
 _reinit_problem_rows(cache::LinearCache, A) = _problem_rows(A)
-_check_reinit_b_size(cache::LinearCache, b) = _check_cache_assignment_size(cache, :b, b)
+
+function _check_reinit_b_size(cache::LinearCache, b)
+    if getfield(cache, :resize_state) != 0
+        return _check_cache_assignment_size(cache, :b, b)
+    end
+    m, n = _cache_problem_size(cache)
+    rows = _problem_rows(b)
+    (rows == m || rows == n) || throw(
+        DimensionMismatch("`b` has $rows rows, but `A` has size $(m)x$(n).")
+    )
+    return nothing
+end
 
 @inline function _complete_cache_resize!(cache::LinearCache, name::Symbol, x)
     return _complete_cache_resize!(cache, name, x, _problem_size(x))
@@ -1090,7 +1101,6 @@ function SciMLBase.reinit!(
         new_rows = _reinit_problem_rows(cache, A)
     else
         _check_reinit_b_size(cache, b)
-        new_rows = first(_cache_problem_size(cache))
     end
     A_prepared = _prepare_cache_assignment(cache, :A, A)
     b_prepared = _prepare_cache_assignment(cache, :b, b)
@@ -1101,7 +1111,10 @@ function SciMLBase.reinit!(
     A_changed &&
         setfield!(cache, :resize_state, _encode_resize_state(new_rows, false, false))
 
-    _setproperty!(cache, :A, A_prepared, A, false)
+    # Retaining A must leave its flag pending during an announced resize.
+    if A_changed || getfield(cache, :resize_state) == 0
+        _setproperty!(cache, :A, A_prepared, A, false)
+    end
     _setproperty!(cache, :b, b_prepared, b, false)
     _setproperty!(cache, :u, u_prepared, u, false)
     _setproperty!(cache, :p, p_prepared, p, false)
@@ -1148,6 +1161,20 @@ function SciMLBase.solve(
     return solve!(cache)
 end
 
+@inline _cache_needs_square_A(alg) = needs_square_A(alg)
+
+@inline function _cache_needs_square_A(alg::DefaultLinearSolver)
+    return alg.alg ∉ (
+        DefaultAlgorithmChoice.QRFactorization,
+        DefaultAlgorithmChoice.QRFactorizationPivoted,
+        DefaultAlgorithmChoice.SVDFactorization,
+        DefaultAlgorithmChoice.NormalCholeskyFactorization,
+        DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
+        DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
+        DefaultAlgorithmChoice.KrylovJL_LSMR,
+    )
+end
+
 @inline function _check_cache_solve_sizes(cache::LinearCache, adjoint::Bool)
     (; A, b, u, alg) = cache
     m, n = _problem_size(A)
@@ -1155,17 +1182,20 @@ end
     _problem_rows(b) == b_rows || throw(
         DimensionMismatch("`cache.b` must have $b_rows rows for this solve, got $(_problem_rows(b)).")
     )
-    _problem_rows(u) == u_rows || throw(
-        DimensionMismatch("`cache.u` must have $u_rows rows for this solve, got $(_problem_rows(u)).")
-    )
-    if (b isa AbstractMatrix || u isa AbstractMatrix) && size(u, 2) != size(b, 2)
-        throw(DimensionMismatch("`cache.u` and `cache.b` must have the same number of columns."))
+    # A forward LinearSolveFunction callback may use u as workspace and return
+    # its own solution. The public adjoint path writes into u itself.
+    if adjoint || !(alg isa LinearSolveFunction)
+        _problem_rows(u) == u_rows || throw(
+            DimensionMismatch("`cache.u` must have $u_rows rows for this solve, got $(_problem_rows(u)).")
+        )
+        if (b isa AbstractMatrix || u isa AbstractMatrix) && size(u, 2) != size(b, 2)
+            throw(DimensionMismatch("`cache.u` and `cache.b` must have the same number of columns."))
+        end
     end
-    if m != n && A isa AbstractMatrix
-        # Staged replacement keeps the algorithm selected at init.
-        active_alg = alg isa DefaultLinearSolver ? algchoice_to_alg(Symbol(alg.alg)) : alg
-        needs_square_A(active_alg) && throw(
-            DimensionMismatch("$(nameof(typeof(active_alg))) requires a square `cache.A`, got $(m)x$(n).")
+    # Staged replacement keeps the algorithm selected at init.
+    if m != n && A isa AbstractMatrix && _cache_needs_square_A(alg)
+        throw(
+            DimensionMismatch("$(nameof(typeof(alg))) requires a square `cache.A`, got $(m)x$(n).")
         )
     end
     return nothing
@@ -1203,7 +1233,10 @@ end
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
-    cache.isfresh && solve!(cache, args...; kwargs...)
+    if cache.isfresh
+        _check_cache_solve_sizes(cache, false)
+        solve!(cache, cache.alg, args...; kwargs...)
+    end
     copyto!(cache.u, _adjoint_solve(cache, cache.b))
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success

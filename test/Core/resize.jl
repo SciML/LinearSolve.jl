@@ -201,6 +201,49 @@ using LinearSolve, LinearAlgebra, Test
         @test sol.u ≈ [1.0, 2.0]
     end
 
+    @testset "reinit! of a rectangular cache accepts an adjoint RHS" begin
+        A = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]), SVDFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+        @test_throws DimensionMismatch reinit!(cache; b = ones(4), u = zeros(2))
+        reinit!(cache; b = [2.0, 6.0, 0.0], u = zeros(2))
+        @test_throws DimensionMismatch solve!(cache)
+        @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
+    end
+
+    @testset "RHS-only reinit! keeps the matrix replacement pending" begin
+        cache = init(LinearProblem([2.0 0.0; 0.0 3.0], [2.0, 6.0]), LUFactorization())
+        old_A = cache.A
+        resize!(cache, 3)
+        A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
+        expected = [1.0, 2.0, 3.0]
+
+        reinit!(cache; b = A_new * expected, u = zeros(3))
+        @test cache.A === old_A
+        @test getfield(cache, :resize_state) != 0
+        @test_throws DimensionMismatch solve!(cache)
+        @test_throws DimensionMismatch (cache.A = Matrix{Float64}(I, 4, 4))
+        cache.A = A_new
+        @test getfield(cache, :resize_state) == 0
+        @test solve!(cache).u ≈ expected
+    end
+
+    @testset "LinearSolveFunction owns its workspace shape" begin
+        callback = LinearSolveFunction(
+            (A, b, u, args...) -> begin
+                u[3] = sum(b)
+                return A \ b
+            end
+        )
+        A = [2.0 0.0; 0.0 3.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]; u0 = zeros(3)), callback)
+        @test solve!(cache).u ≈ [1.0, 2.0]
+        @test cache.u == [0.0, 0.0, 8.0]
+        cache.b = [2.0, 6.0, 8.0]
+        @test_throws DimensionMismatch solve!(cache)
+        @test cache.u[3] == 8.0
+    end
+
     @testset "multiple resizes" begin
         A = rand(3, 3) + 5I
         b = rand(3)

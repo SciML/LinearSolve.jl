@@ -170,10 +170,49 @@ function defaultalg(
         A::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, b, assump::OperatorAssumptions{Bool}
     ) where {S1, S2}
     if S1 == S2
-        return LUFactorization()
+        return StaticLUWithSVDFallback()
     else
         return SVDFactorization()  # QR(...) \ b is not defined currently
     end
+end
+
+struct StaticLUWithSVDFallback <: AbstractDenseFactorization end
+
+needs_square_A(::StaticLUWithSVDFallback) = true
+_adjoint_factorization_reuse(::Type{StaticLUWithSVDFallback}) = _NoAdjointFactorizationReuse()
+
+mutable struct StaticLUWithSVDFallbackCache{F}
+    lu::F
+    svd::Union{Nothing, LinearAlgebra.Factorization}
+end
+
+_static_lu_matrix(A, b::StaticArray) = A
+_static_lu_matrix(A, b) = Matrix(A)
+
+function init_cacheval(
+        ::StaticLUWithSVDFallback, A, b, u, Pl, Pr, maxiters::Int,
+        abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+    )
+    A = convert(AbstractMatrix, A)
+    return StaticLUWithSVDFallbackCache(ArrayInterface.lu_instance(_static_lu_matrix(A, b)), nothing)
+end
+
+function SciMLBase.solve!(cache::LinearCache, alg::StaticLUWithSVDFallback; kwargs...)
+    (; A, b, u, cacheval) = cache
+    if cache.isfresh
+        A = convert(AbstractMatrix, A)
+        F = lu(_static_lu_matrix(A, b); check = false)
+        cacheval.lu = F
+        cacheval.svd = if LinearAlgebra.issuccess(F)
+            nothing
+        else
+            do_factorization(SVDFactorization(), A, b, u)
+        end
+        cache.isfresh = false
+    end
+    F = cacheval.svd
+    y = _store_static_solution(u, F === nothing ? cacheval.lu \ b : F \ b)
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 
 function defaultalg(A::Tridiagonal, b, assump::OperatorAssumptions{Bool})

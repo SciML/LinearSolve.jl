@@ -194,7 +194,7 @@ end
     prob = LinearProblem(MA, mb)
 
     @test LinearSolve.defaultalg(MA, mb, LinearSolve.OperatorAssumptions(true)) isa
-        LUFactorization
+        LinearSolve.StaticLUWithSVDFallback
     @test LinearSolve.defaultalg(
         MMatrix{3, 2}(ones(3, 2)), MVector{3}(ones(3)),
         LinearSolve.OperatorAssumptions(false)
@@ -228,6 +228,10 @@ end
 
         cache = init(LinearProblem(copy(MA), copy(mb)), alg)
         sc = solve!(cache)
+        if alg === nothing
+            @test cache.cacheval.lu isa typeof(lu(MA; check = false))
+            @test cache.cacheval.svd === nothing
+        end
         @test sc.u isa MVector{4, Float64}
         @test SciMLBase.successful_retcode(sc.retcode)
         @test norm(A0 * Vector(sc.u) - Vector(mb)) < 1.0e-10
@@ -323,4 +327,137 @@ end
     sg = solve(LinearProblem(SA, sb_s), GenericLUFactorization())
     @test sg.u isa SVector{4, Float64}
     @test sg.u ≈ SA \ sb_s
+end
+
+@testset "Static factorization regressions" begin
+    @testset "Scaled static solves" begin
+        for scale in (1.0e200, 1.0e-200)
+            A = MMatrix{2, 2}(scale, 0.0, 0.0, scale)
+            prob = LinearProblem(A, MVector(scale, 2scale))
+            for alg in (nothing, GESVFactorization())
+                sol = solve(prob, alg)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ [1, 2]
+            end
+        end
+    end
+
+    @testset "Rectangular pivoted QR with static output" begin
+        for (A, b, expected) in (
+                    ([1.0 0; 0 2; 0 0], [3.0, 8, 5], SVector(3.0, 4.0)),
+                    ([1.0 0 0; 0 2 0], [3.0, 8], SVector(3.0, 4.0, 0.0)),
+                ), rhs in (b, SVector{length(b)}(b))
+            prob = LinearProblem(A, rhs; u0 = zero(expected))
+            sol = solve!(init(prob, QRFactorization(ColumnNorm())))
+            @test sol.retcode == ReturnCode.Success
+            @test length(sol.u) == length(expected)
+            @test sol.u ≈ expected
+        end
+    end
+
+    @testset "GenericLU singular retries" begin
+        for alias_A in (false, true)
+            A = MMatrix{2, 2}([1.0 1; 2 2])
+            prob = LinearProblem(A, MVector(1.0, 3.0))
+            cache = init(prob, GenericLUFactorization(); alias = LinearAliasSpecifier(; alias_A))
+            @test solve!(cache).retcode == ReturnCode.Failure
+            @test solve!(cache).retcode == ReturnCode.Failure
+            cache.b = MVector(3.0, 8.0)
+            @test solve!(cache).retcode == ReturnCode.Failure
+            replacement = MMatrix{2, 2}([1.0 0; 4 2])
+            cache.A = replacement
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [3, -2]
+            if !alias_A
+                @test replacement == [1 0; 4 2]
+            end
+        end
+    end
+
+    @testset "Non-aliased replacement matrices" begin
+        for make_A in (identity, MMatrix{2, 2}), alg in (GenericLUFactorization(), QRFactorization())
+            A = make_A([1.0 0; 0 2])
+            prob = LinearProblem(A, MVector(3.0, 8.0))
+            cache = init(prob, alg; alias = LinearAliasSpecifier(alias_A = false))
+            @test solve!(cache).u ≈ [3, 4]
+            replacement = make_A([1.0 0; 4 2])
+            cache.A = replacement
+            @test solve!(cache).u ≈ [3, -2]
+            @test replacement == [1 0; 4 2]
+        end
+    end
+
+    @testset "Rectangular SVD with ordinary RHS" begin
+        for (A, B, expected) in (
+                    (MMatrix{3, 2}([1.0 0; 0 2; 0 0]), [3.0 6; 8 10; 5 7], [3.0 6; 4 5]),
+                    (MMatrix{2, 3}([1.0 0 0; 0 2 0]), [3.0 6; 8 10], [3.0 6; 4 5; 0 0]),
+                ), (rhs, x) in ((B[:, 1], expected[:, 1]), (B, expected)),
+                alg in (nothing, SVDFactorization(true, LinearAlgebra.QRIteration()))
+            prob = LinearProblem(A, rhs)
+            for sol in (solve(prob, alg), solve!(init(prob, alg)))
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ x
+            end
+        end
+    end
+
+    @testset "Immutable batched RHS" begin
+        A = MMatrix{2, 2}([1.0 0; 0 2])
+        B = SMatrix{2, 2}([6.0 7; 8 10])
+        for alg in (
+                nothing, LUFactorization(), GenericLUFactorization(),
+                QRFactorization(), SVDFactorization(),
+            )
+            cache = init(LinearProblem(A, B), alg)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u isa MMatrix{2, 2, Float64}
+            @test sol.u ≈ [6 7; 4 5]
+            cache.b = -B
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [-6 -7; -4 -5]
+        end
+    end
+
+    @testset "Explicit static LU and QR options" begin
+        A = MMatrix{3, 2}([1.0 0; 0 2; 0 0])
+        prob = LinearProblem(A, MVector(3.0, 8.0, 5.0))
+        @test_throws ArgumentError solve(prob, LUFactorization())
+        @test_throws ArgumentError init(prob, LUFactorization())
+
+        Aq = MMatrix{2, 2}([1.0 0; 4 2])
+        probq = LinearProblem(Aq, MVector(3.0, 8.0))
+        for pivot in (NoPivot(), ColumnNorm()), inplace in (true, false)
+            alg = QRFactorization(pivot, inplace)
+            for sol in (solve(probq, alg), solve!(init(probq, alg)))
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ [3, -2]
+            end
+        end
+    end
+
+    @testset "Singular static defaults and refresh" begin
+        for (A, b, expected) in (
+                (MMatrix{2, 2}([1.0 0; 0 0]), MVector(3.0, 4.0), [3, 0]),
+                (MMatrix{2, 2}(ComplexF64[1 im; 0 0]), MVector(4.0 + 2im, 5.0im), [2 + im, 1 - 2im]),
+            )
+            prob = LinearProblem(A, b)
+            cache = init(prob)
+            for sol in (solve(prob), solve!(cache))
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ expected
+            end
+            cache.b = -b
+            @test solve!(cache).u ≈ -expected
+            @test solve(prob, LUFactorization()).retcode == ReturnCode.Failure
+            @test solve!(init(prob, LUFactorization())).retcode == ReturnCode.Failure
+
+            cache.A = typeof(A)(I)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ -b
+        end
+    end
 end

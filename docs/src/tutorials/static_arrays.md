@@ -17,9 +17,10 @@ sol = solve(prob)
 sol.u
 ```
 
-Because static problems are immutable, there is no `init!`/`solve!` caching
-interface for them — each `solve` is a self-contained direct solve. (There is
-also nothing to cache: no factorization object is retained.)
+Use `init(prob)` and `solve!(cache)` to reuse a factorization across right-hand
+sides. For square static matrices, the cached default uses pivoted LU and
+retains an SVD for minimum-norm least-squares solves if LU reports a singular
+matrix. Assigning a new matrix to `cache.A` triggers a fresh factorization.
 
 ## Algorithm choices and singular-input behavior
 
@@ -55,9 +56,10 @@ Guidance:
 `SVDFactorization` also have direct static dispatches with their usual
 applicability requirements.
 
-Nonsingular results from the checked algorithms match `A \ b` up to the last
-bit or ulp-level differences from inlining-dependent FMA contraction in
-StaticArrays' small-size kernels.
+For well-scaled nonsingular problems, the checked algorithms agree with
+`A \ b` up to rounding differences in the small-size kernels. The default and
+`GESVFactorization()` retry with pivoted LU when a small direct solve produces
+a nonfinite result from finite inputs.
 
 ## Non-square static problems
 

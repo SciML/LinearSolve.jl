@@ -591,6 +591,11 @@ end
 function __init_u0_from_Ab(::MMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
     return _init_static_mat_u0(Val(S2), b)
 end
+function __init_u0_from_Ab(
+        ::MMatrix{S1, S2}, ::SMatrix{S1b, S2b, Tb}
+    ) where {S1, S2, S1b, S2b, Tb}
+    return zeros(MMatrix{S2, S2b, Tb})
+end
 function _init_static_mat_u0(::Val{S2}, b::AbstractMatrix) where {S2}
     u0 = similar(b, S2, size(b, 2))
     fill!(u0, false)
@@ -1055,38 +1060,18 @@ QR because `qr(::SMatrix) \\ b` least-squares is not defined in StaticArrays
 (see `defaultalg(::SMatrix)`).
 """
 function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
-    # StaticArrays' square `\` uses direct inverse formulas for N <= 3 (never
-    # throws; singular input silently yields Inf/NaN) and `lu(A) \ b` with
-    # `check = true` (throws SingularException) for larger sizes. Keep `A \ b`
-    # for N <= 3 so nonsingular results stay bit-identical to `\`; for larger
-    # sizes `lu(A, check = false) \ b` is the same computation as `A \ b`
-    # without the throw.
-    if N <= 3
-        # Fully inlined: StaticArrays' small-size formulas have
-        # inlining-context-dependent FMA contraction, so results may differ
-        # from a bare `A \ b` in the last bit.
-        u = A \ b
-        # Only rescue on factorization failure: a nonsingular `A` with
-        # non-finite `u` (e.g. non-finite `b`) returns `u` as-is, matching the
-        # dense LU behavior.
-        if all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
-            return u
-        end
-    else
-        F = lu(A, check = false)
-        if LinearAlgebra.issuccess(F)
-            return F \ b
-        end
-    end
-    return svd(A) \ b
+    u, ok = __static_gesv_ldiv(A, b)
+    return ok ? u : svd(A) \ b
 end
 __static_default_ldiv(A, b) = A \ b
 
 function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     if N <= 3
         u = A \ b
-        ok = all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
-        return u, ok
+        all(isfinite, u) && return u, true
+        F = lu(A; check = false)
+        LinearAlgebra.issuccess(F) || return u, false
+        return (all(isfinite, A) && all(isfinite, b) ? F \ b : u), true
     else
         F = lu(A, check = false)
         ok = LinearAlgebra.issuccess(F)
@@ -1122,6 +1107,7 @@ function SciMLBase.solve(
             (prob.A isa SMatrix && prob.b isa Union{SMatrix, SVector}) ||
                 (alg.pivot isa RowMaximum && !alg.residualsafety)
         )
+        _check_square_A_support(alg, prob.A)
         F = lu(prob.A, check = false)
         if !LinearAlgebra.issuccess(F)
             # Match dense `LUFactorization` on singular input: report Failure
@@ -1153,7 +1139,8 @@ function SciMLBase.solve(
     elseif alg isa NormalCholeskyFactorization
         u = cholesky(Symmetric(prob.A' * prob.A)) \ (prob.A' * prob.b)
     elseif alg isa SVDFactorization
-        u = svd(prob.A) \ prob.b
+        F = alg.alg === nothing ? svd(prob.A) : do_factorization(alg, prob.A, prob.b, prob.u0)
+        u = F \ prob.b
     else
         # Slower Path but handles all cases
         cache = init(prob, alg, args...; kwargs...)

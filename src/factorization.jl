@@ -175,8 +175,8 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
 end
 
 _ldiv!(x, A, b::SVector) = (x .= A \ b)
-_ldiv!(::SVector, A, b::SVector) = SVector{length(b)}(A \ b)
-_ldiv!(::SVector, A, b) = SVector{length(b)}(A \ b)
+_ldiv!(::SVector{N}, A, b::SVector) where {N} = SVector{N}(A \ b)
+_ldiv!(::SVector{N}, A, b) where {N} = SVector{N}(A \ b)
 
 # `ArrayInterface.lu_instance` returns `StaticArrays.LU` for mutable static
 # arrays (`MMatrix`, `SizedMatrix`), while in-place `lu!` and `generic_lufact!`
@@ -380,10 +380,10 @@ function _generic_lu_solve!(cacheval, A, u, b, pivot, isfresh::Bool)
             ) :
             lu(A; check = false)
         cacheval.fact = fact
-        LinearAlgebra.issuccess(fact) || return false
     end
+    fact = cacheval.fact
+    LinearAlgebra.issuccess(fact) || return false
     if ArrayInterface.can_setindex(typeof(u))
-        fact = cacheval.fact
         if fact isa LinearAlgebra.LU
             _generic_lu_ldiv!(u, fact, b)
         else
@@ -391,6 +391,14 @@ function _generic_lu_solve!(cacheval, A, u, b, pivot, isfresh::Bool)
         end
     end
     return true
+end
+
+function _generic_lu_work_matrix(A, fact)
+    if fact isa LinearAlgebra.LU && fact.factors isa typeof(A) &&
+            size(fact.factors) == size(A) && fact.factors !== A
+        return copyto!(fact.factors, A)
+    end
+    return _typed_copy(A)
 end
 
 _resize_generic_lu_workspace!(::Nothing, m::Int, n::Int) = nothing
@@ -795,12 +803,18 @@ function SciMLBase.solve!(
     A_original = needs_backup ? _copy_A_for_safety(cache) : A
     cacheval = LinearSolve.@get_cacheval(cache, :GenericLUFactorization)
 
-    if !_generic_lu_solve!(cacheval, A, cache.u, cache.b, alg.pivot, cache.isfresh)
+    A_work = if cache.isfresh && !cache.alias_A && ArrayInterface.can_setindex(typeof(A))
+        _generic_lu_work_matrix(A, cacheval.fact)
+    else
+        A
+    end
+    success = _generic_lu_solve!(cacheval, A_work, cache.u, cache.b, alg.pivot, cache.isfresh)
+    cache.isfresh = false
+    if !success
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
         )
     end
-    cache.isfresh = false
     y = ArrayInterface.can_setindex(typeof(cache.u)) ? cache.u :
         _ldiv!(cache.u, cacheval.fact, cache.b)
 
@@ -1072,12 +1086,10 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = MinNormQR(qr(copy(transpose(A))))
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
-        elseif alg.inplace
-            if A isa Symmetric
-                fact = qr(A, alg.pivot)
-            else
-                fact = qr!(A, alg.pivot)
-            end
+        elseif A isa MMatrix && !alg.inplace
+            fact = qr!(copy(A), alg.pivot)
+        elseif alg.inplace && !(A isa Symmetric)
+            fact = qr!(A, alg.pivot)
         else
             fact = qr(A, alg.pivot)
         end
@@ -1098,7 +1110,8 @@ function init_cacheval(
     if A_ isa GPUArraysCore.AnyGPUArray && !is_cusparse(A_) && is_underdetermined(A_)
         return MinNormQR(qr(copy(transpose(A_))))
     end
-    if A_ isa StaticArray && ArrayInterface.can_setindex(typeof(A_)) && alg.inplace
+    if A_ isa StaticArray && ArrayInterface.can_setindex(typeof(A_)) &&
+            (alg.inplace || A_ isa MMatrix)
         return qr!(copy(A_), alg.pivot)
     end
     return ArrayInterface.qr_instance(A_, alg.pivot)
@@ -1345,16 +1358,22 @@ end
 
 SVDFactorization() = SVDFactorization(false, nothing)
 
+_use_static_svd(alg::SVDFactorization, b) = b isa StaticArray && !alg.full && alg.alg === nothing
+
 function do_factorization(alg::SVDFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
-    return if !(A isa StaticArray) && ArrayInterface.can_setindex(typeof(A))
+    if A isa StaticArray
+        _use_static_svd(alg, b) && return svd(A)
+        A = Matrix(A)
+    end
+    return if ArrayInterface.can_setindex(typeof(A))
         if alg.alg === nothing
             return svd!(A; full = alg.full)
         else
             return svd!(A; full = alg.full, alg = alg.alg)
         end
     else
-        if alg.alg === nothing || A isa StaticArray
+        if alg.alg === nothing
             return svd(A; full = alg.full)
         else
             return svd(A; full = alg.full, alg = alg.alg)
@@ -1368,7 +1387,11 @@ function init_cacheval(
         verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.svd_instance(convert(AbstractMatrix, A))
+    A = convert(AbstractMatrix, A)
+    if A isa StaticArray && !_use_static_svd(alg, b)
+        A = Matrix(A)
+    end
+    return ArrayInterface.svd_instance(A)
 end
 
 const PREALLOCATED_SVD = ArrayInterface.svd_instance(rand(1, 1))
@@ -2751,8 +2774,26 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
 _factorization_ldiv!(alg, u, F, b) = _ldiv!(u, F, b)
 _factorization_ldiv!(::SVDFactorization, u, F::LinearAlgebra.SVD, b) = _ldiv!(u, F, b)
+_factorization_ldiv!(::SVDFactorization, u::StaticArray, F::LinearAlgebra.SVD, b) =
+    _store_static_solution(u, F \ b)
 function _factorization_ldiv!(::SVDFactorization, u, F, b)
     return ArrayInterface.can_setindex(typeof(u)) ? copyto!(u, F \ b) : (F \ b)
+end
+
+function _store_static_solution(u, y)
+    return ArrayInterface.can_setindex(typeof(u)) ? copyto!(u, y) : typeof(u)(y)
+end
+
+_factorize_cache(alg, cache) = do_factorization(alg, cache.A, cache.b, cache.u)
+function _factorize_cache(alg::QRFactorization, cache)
+    A = cache.A
+    if alg.inplace && !cache.alias_A && A isa AbstractMatrix &&
+            ArrayInterface.can_setindex(typeof(A)) &&
+            !(A isa Union{GPUArraysCore.AnyGPUArray, Symmetric}) &&
+            !is_cusparse(A) && !issparsematrixcsc(A)
+        A = _typed_copy(A)
+    end
+    return do_factorization(alg, A, cache.b, cache.u)
 end
 
 @generated function SciMLBase.solve!(
@@ -2770,7 +2811,7 @@ end
         A_original = needs_backup ? _copy_A_for_safety(cache) : A
 
         if cache.isfresh
-            fact = do_factorization(alg, cache.A, cache.b, cache.u)
+            fact = _factorize_cache(alg, cache)
             cache.cacheval = fact
 
             # If factorization was not successful, return failure. Don't reset `isfresh`

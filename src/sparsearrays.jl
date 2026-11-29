@@ -967,7 +967,10 @@ function _snlu_backward_error_max(F, y::AbstractVector, b::AbstractVector)
     anorm1, anorminf = _snlu_cached_anorms(F)
     denom = anorm1 * yn + bn
     denomi = anorminf * yni + bni
-    if !(isfinite(rn) && isfinite(rni) && isfinite(denom) && isfinite(denomi))
+    Tr = real(eltype(r))
+    tiny_scale = Tr <: Union{Float16, Float32, Float64} &&
+        min(denom, denomi) < floatmin(Tr) && !(iszero(yni) && iszero(bni))
+    if tiny_scale || !(isfinite(rn) && isfinite(rni) && isfinite(denom) && isfinite(denomi))
         return _snlu_scaled_backward_error(F, y, b)
     end
     return max(_snlu_error_ratio(rn, denom), _snlu_error_ratio(rni, denomi))

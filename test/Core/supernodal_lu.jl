@@ -263,6 +263,24 @@ end
         ReturnCode.Infeasible
 end
 
+@testset "backward error with subnormal denominators" begin
+    tiny = nextfloat(0.0)
+    A = spdiagm(0 => [1.5])
+    b = [2 * tiny]
+    alg = SupernodalLUFactorization(matching = false)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    abig, xbig, bbig = BigFloat(A[1, 1]), BigFloat(sol.u[1]), BigFloat(b[1])
+    ber = abs(abig * xbig - bbig) / (abs(abig) * abs(xbig) + abs(bbig))
+    @test ber == BigFloat(1) / 7
+    @test LinearSolve._snlu_backward_error_max(cache.cacheval, sol.u, b) ≈ Float64(ber)
+    @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+
+    sol = solve(LinearProblem(spdiagm(0 => [2.0]), b), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u == [tiny]
+end
+
 @testset "residual check does not allocate a work vector" begin
     # The post-solve residual check on a perturbed factor used to allocate a
     # fresh n-vector (8n+104 = 2504 B at n=300); it now writes into the

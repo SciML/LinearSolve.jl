@@ -421,9 +421,9 @@ end
 
 Solve `A x = b` (also accepts matrix right-hand sides).  `refine` is the
 number of iterative-refinement steps; `:auto` refines (up to 3 steps,
-stopping early on stagnation) whenever the factorization was numerically
-delicate — static pivot perturbation occurred or MC64 matching preprocessing
-was applied — and does 0 steps otherwise.  This is the accuracy-recovery
+stopping early on stagnation) when static pivot perturbation occurred and
+does 0 steps otherwise. The LinearSolve wrapper can request further refinement
+after checking the backward error. Iterative refinement is the accuracy-recovery
 mechanism the Schenk–Gärtner method prescribes for restricted pivoting.
 In `solve!`, `resolve=false` skips the initial substitution and refines an
 initialized `x`. The in-place solve is allocation-free after warmup.

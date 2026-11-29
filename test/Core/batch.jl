@@ -115,6 +115,44 @@ end
     @test sol.u ≈ Matrix(Ans) \ Bns rtol = 1.0e-8
 end
 
+@testset "KLU batched RHS with padded output" begin
+    @testset "$T" for T in (Float32, Float64)
+        A = sparse(T[3 1; 2 5])
+        B = T[5 10; -1 -2]
+        expected = A \ B
+        @test expected ≈ [2 4; -1 -2]
+
+        storage = fill(-99.0, 3, 2)
+        u0 = view(storage, 1:2, :)
+        prob = LinearProblem(A, B; u0)
+        alg = KLUFactorization()
+        sol = solve(prob, alg)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ expected
+        @test storage[3, :] == [-99.0, -99.0]
+
+        cache = init(prob, alg)
+        for scale in (1, 2)
+            fill!(storage, -99.0)
+            cache.b = scale * B
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u === u0
+            @test sol.u ≈ scale * expected
+            @test storage[3, :] == [-99.0, -99.0]
+        end
+
+        # A fresh adjoint solve runs the forward solve to build the factorization.
+        fill!(storage, -99.0)
+        sol = solve!(init(prob, alg); adjoint = true)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ adjoint(A) \ B
+        @test storage[3, :] == [-99.0, -99.0]
+    end
+end
+
 @testset "Cache reuse: new b and new A" begin
     A1 = rand(n, n) + n * I
     A2 = rand(n, n) + n * I

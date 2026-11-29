@@ -600,8 +600,10 @@ function LinearSolve.init_cacheval(
 end
 
 function _klu_ldiv!(u, F::KLU.AbstractKLUFactorization{Tv}, b) where {Tv}
+    # KLU uses the row count as the leading dimension for batched solves.
     if (u isa StridedVecOrMat{Tv} || (Tv <: Real && u isa StridedVecOrMat{ComplexF64})) &&
-            b isa StridedVecOrMat
+            b isa StridedVecOrMat &&
+            (u isa AbstractVector || (stride(u, 1) == 1 && stride(u, 2) == size(u, 1)))
         return ldiv!(u, F, b)
     end
     Tbuf = (Tv <: Complex || eltype(b) <: Complex) ? ComplexF64 : Tv

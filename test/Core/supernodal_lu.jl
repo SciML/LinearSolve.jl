@@ -261,6 +261,24 @@ end
     @test solve(LinearProblem(A, incompatible), alg).retcode == ReturnCode.Infeasible
     @test solve(LinearProblem(A, hcat(compatible, incompatible)), alg).retcode ==
         ReturnCode.Infeasible
+
+    tiny = nextfloat(0.0)
+    @test solve(LinearProblem(A, [tiny, 2 * tiny]), alg).retcode == ReturnCode.Infeasible
+end
+
+@testset "perturbed solves with an overflowing RHS norm" begin
+    A = spdiagm(0 => [3.0, 3.0, 0.0])
+    t = prevfloat(1.5e308)
+    b = [t, t, 0.0]
+    alg = SupernodalLUFactorization(matching = false)
+    @test isinf(norm(b))
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    @test SNLU.nperturbed(cache.cacheval) > 0
+    expected = abs(BigFloat(3) * BigFloat(sol.u[1]) - BigFloat(t)) / BigFloat(t)
+    @test 0 < expected < eps(Float64)
+    @test sol.retcode == ReturnCode.Success
+    @test solve(LinearProblem(A, [t, t, 1.0]), alg).retcode == ReturnCode.Infeasible
 end
 
 @testset "backward error with subnormal denominators" begin

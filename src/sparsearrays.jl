@@ -971,7 +971,7 @@ function _snlu_backward_error_max(F, y::AbstractVector, b::AbstractVector)
     tiny_scale = Tr <: Union{Float16, Float32, Float64} &&
         min(denom, denomi) < floatmin(Tr) && !(iszero(yni) && iszero(bni))
     if tiny_scale || !(isfinite(rn) && isfinite(rni) && isfinite(denom) && isfinite(denomi))
-        return _snlu_scaled_backward_error(F, y, b)
+        return _snlu_scaled_error(F, y, b)
     end
     return max(_snlu_error_ratio(rn, denom), _snlu_error_ratio(rni, denomi))
 end
@@ -982,8 +982,8 @@ _snlu_scale(x::Real, e) = ldexp(Float64(x), e)
 _snlu_scale(x::Complex, e) = complex(_snlu_scale(real(x), e), _snlu_scale(imag(x), e))
 _snlu_max_component(x) = max(abs(Float64(real(x))), abs(Float64(imag(x))))
 
-@noinline function _snlu_scaled_backward_error(
-        F::SNLU.SupernodalLUFactor{Tv}, y, b
+@noinline function _snlu_scaled_error(
+        F::SNLU.SupernodalLUFactor{Tv}, y, b, rhs_relative::Bool = false
     ) where {Tv <: Union{Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64}}
     Tr = real(Tv)
     am = maximum(_snlu_max_component, nonzeros(F.A); init = 0.0)
@@ -1002,18 +1002,26 @@ _snlu_max_component(x) = max(abs(Float64(real(x))), abs(Float64(imag(x))))
     yw = _snlu_scale.(y, -ye)
     bw = _snlu_scale.(b, -common_exp)
     r = weight .* (A * yw) .- bw
-    denom = weight * LinearAlgebra.opnorm(A, 1) * LinearAlgebra.norm(yw) +
-        LinearAlgebra.norm(bw)
+    rn = LinearAlgebra.norm(r)
+    bn = LinearAlgebra.norm(bw)
+    if rhs_relative
+        # A nonzero RHS rounded away on the common scale cannot certify consistency.
+        !iszero(bm) && bn < floatmin(Float64) && return convert(Tr, Inf)
+        return convert(Tr, _snlu_error_ratio(rn, bn))
+    end
+    denom = weight * LinearAlgebra.opnorm(A, 1) * LinearAlgebra.norm(yw) + bn
     denomi = weight * LinearAlgebra.opnorm(A, Inf) * LinearAlgebra.norm(yw, Inf) +
         LinearAlgebra.norm(bw, Inf)
     ber = max(
-        _snlu_error_ratio(LinearAlgebra.norm(r), denom),
+        _snlu_error_ratio(rn, denom),
         _snlu_error_ratio(LinearAlgebra.norm(r, Inf), denomi),
     )
     return convert(Tr, ber)
 end
 
-function _snlu_scaled_backward_error(F::SNLU.SupernodalLUFactor{Tv}, y, b) where {Tv}
+function _snlu_scaled_error(
+        F::SNLU.SupernodalLUFactor{Tv}, y, b, rhs_relative::Bool = false
+    ) where {Tv}
     return oftype(real(zero(Tv)), Inf)
 end
 
@@ -1042,10 +1050,12 @@ function _snlu_rhs_residual_ok(F, y::AbstractVector, b::AbstractVector)
     r .-= b
     rn = LinearAlgebra.norm(r)
     bn = LinearAlgebra.norm(b)
-    return iszero(rn) || (
-        isfinite(rn) && isfinite(bn) &&
-            rn <= 1.0e-6 * max(bn, floatmin(real(eltype(r))))
-    )
+    Tr = real(eltype(r))
+    tiny_rhs = Tr <: Union{Float16, Float32, Float64} && 0 < bn < floatmin(Tr)
+    if tiny_rhs || !(isfinite(rn) && isfinite(bn))
+        return _snlu_scaled_error(F, y, b, true) <= 1.0e-6
+    end
+    return _snlu_error_ratio(rn, bn) <= 1.0e-6
 end
 
 function _snlu_rhs_residual_ok(F, Y::AbstractMatrix, B::AbstractMatrix)

@@ -37,9 +37,9 @@ problem. If the update would have refactored, or it began to refresh the cache, 
 Neither way of updating may change the type of a part, since the cache is typed for its
 problem. A tuple border of another length, a wide border for a single one, or an `Int` for
 a `Float64` throws an `ArgumentError`. Call `init` for such a problem instead, or give a
-border whose width will change as a vector of states. For `DirectBLS`, changing the
-promoted element type of the assembled matrix or stacked right-hand side also throws
-an `ArgumentError` and requires a new `init`.
+border whose width will change as a vector of states. For `DirectBLS` with factorization
+reuse enabled, changing the promoted element type of the assembled matrix or stacked
+right-hand side also throws an `ArgumentError` and requires a new `init`.
 """
 function SciMLBase.reinit!(
         cache::Union{BorderedCache, DirectCache};

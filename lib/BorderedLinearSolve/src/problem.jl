@@ -38,33 +38,39 @@ struct BorderedLinearProblem{TJ, Tb, Tc, Td, Tf, Tg}
     g::Tg
 
     function BorderedLinearProblem(J, b, c, d, f, g)
-        mb, mc = _border_width(b), _border_width(c)
-        mb == mc || throw(
-            DimensionMismatch("b has border width $mb but c has $mc")
-        )
-        # A vector state goes to `LinearSolve` with `J` as it is, so there `J` must be n x n.
-        n = length(f)
-        if f isa AbstractVector && J isa Union{AbstractMatrix, AbstractSciMLOperator}
-            size(J) == (n, n) || throw(
-                DimensionMismatch("J has size $(size(J)), expected ($n, $n) to match the state")
-            )
-        end
-        # Compare against the state rather than against `size(J, 1)`: `J` may be
-        # matrix-free, and the state may have any shape.
-        for (name, x) in (("b", b), ("c", c))
-            for (i, xi) in enumerate(_border_parts(x))
-                size(xi) == size(f) || throw(
-                    DimensionMismatch(
-                        "$name[$i] has size $(size(xi)), expected $(size(f)) to match the state"
-                    )
-                )
-            end
-        end
-        _check_border_block(d, g, mb)
+        _check_problem_sizes(J, b, c, d, f, g)
         return new{
             typeof(J), typeof(b), typeof(c), typeof(d), typeof(f), typeof(g),
         }(J, b, c, d, f, g)
     end
+end
+
+_check_problem_sizes(prob::BorderedLinearProblem) =
+    _check_problem_sizes(prob.J, prob.b, prob.c, prob.d, prob.f, prob.g)
+
+function _check_problem_sizes(J, b, c, d, f, g)
+    mb, mc = _border_width(b), _border_width(c)
+    mb == mc || throw(DimensionMismatch("b has border width $mb but c has $mc"))
+    # A vector state goes to `LinearSolve` with `J` as it is, so there `J` must be n x n.
+    if f isa AbstractVector && J isa Union{AbstractMatrix, AbstractSciMLOperator}
+        _check_jacobian_size(J, length(f))
+    end
+    for (name, x) in (("b", b), ("c", c)), (i, xi) in enumerate(_border_parts(x))
+        size(xi) == size(f) || throw(
+            DimensionMismatch(
+                "$name[$i] has size $(size(xi)), expected $(size(f)) to match the state"
+            )
+        )
+    end
+    _check_border_block(d, g, mb)
+    return nothing
+end
+
+function _check_jacobian_size(J, n)
+    size(J) == (n, n) || throw(
+        DimensionMismatch("J has size $(size(J)), expected ($n, $n) to match the state")
+    )
+    return nothing
 end
 
 # A single state of any shape is a width-1 border. A tuple, or a vector whose elements

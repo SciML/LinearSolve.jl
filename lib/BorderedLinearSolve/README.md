@@ -59,6 +59,8 @@ prob = BorderedLinearProblem(J, (b1, b2), (c1, c2), d, f, g)
 
 The width is taken from that structure rather than inferred from an array's shape,
 because a state can itself be a matrix and the two cannot otherwise be told apart.
+If a previous `DirectBLS` call used a tuple for a wide border's `g`, pass `collect(g)`
+to meet the vector requirement.
 
 Pick the inner algorithm the way you would for any `LinearSolve` problem:
 
@@ -91,9 +93,10 @@ replaces the whole problem and always refactors.
 An update may change the size or shape of the state, but not the type of any part: the
 cache is typed for its problem. A tuple border of another length, or a wide border for a
 single one, throws an `ArgumentError` and leaves the cache as it was. Call `init` for such a
-problem, or give a border whose width will change as a vector of states. A `DirectBLS`
-update that changes the promoted element type of the assembled matrix or right-hand
-side also throws an `ArgumentError` and requires a new `init`.
+problem, or give a border whose width will change as a vector of states. With
+`DirectBLS(; reuse_factorization = true)`, an update that changes the promoted element
+type of the assembled matrix or right-hand side also throws an `ArgumentError` and
+requires a new `init`.
 
 ## Algorithms
 

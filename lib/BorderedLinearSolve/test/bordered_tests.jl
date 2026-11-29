@@ -103,6 +103,13 @@ mutable struct Sentinel <: Exception end
 struct RowScaling end
 Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
 
+struct BulkMatrix <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::BulkMatrix) = size(A.data)
+Base.Matrix(A::BulkMatrix) = copy(A.data)
+Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
+
 @testset "BorderedLinearSolve" begin
     Random.seed!(560)
 
@@ -200,11 +207,57 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
         end
     end
 
-    @testset "DirectBLS rejects changes to the assembled element type" begin
+    @testset "DirectBLS reassembly" begin
+        @testset "shrunken $part with reuse_factorization = $reuse_factorization" for
+            part in (:b, :g), reuse_factorization in (false, true)
+            J = [2.0 0.0; 0.0 3.0]
+            b, c, d, f, g = if part === :b
+                (ones(2), zeros(2), 1.0, [2.0, 6.0], 1.0)
+            else
+                ((ones(2), [0.0, 1.0]), (zeros(2), zeros(2)), [1.0 0.0; 0.0 1.0], [2.0, 6.0], [1.0, 2.0])
+            end
+            alg = DirectBLS(; inner = LUFactorization(), reuse_factorization)
+            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
+            test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+            shortened = part === :b ? b : g
+            last_value = shortened[end]
+            resize!(shortened, 1)
+            @test_throws DimensionMismatch solve!(cache)
+            push!(shortened, last_value)
+            test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+        end
+
+        @testset "in-place border edit promotes the matrix" begin
+            J = [1.0 0.0; 0.0 1.0]
+            b = AbstractVector[[1.0, 0.0], [0.0, 1.0]]
+            c, d, f, g = (zeros(2), zeros(2)), copy(J), ComplexF64[2, 2], [1.0, 1.0]
+            cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS())
+            test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
+            b[1] = ComplexF64[1 + im, 0]
+            sol = solve!(cache)
+            @test sol.v ≈ ComplexF64[1 - im, 1]
+            test_reference(sol, J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
+        end
+
+        @testset "bulk matrix conversion with reuse_factorization = $reuse_factorization" for reuse_factorization in (false, true)
+            A = [2.0 0.0; 0.0 3.0]
+            J = BulkMatrix(A)
+            b, c, d, f, g = [0.2, 0.4], [0.1, 0.3], 1.5, [2.0, 6.0], 0.7
+            alg = DirectBLS(; inner = LUFactorization(), reuse_factorization)
+            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
+            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+            A[1, 1] = 4.0
+            reuse_factorization && reinit!(cache; J)
+            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+        end
+    end
+
+    @testset "DirectBLS rejects changes to the assembled element type with reuse enabled" begin
         J = [2.0 0.0; 0.0 3.0]
         b = AbstractVector[[1.0, 0.0], [0.0, 1.0]]
         c, d, f, g = (zeros(2), zeros(2)), [1.0 0.0; 0.0 1.0], [2.0, 6.0], [3.0, 4.0]
-        cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS(; inner = LUFactorization()))
+        alg = DirectBLS(; inner = LUFactorization(), reuse_factorization = true)
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
         test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
         new_b = copy(b)
         new_b[1] = ComplexF64[1 + im, 0]
@@ -228,7 +281,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
 
                 changed = NamedTuple{(part,)}((in_place ? change!(parts[part]) : random_parts(n, m)[part],))
                 reinit!(cache; changed...)
-                @test cache.inner.isfresh == (part in refactoring)
+                isnothing(cache.inner) || @test cache.inner.isfresh == (part in refactoring)
                 parts = merge(parts, changed)
                 sol = leaving_intact(() -> solve!(cache), parts.J, parts.f)
                 test_reference(sol, parts...; rtol)
@@ -239,7 +292,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
             solve!(cache)
             parts = random_parts(n, m)
             cache.prob = BorderedLinearProblem(parts...)
-            @test cache.inner.isfresh
+            isnothing(cache.inner) || @test cache.inner.isfresh
             test_reference(solve!(cache), parts...; rtol)
         end
     end
@@ -296,7 +349,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
 
             f2, g2 = rand(n), rand(m)
             reinit!(cache; f = f2, g = g2)
-            @test !cache.inner.isfresh
+            isnothing(cache.inner) || @test !cache.inner.isfresh
             sol = leaving_intact(() -> solve!(cache), J, bt..., ct..., d, f2, g2)
             xref = assembled \ vcat(f2, g2)
             @test sol.v ≈ xref[1:n] rtol = rtol
@@ -398,7 +451,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
             test_reference(solve!(cache), J.data, b, c, d, f, g; rtol)
             # Refactored, the cache keeps its factorization for a new right-hand side again.
             reinit!(cache; f = rand(n))
-            @test !cache.inner.isfresh
+            isnothing(cache.inner) || @test !cache.inner.isfresh
         end
     end
 
@@ -457,7 +510,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
             test_reference(solve!(cache), J, b, c, d, f, g; rtol)
             # Refactored, the cache keeps its factorization for a new right-hand side again.
             reinit!(cache; f = rand(n))
-            @test !cache.inner.isfresh
+            isnothing(cache.inner) || @test !cache.inner.isfresh
         end
     end
 
@@ -476,7 +529,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
                 update === :reinit ? reinit!(cache; J = J2, b, c, d, f, g) :
                     (cache.prob = BorderedLinearProblem(J2, b, c, d, f, g))
                 # The new inner cache is built with the keywords given to `init`.
-                @test cache.inner.reltol == 1.0e-10
+                isnothing(cache.inner) || @test cache.inner.reltol == 1.0e-10
                 sol = leaving_intact(() -> solve!(cache), J2, b, c, f)
                 test_reference(sol, J2, b, c, d, f, g; rtol)
             end
@@ -536,7 +589,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
                 (cache.prob = BorderedLinearProblem(old.J, new.b, new.c, new.d, old.f, new.g))
             # Nothing else changed: the cache holds the same objects and solves the old problem as before.
             @test all(map(===, fields, map(name -> getfield(cache, name), names)))
-            @test !cache.inner.isfresh
+            isnothing(cache.inner) || @test !cache.inner.isfresh
             sol2 = solve!(cache)
             @test sol2.v == sol.v
             @test sol2.σ == sol.σ

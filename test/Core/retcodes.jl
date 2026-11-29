@@ -390,3 +390,41 @@ end
         end
     end
 end
+
+@testset "Static one-shot LU retry safety" begin
+    A32 = SA[1.0f-40 0.0f0; 1.0f-40 1.0f38]
+    b32 = SA[Float64(A32[2, 2]), 0.0]
+    x32 = SA[b32[1] / Float64(A32[1, 1]), -1.0]
+    h = ldexp(1.0, 1023)
+    A64 = MMatrix(SA[h h; h -h])
+    b64 = MVector(0.75h, -0.25h)
+    for (A, b, expected) in ((A32, b32, x32), (A64, b64, SA[0.25, 0.5]))
+        prob = LinearProblem(A, b)
+        for sol in (solve(prob), solve(prob, GESVFactorization()))
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u isa typeof(b)
+            @test all(isapprox.(sol.u, expected; rtol = 8 * eps(), atol = 0))
+        end
+    end
+
+    I2 = SA[1.0 0.0; 0.0 1.0]
+    for (A, b) in (
+            (1.0e300 * I2, SA[1.0e300 1.0e-100; 0.0 0.0]),
+            (1.0e-200 * I2, SA[1.0e200, 0.0]),
+        )
+        prob = LinearProblem(A, b)
+        for sol in (solve(prob), solve(prob, GESVFactorization()))
+            @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+        end
+    end
+end
+
+@testset "Static one-shot default output buffer" begin
+    A = MMatrix(SA[2.0 1.0; 1.0 3.0])
+    b = MVector(1.0, 2.0)
+    u0 = [99.0, 99.0]
+    sol = solve(LinearProblem(A, b; u0))
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u === u0
+    @test u0 ≈ [0.2, 0.6]
+end

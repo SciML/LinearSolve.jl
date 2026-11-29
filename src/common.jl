@@ -1059,28 +1059,62 @@ end
     return __static_formula_scale_ok(real(x), n) && __static_formula_scale_ok(imag(x), n)
 end
 
+__static_retry_eltype(::Type{T}) where {T} = T
+__static_retry_eltype(::Type{T}) where {T <: Union{Float16, Float32, Float64}} = Rational{BigInt}
+__static_retry_eltype(::Type{Complex{T}}) where {T} = Complex{__static_retry_eltype(T)}
+
+__static_residual_abs(x) = abs(x)
+__static_residual_abs(x::Complex) = abs(real(x)) + abs(imag(x))
+
+function __static_scaled_residual_ok(A, b, u, tol)
+    # Check each row and RHS against the magnitude of its own terms. A large
+    # unrelated row or column must not hide a lost contribution to the solve.
+    for j in axes(b, 2), i in axes(A, 1)
+        r = b[i, j]
+        scale = __static_residual_abs(r)
+        for k in axes(A, 2)
+            term = A[i, k] * u[k, j]
+            r -= term
+            scale += __static_residual_abs(term)
+        end
+        isfinite(r) && isfinite(scale) && __static_residual_abs(r) <= tol * scale || return false
+    end
+    return true
+end
+
+@noinline function __static_retry_ldiv(A, b, u)
+    T = promote_type(eltype(A), eltype(b), eltype(u))
+    W = __static_retry_eltype(T)
+    # Exact promotion on the exceptional IEEE path protects both the pivot
+    # reciprocal and LU updates across the full input exponent range.
+    Aw, bw = W === T ? (A, b) : (Matrix{W}(A), Array{W}(b))
+    F = lu(Aw, RowMaximum(); check = false)
+    LinearAlgebra.issuccess(F) || return u, ReturnCode.Failure
+
+    u = convert(typeof(u), F \ bw)
+    all(isfinite, u) || return u, ReturnCode.APosterioriSafetyFailure
+    R = real(eltype(u))
+    tol = convert(real(W), applicable(eps, R) ? 8 * eps(R) : zero(R))
+    uw = W === T ? u : Array{W}(u)
+    ok = __static_scaled_residual_ok(Aw, bw, uw, tol)
+    return u, ok ? ReturnCode.Success : ReturnCode.APosterioriSafetyFailure
+end
+
 @inline function __static_small_ldiv(A, b)
     u = A \ b
     finite_u = all(isfinite, u)
     n = size(A, 1)
     scale_ok = x -> __static_formula_scale_ok(x, n)
     if finite_u && (n <= 1 || (all(scale_ok, A) && all(scale_ok, b)))
-        return u, true
+        return u, ReturnCode.Success
     end
 
-    finite_inputs = all(isfinite, A) && all(isfinite, b)
-    finite_u && !finite_inputs && return u, true
-
-    F = lu(A, check = false)
-    ok = LinearAlgebra.issuccess(F)
-    if ok && finite_inputs
-        u = F \ b
-    end
-    return u, ok
+    all(isfinite, A) && all(isfinite, b) || return u, ReturnCode.APosterioriSafetyFailure
+    return __static_retry_ldiv(A, b, u)
 end
 
 """
-    __static_default_ldiv(A, b)
+    __static_default_ldiv(A, b) -> (u, retcode)
 
 Solve for the static-array default algorithm. For square `A`, singular input is
 rescued with an SVD least-squares solve (min-norm pseudo-solution), mirroring
@@ -1092,17 +1126,17 @@ function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where 
     # Small StaticArrays solves use direct formulas. Larger solves use LU
     # directly so a singular factorization can fall through to SVD.
     if N <= 3
-        u, ok = __static_small_ldiv(A, b)
-        ok && return u
+        u, retcode = __static_small_ldiv(A, b)
+        retcode !== ReturnCode.Failure && return u, retcode
     else
         F = lu(A, check = false)
         if LinearAlgebra.issuccess(F)
-            return F \ b
+            return F \ b, ReturnCode.Success
         end
     end
-    return svd(A) \ b
+    return svd(A) \ b, ReturnCode.Success
 end
-__static_default_ldiv(A, b) = A \ b
+__static_default_ldiv(A, b) = (A \ b, ReturnCode.Success)
 
 function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     if N <= 3
@@ -1115,7 +1149,7 @@ function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
         # promoted eltype to keep the return type-stable; the caller replaces
         # `u` on failure.
         u = ok ? F \ b : zero(b) / oneunit(eltype(A))
-        return u, ok
+        return u, ok ? ReturnCode.Success : ReturnCode.Failure
     end
 end
 function __static_gesv_ldiv(A, b)
@@ -1126,9 +1160,10 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::Nothing, args...; kwargs...
     )
-    u = __static_default_ldiv(prob.A, prob.b)
+    u, retcode = __static_default_ldiv(prob.A, prob.b)
+    retcode === ReturnCode.Success && prob.u0 isa AbstractArray{eltype(u)} && ArrayInterface.can_setindex(typeof(prob.u0)) && axes(prob.u0) == axes(u) && (u = copyto!(prob.u0, u))
     return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing; retcode = ReturnCode.Success
+        alg, u, nothing, nothing; retcode
     )
 end
 
@@ -1159,11 +1194,11 @@ function SciMLBase.solve(
         # behavior, which gesv semantics do not include). Uses the direct
         # small-size formulas, so this is the fastest explicit static
         # algorithm at small N.
-        u, gesv_ok = __static_gesv_ldiv(prob.A, prob.b)
-        if !gesv_ok
+        u, retcode = __static_gesv_ldiv(prob.A, prob.b)
+        if retcode !== ReturnCode.Success
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
             return SciMLBase.build_linear_solution(
-                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, u, nothing, nothing; retcode
             )
         end
     elseif alg isa QRFactorization && prob.A isa SMatrix

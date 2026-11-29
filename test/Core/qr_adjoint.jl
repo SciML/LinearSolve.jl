@@ -96,6 +96,16 @@ end
     @test LinearSolve._adjoint_solve(cache, ones(3, 2)) == zeros(0, 2)
 end
 
+@testset "Wide QR adjoint after an empty forward batch" begin
+    A = [1.0 0.0 0.0; 0.0 3.5e-16 3.5e-16]
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        cache = init(LinearProblem(A, zeros(2, 0)), alg)
+        @test size(solve!(cache).u) == (3, 0)
+        cache.b = [1.0 2.0; 1.0 -1.0; 1.0 1.0]
+        @test solve!(cache; adjoint = true).u ≈ [1.0 2.0; 0.0 0.0]
+    end
+end
+
 @testset "Rectangular cached QR adjoint output and forward workspace" begin
     for A in ([1.0 0.0 0.0; 0.0 2.0 0.0], sparse([1.0 0.0; 0.0 2.0; 0.0 0.0]))
         m, n = size(A)

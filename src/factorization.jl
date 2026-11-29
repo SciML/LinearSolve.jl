@@ -1048,6 +1048,7 @@ function _factorization_ldiv!(x, c::_PivotedQRCache, b)
         return x isa SVector ? y : (x .= y)
     end
     eltype(x) === eltype(F) || return _ldiv!(x, F, b)
+    require_one_based_indexing(x, b)
     if x isa AbstractVector
         copyto!(x, b)
     else
@@ -1060,6 +1061,7 @@ end
 function _wide_qr_solve(c::_PivotedQRCache, b)
     F = c.effective
     m, n = size(F)
+    require_one_based_indexing(b)
     size(b, 1) == m || throw(DimensionMismatch("arguments must have the same number of rows"))
     T = eltype(F)
     T <: BLASELTYPES || return F \ b
@@ -1079,12 +1081,18 @@ function _wide_qr_solve(c::_PivotedQRCache, b)
 end
 
 function _wide_qr_ldiv!(c::_PivotedQRCache, x)
+    F = c.effective
+    m, n = size(F)
+    if iszero(m)
+        c.rank = 0
+        return fill!(x, zero(eltype(x)))
+    end
     # View before reshaping so a subsequent resize! of the vector works on Julia 1.10.
     work = x isa AbstractVector ? reshape(view(x, :), length(x), 1) : x
-    F = c.effective
-    m = size(F, 1)
-    if iszero(m)
-        fill!(work, zero(eltype(work)))
+    if isempty(work)
+        # Julia skips the rank estimate for a zero-column batch. Capture it now
+        # so a later adjoint can use a nonempty batch on the same cache.
+        work = zeros(eltype(F), n, 1)
     end
     _, c.rank = ldiv!(F, work, m * eps(real(eltype(F))))
     return x

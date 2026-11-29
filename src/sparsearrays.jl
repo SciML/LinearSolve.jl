@@ -968,36 +968,49 @@ function _snlu_backward_error_max(F, y::AbstractVector, b::AbstractVector)
     denom = anorm1 * yn + bn
     denomi = anorminf * yni + bni
     if !(isfinite(rn) && isfinite(rni) && isfinite(denom) && isfinite(denomi))
-        return _snlu_wide_backward_error(F, y, b)
+        return _snlu_scaled_backward_error(F, y, b)
     end
     return max(_snlu_error_ratio(rn, denom), _snlu_error_ratio(rni, denomi))
 end
 
 _snlu_error_ratio(rn, denom) = iszero(rn) && iszero(denom) ? zero(rn) : rn / denom
 
-@noinline function _snlu_wide_backward_error(
+_snlu_scale(x::Real, e) = ldexp(Float64(x), e)
+_snlu_scale(x::Complex, e) = complex(_snlu_scale(real(x), e), _snlu_scale(imag(x), e))
+_snlu_max_component(x) = max(abs(Float64(real(x))), abs(Float64(imag(x))))
+
+@noinline function _snlu_scaled_backward_error(
         F::SNLU.SupernodalLUFactor{Tv}, y, b
     ) where {Tv <: Union{Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64}}
-    # A finite solution can have an overflowing residual or denominator. Recompute
-    # from the operands because widening the rounded intermediate cannot recover it.
-    # The caller can lower BigFloat precision below that of the products being checked.
-    precision(BigFloat) >= 128 || return convert(real(Tv), Inf)
-    Tw = Tv <: Real ? BigFloat : Complex{BigFloat}
-    A = Tw.(F.A)
-    yw = Tw.(y)
-    bw = Tw.(b)
-    r = A * yw - bw
-    denom = LinearAlgebra.opnorm(A, 1) * LinearAlgebra.norm(yw) + LinearAlgebra.norm(bw)
-    denomi = LinearAlgebra.opnorm(A, Inf) * LinearAlgebra.norm(yw, Inf) +
+    Tr = real(Tv)
+    am = maximum(_snlu_max_component, nonzeros(F.A); init = 0.0)
+    ym = maximum(_snlu_max_component, y; init = 0.0)
+    bm = maximum(_snlu_max_component, b; init = 0.0)
+    (isfinite(am) && isfinite(ym) && isfinite(bm)) || return convert(Tr, Inf)
+    (iszero(am) || iszero(ym)) && return iszero(bm) ? zero(Tr) : one(Tr)
+
+    # Normalize A and y independently before forming the product, then put A*y
+    # and b on one power-of-two scale. It cancels from both error ratios.
+    ae, ye = last(frexp(am)), last(frexp(ym))
+    product_exp = ae + ye
+    common_exp = iszero(bm) ? product_exp : max(product_exp, last(frexp(bm)))
+    weight = ldexp(1.0, product_exp - common_exp)
+    A = _snlu_scale.(F.A, -ae)
+    yw = _snlu_scale.(y, -ye)
+    bw = _snlu_scale.(b, -common_exp)
+    r = weight .* (A * yw) .- bw
+    denom = weight * LinearAlgebra.opnorm(A, 1) * LinearAlgebra.norm(yw) +
+        LinearAlgebra.norm(bw)
+    denomi = weight * LinearAlgebra.opnorm(A, Inf) * LinearAlgebra.norm(yw, Inf) +
         LinearAlgebra.norm(bw, Inf)
     ber = max(
         _snlu_error_ratio(LinearAlgebra.norm(r), denom),
         _snlu_error_ratio(LinearAlgebra.norm(r, Inf), denomi),
     )
-    return convert(real(Tv), ber)
+    return convert(Tr, ber)
 end
 
-function _snlu_wide_backward_error(F::SNLU.SupernodalLUFactor{Tv}, y, b) where {Tv}
+function _snlu_scaled_backward_error(F::SNLU.SupernodalLUFactor{Tv}, y, b) where {Tv}
     return oftype(real(zero(Tv)), Inf)
 end
 
@@ -1018,6 +1031,25 @@ function _snlu_inconsistent_zero_row(F, b)
         i = findnext(F.zero_rows, i + 1)
     end
     return false
+end
+
+function _snlu_rhs_residual_ok(F, y::AbstractVector, b::AbstractVector)
+    r = F.ir_r
+    LinearAlgebra.mul!(r, F.A, y)
+    r .-= b
+    rn = LinearAlgebra.norm(r)
+    bn = LinearAlgebra.norm(b)
+    return iszero(rn) || (
+        isfinite(rn) && isfinite(bn) &&
+            rn <= 1.0e-6 * max(bn, floatmin(real(eltype(r))))
+    )
+end
+
+function _snlu_rhs_residual_ok(F, Y::AbstractMatrix, B::AbstractMatrix)
+    for j in axes(Y, 2)
+        _snlu_rhs_residual_ok(F, view(Y, :, j), view(B, :, j)) || return false
+    end
+    return true
 end
 
 function SciMLBase.solve!(
@@ -1084,6 +1116,11 @@ function SciMLBase.solve!(
             residual_fail = ok && !(_snlu_backward_error_max(F, y, cache.b) <= tol)
             ok = ok && !residual_fail
         end
+    end
+    # Preserve the RHS-relative guard after static pivot perturbation, where
+    # large solution components can mask inconsistency in the normwise error.
+    if ok && SNLU.nperturbed(F) > 0
+        ok = _snlu_rhs_residual_ok(F, y, cache.b)
     end
     return if ok
         SciMLBase.build_linear_solution(

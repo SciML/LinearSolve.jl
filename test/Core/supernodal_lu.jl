@@ -118,12 +118,17 @@ end
     sol = solve!(cache)
     @test SNLU.nperturbed(cache.cacheval) == 0
     @test sol.retcode == ReturnCode.Success
-    r = A * sol.u - b
-    ber = max(
-        norm(r) / (opnorm(A, 1) * norm(sol.u) + norm(b)),
-        norm(r, Inf) / (opnorm(A, Inf) * norm(sol.u, Inf) + norm(b, Inf)),
-    )
+    function backward_error(y)
+        r = A * y - b
+        return max(
+            norm(r) / (opnorm(A, 1) * norm(y) + norm(b)),
+            norm(r, Inf) / (opnorm(A, Inf) * norm(y, Inf) + norm(b, Inf)),
+        )
+    end
+    @test backward_error(SNLU.solve(cache.cacheval, b; refine = 0)) > n * eps(Float64)
+    ber = backward_error(sol.u)
     @test ber <= 100 * n * eps(Float64)
+    @test ber <= n * eps(Float64)
 end
 
 @testset "multi-RHS solve measures every column" begin
@@ -181,6 +186,10 @@ end
         LinearSolve._snlu_backward_error_max(F, x, b)
     end
     @test ber > 2 * eps(Float64)
+    @test setprecision(BigFloat, 16) do
+        accurate = solve(LinearProblem(A, b), alg)
+        accurate.retcode == ReturnCode.Success && iszero(A * accurate.u - b)
+    end
 end
 
 @testset "same-pattern refactorization refreshes both backward-error norms" begin
@@ -239,6 +248,19 @@ end
         SNLU.solve!(x, F, b; resolve = false, refine = 1)
         @test A * x ≈ b
     end
+end
+
+@testset "perturbed solves must satisfy each right-hand side" begin
+    A = sparse(ones(2, 2))
+    alg = SupernodalLUFactorization(matching = false, eps_pivot = 1.0e-18)
+    compatible = [2.0, 2.0]
+    incompatible = [1.0, 2.0]
+    sol = solve(LinearProblem(A, compatible), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test A * sol.u ≈ compatible
+    @test solve(LinearProblem(A, incompatible), alg).retcode == ReturnCode.Infeasible
+    @test solve(LinearProblem(A, hcat(compatible, incompatible)), alg).retcode ==
+        ReturnCode.Infeasible
 end
 
 @testset "residual check does not allocate a work vector" begin

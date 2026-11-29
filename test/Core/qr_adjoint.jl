@@ -121,6 +121,62 @@ end
     end
 end
 
+@testset "Mixed-precision QR refactorization allocations" begin
+    function refactor_and_solve!(cache, work, A)
+        copyto!(work, A)
+        cache.A = work
+        solve!(cache)
+        return nothing
+    end
+    function refactor_reference!(slot, x, work, A, b)
+        copyto!(work, A)
+        slot[] = qr!(work, ColumnNorm())
+        x .= slot[] \ b
+        return nothing
+    end
+    function refactor_allocations(f, args...)
+        f(args...)
+        return @allocated f(args...)
+    end
+    rng = MersenneTwister(1461)
+    for m in (128, 256), alg in (
+                QRFactorization(ColumnNorm()),
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.QRFactorizationPivoted),
+            )
+        A = randn(rng, Float32, m, 128)
+        b = SVector{m, Float64}(randn(rng, m))
+        work = copy(A)
+        cache = init(LinearProblem(work, b), alg; alias = LinearAliasSpecifier(alias_A = true))
+        slot = Ref(qr(A, ColumnNorm()))
+        x = zeros(Float64, size(A, 2))
+
+        # The merge base stores the unpromoted factors and solves with backslash.
+        reference_bytes = refactor_allocations(refactor_reference!, slot, x, copy(A), A, b)
+        @test refactor_allocations(refactor_and_solve!, cache, work, A) <= reference_bytes
+        @test cache.u ≈ x
+    end
+end
+
+@testset "Wide QR refreshes promoted factors" begin
+    A = Float32[1 0 0; 0 1 1]
+    b = SVector(1.0, 2.0)
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        cache = init(LinearProblem(A, b), alg)
+        qr_cache() = isnothing(alg) ? cache.cacheval.QRFactorizationPivoted : cache.cacheval
+        @test qr_cache().effective === nothing
+        @test solve!(cache).u ≈ [1.0, 1.0, 1.0]
+        promoted = qr_cache().effective
+        @test promoted isa QRPivoted{Float64}
+        solve!(cache)
+        @test qr_cache().effective === promoted
+
+        cache.A = Float32[2 0 0; 0 1.0f-20 1.0f-20]
+        @test solve!(cache).u ≈ [0.5, 0.0, 0.0]
+        @test qr_cache().effective !== promoted
+        @test LinearSolve._adjoint_solve(cache, [2.0, 1.0, 1.0]) ≈ [1.0, 0.0]
+    end
+end
+
 @testset "Wide QR adjoint with zero rows" begin
     cache = init(LinearProblem(zeros(0, 3), Float64[]), QRFactorization(ColumnNorm()))
     @test solve!(cache).u == zeros(3)

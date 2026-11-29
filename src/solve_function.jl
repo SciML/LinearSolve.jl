@@ -110,25 +110,40 @@ struct DirectLdiv!{cache} <: AbstractSolveFunction
     end
 end
 
-# Default solve! for non-caching or matrix types that don't need caching
-function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
-    (; A, b, u) = cache
-    ldiv!(u, A, b)
+# `ldiv!` reports a singular `A` (e.g. a zero pivot of the `Tridiagonal` LU or the
+# `SymTridiagonal` LDLt) by throwing. Return `ReturnCode.Failure` instead, as the LU
+# factorizations do.
+function _direct_ldiv!(cache::LinearCache, alg::DirectLdiv!, u, A, b)
+    try
+        ldiv!(u, A, b)
+    catch e
+        if e isa LinearAlgebra.SingularException ||
+                e isa LinearAlgebra.ZeroPivotException ||
+                e isa LinearAlgebra.LAPACKException
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            return SciMLBase.build_linear_solution(
+                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+            )
+        end
+        rethrow(e)
+    end
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing;
         retcode = ReturnCode.Success
     )
 end
 
+# Default solve! for non-caching or matrix types that don't need caching
+function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
+    (; A, b, u) = cache
+    return _direct_ldiv!(cache, alg, u, A, b)
+end
+
 # For caching DirectLdiv! with general matrices, just use regular ldiv!
 # (caching is only needed for specific matrix types like Tridiagonal)
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{true}, args...; kwargs...)
     (; A, b, u) = cache
-    ldiv!(u, A, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, A, b)
 end
 
 # Specialized handling for Tridiagonal matrices to avoid mutating cache.A
@@ -164,11 +179,7 @@ function SciMLBase.solve!(
     copyto!(cacheval.d, A.d)
     copyto!(cacheval.du, A.du)
     # Perform ldiv! on the copy, preserving the original A
-    ldiv!(u, cacheval, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, cacheval, b)
 end
 
 function SciMLBase.solve!(
@@ -180,9 +191,5 @@ function SciMLBase.solve!(
     copyto!(cacheval.dv, A.dv)
     copyto!(cacheval.ev, A.ev)
     # Perform ldiv! on the copy, preserving the original A
-    ldiv!(u, cacheval, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, cacheval, b)
 end

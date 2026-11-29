@@ -180,3 +180,32 @@ end
     @test SciMLBase.successful_retcode(solns.retcode)
     @test solns.u ≈ Matrix(Ans) \ Vector(bns)
 end
+
+@testset "DirectLdiv! reports a singular matrix as Failure (#1443)" begin
+    # rows 1 and 2 are equal
+    T = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+    b = [1.0, 1.0, 1.0]
+    mats = Any[
+        SymTridiagonal([1.0, 0.0, 1.0], [0.0, 0.0]),
+        Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], :U),
+        UpperTriangular([1.0 1.0 1.0; 0.0 0.0 1.0; 0.0 0.0 1.0]),
+    ]
+    # `ldiv!(::Tridiagonal, b)` exists from Julia 1.11 on
+    VERSION >= v"1.11" && push!(mats, T)
+    for A in mats
+        for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+            sol = solve(LinearProblem(copy(A), copy(b)), alg)
+            @test sol.retcode == ReturnCode.Failure
+        end
+    end
+    # `DirectLdiv!` is the default for a square `Tridiagonal` on Julia 1.11 and later
+    @static if VERSION >= v"1.11"
+        @test solve(LinearProblem(copy(T), copy(b))).retcode == ReturnCode.Failure
+        @test solve!(init(LinearProblem(copy(T), copy(b)))).retcode == ReturnCode.Failure
+        # a nonsingular matrix still solves
+        A = Tridiagonal([1.0, 1.0], [4.0, 4.0, 4.0], [1.0, 1.0])
+        sol = solve(LinearProblem(copy(A), copy(b)), DirectLdiv!())
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+    end
+end

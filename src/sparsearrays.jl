@@ -600,6 +600,11 @@ function LinearSolve.init_cacheval(
 end
 
 function _klu_ldiv!(u, F::KLU.AbstractKLUFactorization{Tv}, b) where {Tv}
+    size(b, 1) == size(F, 1) ||
+        throw(DimensionMismatch("KLU right-hand side has $(size(b, 1)) rows, expected $(size(F, 1))"))
+    size(u) == size(b) ||
+        throw(DimensionMismatch("KLU output size $(size(u)) must match right-hand side size $(size(b))"))
+
     # KLU uses the row count as the leading dimension for batched solves.
     if (u isa StridedVecOrMat{Tv} || (Tv <: Real && u isa StridedVecOrMat{ComplexF64})) &&
             b isa StridedVecOrMat &&
@@ -607,7 +612,7 @@ function _klu_ldiv!(u, F::KLU.AbstractKLUFactorization{Tv}, b) where {Tv}
         return ldiv!(u, F, b)
     end
     Tbuf = (Tv <: Complex || eltype(b) <: Complex) ? ComplexF64 : Tv
-    buf = similar(b, Tbuf)
+    buf = Array{Tbuf}(undef, size(b))
     copyto!(buf, b)
     ldiv!(F, buf)
     copyto!(u, buf)

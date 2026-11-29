@@ -153,6 +153,49 @@ end
     end
 end
 
+@testset "KLU structured batched RHS" begin
+    A = sparse([3.0 1; 2 5])
+    alg = KLUFactorization()
+    @testset "$(nameof(typeof(B))), padded output = $padded" for B in (
+                Diagonal([5.0, -2.0]),
+                Bidiagonal([5.0, -2.0], [10.0], :U),
+                Tridiagonal([-1.0], [5.0, -2.0], [10.0]),
+            ), padded in (false, true)
+        storage = fill(-99.0, padded ? 3 : 2, 2)
+        u0 = padded ? view(storage, 1:2, :) : storage
+        expected = A \ Matrix(B)
+        sol = solve(LinearProblem(A, B; u0), alg)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ expected
+        if padded
+            @test storage[3, :] == [-99.0, -99.0]
+        end
+    end
+end
+
+@testset "KLU rejects mismatched RHS and output dimensions" begin
+    A = sparse([3.0 1; 2 5])
+    alg = KLUFactorization()
+    u0 = fill(-99.0, 3)
+    @test_throws DimensionMismatch solve(LinearProblem(A, 1.0:2.0; u0), alg)
+    @test all(==(-99.0), u0)
+
+    B = [5.0 10; -1 -2]
+    for padded in (false, true)
+        storage = fill(-99.0, padded ? 3 : 2, 3)
+        u0 = padded ? view(storage, 1:2, :) : storage
+        @test_throws DimensionMismatch solve(LinearProblem(A, B; u0), alg)
+        @test all(==(-99.0), storage)
+    end
+
+    # The direct path must also reject extra RHS rows before copying into u0.
+    B_extra_row = [5.0 10; -1 -2; 7 14]
+    u0_packed = fill(-99.0, size(B_extra_row))
+    @test_throws DimensionMismatch solve(LinearProblem(A, B_extra_row; u0 = u0_packed), alg)
+    @test all(==(-99.0), u0_packed)
+end
+
 @testset "Cache reuse: new b and new A" begin
     A1 = rand(n, n) + n * I
     A2 = rand(n, n) + n * I

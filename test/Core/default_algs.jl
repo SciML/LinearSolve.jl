@@ -925,3 +925,23 @@ end
     sol = solve(LinearProblem(W, b))
     @test norm(W' * (W * sol.u - b)) / norm(W' * b) < 1.0e-10
 end
+
+@testset "Wide wrapped sparse QR returns a minimum-norm solution" begin
+    A = transpose(sparse(reshape([1.0, 1.0], 2, 1)))
+    b = [1.0]
+    W = adjoint(sparse(ComplexF64[1 + im 0; 0 2 - im; 1 1 + 2im]))
+    rhs = ComplexF64[1 + im, 2 - im]
+    xref = pinv(Matrix(W)) * rhs
+
+    for args in ((), (QRFactorization(),), (QRFactorization(ColumnNorm(), false),))
+        sol = solve(LinearProblem(A, b), args...)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [0.5, 0.5]
+        @test norm(A * sol.u - b) < 1.0e-12
+
+        sol = solve(LinearProblem(W, rhs), args...)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ xref
+        @test norm(W * sol.u - rhs) < 1.0e-12
+    end
+end

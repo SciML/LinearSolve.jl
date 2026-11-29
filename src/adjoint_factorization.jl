@@ -289,7 +289,7 @@ function _lhl_adjoint_reuse_solve!(x::AbstractMatrix, M, b, ws, refine::Int)
 end
 
 """
-    _nonsquare_pullback_factors(cache, A, b, x, lambda, dx)
+    _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, solve_adjoint)
 
 The part of the reverse-mode cotangent of `A` that the square-system formula `-lambda xᴴ`
 leaves out, as the pair `(u, v)` whose outer product `u vᴴ` is that term, or `nothing` when
@@ -304,21 +304,24 @@ Which one depends on the shape, and for a full-rank `A` only one of them is ever
     `(Aᴴ \\ x) (dx - A \\ (A dx))ᴴ`
 
 Both are written as solves with `A` rather than through `AᴴA`/`AAᴴ` so the normal
-equations, and the squared condition number that comes with them, stay out of it. The solves
-go through the cache's own solver, reusing its factorization when there is one.
+equations, and the squared condition number that comes with them, stay out of it. The
+forward solves use the cache's solver and reuse its factorization when available. The
+wide-system term uses `solve_adjoint(x)` when supplied, or the cache-backed adjoint solve
+when `solve_adjoint === nothing`.
 
 Returns `nothing` for anything that is not an `AbstractMatrix`, since the correction needs
 to solve with `A` itself. See SciML/LinearSolve.jl#1309.
 """
-_nonsquare_pullback_factors(cache, A, b, x, lambda, dx) = nothing
+_nonsquare_pullback_factors(cache, A, b, x, lambda, dx, solve_adjoint) = nothing
 
-function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx)
+function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx, solve_adjoint)
     m, n = size(A)
     m == n && return nothing
     return if m > n
         (b - A * x, _pinv_solve(cache, A, lambda))
     else
-        (_adjoint_solve(cache, x, A), dx - _pinv_solve(cache, A, A * dx))
+        u = solve_adjoint === nothing ? _adjoint_solve(cache, x, A) : solve_adjoint(x)
+        (u, dx - _pinv_solve(cache, A, A * dx))
     end
 end
 
@@ -372,14 +375,14 @@ function _original_A(cache)
 end
 
 """
-    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx)
+    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx, solve_adjoint = nothing)
 
 Accumulate [`_nonsquare_pullback_factors`](@ref) into `dA` in place, leaving it untouched
 when there is no correction to make. An immutable `dA`, such as an `SMatrix`, gets a new
 array instead, so callers use the returned value.
 """
-function _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx)
-    factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx)
+function _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx, solve_adjoint = nothing)
+    factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, solve_adjoint)
     factors === nothing && return dA
     u, v = factors
     ArrayInterface.can_setindex(dA) || return dA + u * adjoint(v)

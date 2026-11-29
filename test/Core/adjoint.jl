@@ -633,3 +633,25 @@ end
         end
     end
 end
+
+@testset "Wide reverse-mode gradients use the adjoint solver override" begin
+    A = [1.0 0 0; 0 1 0.5]
+    b = [1.0, 2.0]
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        @testset "$(typeof(alg))" begin
+            adjoint_operators = Matrix{Float64}[]
+            function precs(M, p)
+                push!(adjoint_operators, Matrix(M))
+                return I, I
+            end
+            sensealg = LinearSolveAdjoint(; linsolve = KrylovJL_LSMR(; precs))
+            dA, db = Zygote.gradient(A, b) do A, b
+                prob = LinearProblem(A, b)
+                return sum((alg === nothing ? solve(prob; sensealg) : solve(prob, alg; sensealg)).u)
+            end
+            @test adjoint_operators == [A', A']
+            @test db ≈ [1, 6 / 5]
+            @test dA[:, 3] ≈ [-2 / 5, -8 / 25]
+        end
+    end
+end

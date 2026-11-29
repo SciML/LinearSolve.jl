@@ -378,3 +378,22 @@ end
         end
     end
 end
+
+@testset "Wide solve! reverse rule uses the adjoint solver override" begin
+    A = [1.0 0 0; 0 1 0.5]
+    b = [1.0, 2.0]
+    adjoint_operators = Matrix{Float64}[]
+    function precs(M, p)
+        push!(adjoint_operators, Matrix(M))
+        return I, I
+    end
+    sensealg = LinearSolveAdjoint(; linsolve = KrylovJL_LSMR(; precs))
+
+    wide_solve!(cache) = sum(solve!(cache).u)
+    cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()); sensealg)
+    rule = Mooncake.build_rrule(wide_solve!, cache)
+    _, gradient = Mooncake.value_and_pullback!!(rule, 1.0, wide_solve!, cache)
+    @test adjoint_operators == [A', A']
+    @test gradient[2].fields.b ≈ [1, 6 / 5]
+    @test gradient[2].fields.A[:, 3] ≈ [-2 / 5, -8 / 25]
+end

@@ -1283,19 +1283,20 @@ forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+`Aᴴ λ = dy`. Generic pivoted QR uses the stored factorization and the same rank
+cutoff as the forward solve. BLAS pivoted QR uses a fresh factorization of the
+adjoint of the backed-up `A`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
 `SparseColumnPivotedQR`, `_spqr_adjoint_solve` for SuiteSparse's `QRSparse`,
-and the dense-style fresh pivoted QR for a materialized `QRPivoted` (whose
-forward solve is already the minimum-norm least-squares one).
+and the dense-style adjoint solve for a materialized `QRPivoted`.
 """
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if cache.A isa DenseMatrix
+        F = cv.QRFactorizationPivoted
+        _is_generic_pivoted_qr(F) && return _generic_pivoted_qr_adjoint(F, dy)
         A = cv.A_backup
         Aq = adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1319,6 +1320,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     @static if Base.USE_GPL_LIBS
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, dy)
     end
+    _is_generic_pivoted_qr(F) && return _generic_pivoted_qr_adjoint(F, dy)
     if F isa LinearAlgebra.QRPivoted
         return qr(adjoint(convert(AbstractMatrix, cache.A)), _qr_fallback_pivot(cache.A)) \ dy
     end

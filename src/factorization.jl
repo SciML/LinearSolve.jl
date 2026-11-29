@@ -106,7 +106,58 @@ function _check_residual_safety(
     return nothing
 end
 
-_ldiv!(x, A, b) = ldiv!(x, A, b)
+_is_generic_pivoted_qr(F) = F isa LinearAlgebra.QRPivoted &&
+    !(eltype(F) <: LinearAlgebra.BlasFloat)
+
+function _pivoted_qr_rank(F)
+    # Use the leading-diagonal cutoff in LinearAlgebra.rank(::QRPivoted),
+    # with the same min(m, n) * eps relative tolerance on older Julia versions.
+    @static if VERSION >= v"1.12"
+        return LinearAlgebra.rank(F)
+    else
+        k = min(size(F)...)
+        k == 0 && return 0
+        tol = k * eps(real(float(eltype(F)))) * abs(F.factors[1, 1])
+        return something(findfirst(i -> abs(F.factors[i, i]) <= tol, 1:k), k + 1) - 1
+    end
+end
+
+_pivoted_qr_rowspace(F, r) = qr(adjoint(view(F.R, 1:r, :)))
+
+function _ldiv!(x, F, b)
+    _is_generic_pivoted_qr(F) || return ldiv!(x, F, b)
+    r = _pivoted_qr_rank(F)
+    r == 0 && return fill!(x, zero(eltype(x)))
+    r == size(F, 2) && return ldiv!(x, F, b)
+
+    # Factor R[1:r, :]' = Z T so zero-padding the triangular solution
+    # before applying Z puts the result in the retained row space.
+    G = _pivoted_qr_rowspace(F, r)
+    c = selectdim(adjoint(F.Q) * b, 1, 1:r)
+    z = fill!(similar(x), zero(eltype(x)))
+    ldiv!(adjoint(UpperTriangular(G.R)), copyto!(selectdim(z, 1, 1:r), c))
+    LinearAlgebra.lmul!(G.Q, z)
+    copyto!(selectdim(x, 1, F.p), z)
+    return x
+end
+
+function _generic_pivoted_qr_adjoint(F, b)
+    r = _pivoted_qr_rank(F)
+    y = fill!(similar(b, size(F, 1), Base.tail(size(b))...), zero(eltype(b)))
+    r == 0 && return y
+
+    # Apply the adjoint of the forward solve with the same retained rows of R.
+    yr = selectdim(y, 1, 1:r)
+    g = copy(selectdim(b, 1, F.p))
+    if r < size(F, 2)
+        G = _pivoted_qr_rowspace(F, r)
+        LinearAlgebra.lmul!(adjoint(G.Q), g)
+        ldiv!(UpperTriangular(G.R), copyto!(yr, selectdim(g, 1, 1:r)))
+    else
+        ldiv!(adjoint(UpperTriangular(F.R)), copyto!(yr, g))
+    end
+    return LinearAlgebra.lmul!(F.Q, y)
+end
 
 @static if VERSION < v"1.11"
     # Julia 1.10 solves with these through `reshape(x, n, 1)` or `view(x, 1:n, :)`, which

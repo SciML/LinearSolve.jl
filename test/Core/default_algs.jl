@@ -889,20 +889,37 @@ end
     @testset "default QR fallback on singular $T matrix" for T in (BigFloat, Complex{BigFloat})
         A = T[1 2; 2 4]
         b1 = T[1, 2]
-        b2 = T[3, 6]
-        ref1 = qr(A, ColumnNorm()) \ b1
-        ref2 = qr(A, ColumnNorm()) \ b2
+        b2 = 3b1
+        expected = T[1, 2] / 5
 
         cache = init(LinearProblem(copy(A), copy(b1)))
         sol1 = solve!(cache)
         @test sol1.retcode === ReturnCode.Success
         @test cache.cacheval.fell_back_to_qr
-        @test sol1.u ≈ ref1
+        @test sol1.u ≈ expected
+        x = copy(sol1.u)
 
         cache.b = copy(b2)
         sol2 = solve!(cache)
         @test sol2.retcode === ReturnCode.Success
-        @test sol2.u ≈ ref2
+        @test sol2.u ≈ 3expected
+
+        g = T[1, 0]
+        cache.b = copy(g)
+        adj = solve!(cache; adjoint = true)
+        @test dot(g, x) ≈ dot(adj.u, b1)
+
+        sol = solve(LinearProblem(copy(A), copy(b1)), QRFactorization(ColumnNorm()))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ expected
+    end
+
+    @testset "default QR fallback with a zero column" begin
+        A = BigFloat[1 0; 2 0]
+        b = BigFloat[1, 2]
+        sol = solve(LinearProblem(A, b))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ BigFloat[1, 0]
     end
 
     @testset "QRFactorization on $T" for T in (Float16, ComplexF16, BigFloat, Complex{BigFloat})

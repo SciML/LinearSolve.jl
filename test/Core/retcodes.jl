@@ -209,3 +209,104 @@ end
         @test sol.u ≈ Matrix(A) \ b
     end
 end
+
+@testset "DirectLdiv! on a Bidiagonal with a zero diagonal entry (#1443)" begin
+    x = [1.0, -2.0, 3.0]
+    for uplo in (:U, :L)
+        S = Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], uplo)
+        A = Bidiagonal([2.0, 3.0, 4.0], [1.0, -1.0], uplo)
+        # `DirectLdiv!` is the default for a `Bidiagonal` on Julia 1.11 and later
+        algs = VERSION >= v"1.11" ? (nothing, DirectLdiv!(), DirectLdiv!(Val(false))) :
+            (DirectLdiv!(), DirectLdiv!(Val(false)))
+        for alg in algs
+            @test solve(LinearProblem(copy(S), [1.0, 2.0, 3.0]), alg).retcode ==
+                ReturnCode.Failure
+            cache = init(LinearProblem(copy(S), [1.0, 2.0, 3.0]), alg)
+            @test solve!(cache).retcode == ReturnCode.Failure
+            # the same cache recovers once given a nonsingular matrix
+            cache.A = copy(A)
+            cache.b = A * x
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ x
+            sol = solve(LinearProblem(copy(A), A * x), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ x
+            # a matrix right-hand side
+            X = [x 2x]
+            sol = solve(LinearProblem(copy(S), [1.0 1.0; 2.0 2.0; 3.0 3.0]), alg)
+            @test sol.retcode == ReturnCode.Failure
+            sol = solve(LinearProblem(copy(A), A * X), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ X
+            # a larger system
+            L = Bidiagonal([ones(20); 0.0; ones(19)], ones(39), uplo)
+            @test solve(LinearProblem(L, ones(40)), alg).retcode == ReturnCode.Failure
+            L = Bidiagonal(fill(4.0, 40), ones(39), uplo)
+            sol = solve(LinearProblem(L, L * (1:40)), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ 1:40
+        end
+    end
+end
+
+@static if VERSION >= v"1.11"
+    @testset "DirectLdiv!(Val(false)) on a Tridiagonal retries with a fresh matrix (#1443)" begin
+        x = [1.0, -2.0, 3.0]
+        # rows 1 and 2 are equal
+        S = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+        A = Tridiagonal([1.0, -1.0], [4.0, 5.0, 6.0], [2.0, 1.0])
+        cache = init(LinearProblem(copy(S), [1.0, 1.0, 1.0]), DirectLdiv!(Val(false)))
+        @test solve!(cache).retcode == ReturnCode.Failure
+        cache.A = copy(A)
+        cache.b = A * x
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        # the copying default keeps `cache.A`, so it solves the same system again
+        for alg in (nothing, DirectLdiv!())
+            cache = init(LinearProblem(copy(S), [1.0, 1.0, 1.0]), alg)
+            @test solve!(cache).retcode == ReturnCode.Failure
+            @test cache.A == S
+            @test solve!(cache).retcode == ReturnCode.Failure
+            cache.A = copy(A)
+            cache.b = A * x
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ x
+            @test cache.A == A
+            # a matrix right-hand side
+            X = [x 2x]
+            sol = solve(LinearProblem(copy(A), A * X), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ X
+            # pivoting: a zero leading diagonal entry is not a zero pivot
+            P = Tridiagonal([1.0, 1.0], [0.0, 1.0, 1.0], [1.0, 2.0])
+            sol = solve(LinearProblem(copy(P), P * x), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ x
+        end
+    end
+end
+
+# `ldiv!` raising a LAPACK status: a positive one reports a singular factor, a negative
+# one an illegal argument, which is a bug to surface rather than a solver failure.
+struct LAPACKStatusMatrix <: AbstractMatrix{Float64}
+    info::Int
+end
+Base.size(::LAPACKStatusMatrix) = (2, 2)
+Base.getindex(::LAPACKStatusMatrix, i::Int, j::Int) = Float64(i == j)
+Base.copy(A::LAPACKStatusMatrix) = A
+function LinearAlgebra.ldiv!(u::AbstractVector, A::LAPACKStatusMatrix, b::AbstractVector)
+    throw(LinearAlgebra.LAPACKException(A.info))
+end
+
+@testset "DirectLdiv! lets an illegal-argument LAPACK status propagate (#1443)" begin
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        @test solve(LinearProblem(LAPACKStatusMatrix(2), [1.0, 1.0]), alg).retcode ==
+            ReturnCode.Failure
+        @test_throws LinearAlgebra.LAPACKException solve(
+            LinearProblem(LAPACKStatusMatrix(-3), [1.0, 1.0]), alg
+        )
+    end
+end

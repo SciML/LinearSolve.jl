@@ -585,3 +585,73 @@ end
         end
     end
 end
+
+@testset "A direct adjoint solve reports a singular matrix as Failure (#1443)" begin
+    rhs = [1.0, 2.0, 3.0]
+    # In each `adjoint(A)` row 2 is the sum of rows 1 and 3 (or equal to row 1), so
+    # `adjoint(A) * u = rhs` has no solution.
+    singular = Any[
+        Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], :U),
+        Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], :L),
+    ]
+    nonsingular = Any[
+        Bidiagonal([2.0, 3.0, 4.0], [1.0, -1.0], :U),
+        Bidiagonal([2.0, 3.0, 4.0], [1.0, -1.0], :L),
+    ]
+    # `DirectLdiv!` handles a `Tridiagonal` from Julia 1.11 on, where it is also the
+    # default for `Tridiagonal` and `Bidiagonal`
+    @static if VERSION >= v"1.11"
+        push!(singular, Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0]))
+        push!(nonsingular, Tridiagonal([1.0, -1.0], [4.0, 5.0, 6.0], [2.0, 1.0]))
+        algs = (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+    else
+        algs = (DirectLdiv!(), DirectLdiv!(Val(false)))
+    end
+    for A in singular, alg in algs
+        cache = init(LinearProblem(copy(A), copy(rhs)), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Failure
+        # the vector-returning path the reverse-mode rules use throws instead of
+        # handing a wrong vector to the pullback
+        cache = init(LinearProblem(copy(A), copy(rhs)), alg)
+        @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
+            cache, copy(rhs)
+        )
+    end
+    x = [1.0, -2.0, 3.0]
+    for A in nonsingular, alg in algs
+        cache = init(LinearProblem(copy(A), adjoint(A) * x), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test cache.A == A
+        # the forward solve on the same cache is unaffected
+        cache.b = A * x
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+    end
+
+    # Triangular matrices reach `DirectLdiv!` through the `DefaultLinearSolver` wrapper.
+    U = UpperTriangular([1.0 1.0 1.0; 0.0 0.0 1.0; 0.0 0.0 1.0])
+    @test LinearSolve.defaultalg(U, rhs, LinearSolve.OperatorAssumptions(true)).alg ===
+        LinearSolve.DefaultAlgorithmChoice.DirectLdiv!
+    for alg in (nothing, DirectLdiv!())
+        cache = init(LinearProblem(copy(U), copy(rhs)), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        cache = init(LinearProblem(copy(U), copy(rhs)), alg)
+        @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
+            cache, copy(rhs)
+        )
+    end
+    triangular = (
+        UpperTriangular([2.0 1.0 1.0; 0.0 3.0 1.0; 0.0 0.0 4.0]),
+        LowerTriangular([2.0 0.0 0.0; 1.0 3.0 0.0; 1.0 1.0 4.0]),
+    )
+    for M in triangular, alg in (nothing, DirectLdiv!())
+        cache = init(LinearProblem(copy(M), adjoint(M) * x), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+    end
+end

@@ -551,8 +551,7 @@ end
 end
 
 @inline _unscaled_operator(A) = A
-@inline _unscaled_operator(A::SciMLOperators.ScaledOperator) =
-    _unscaled_operator(last(SciMLOperators.getops(A)))
+@inline _unscaled_operator(A::SciMLOperators.ScaledOperator) = _unscaled_operator(A.L)
 
 """
     __init_u0_from_Ab(A, b)

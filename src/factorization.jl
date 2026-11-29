@@ -122,7 +122,14 @@ _ldiv!(x, A, b) = ldiv!(x, A, b)
     function _ldiv!(
             x::Vector{T}, A::LinearAlgebra.SVD{T}, b::Vector{T}
         ) where {T <: LinearAlgebra.BlasFloat}
-        return copyto!(x, A \ b)
+        return isempty(A.S) ? fill!(x, zero(T)) : copyto!(x, A \ b)
+    end
+end
+
+@static if VERSION < v"1.13"
+    # `ldiv!(::SVD, b)` reads `S[1]`, so an `A` with no rows or columns throws
+    function _ldiv!(x::Vector, A::LinearAlgebra.SVD, b::Vector)
+        return isempty(A.S) ? fill!(x, zero(eltype(x))) : ldiv!(x, A, b)
     end
 end
 
@@ -158,7 +165,7 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
     # below it are structurally zero and contribute nothing to the solve.
     R = view(F.qr_of_transpose.R, 1:nrows, 1:nrows)
     y = ldiv!(
-        LinearAlgebra.adjoint(LinearAlgebra.UpperTriangular(R)),
+        adjoint(LinearAlgebra.UpperTriangular(R)),
         copyto!(similar(x, nrows), b)
     )
     fill!(x, zero(eltype(x)))

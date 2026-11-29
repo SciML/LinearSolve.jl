@@ -84,7 +84,7 @@ end
 # Handle special case of Column-pivoted QR fallback for LU
 function __setfield!(
         cache::DefaultLinearSolverInit,
-        alg::DefaultLinearSolver, v::LinearAlgebra.QRPivoted
+        alg::DefaultLinearSolver, v::Union{LinearAlgebra.QRPivoted, HalfPrecisionPivotedQR}
     )
     return setfield!(cache, :QRFactorizationPivoted, v)
 end
@@ -1283,9 +1283,9 @@ forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`. Generic pivoted QR uses the stored factorization and the same rank
-cutoff as the forward solve. BLAS pivoted QR uses a fresh factorization of the
-adjoint of the backed-up `A`.
+`Aᴴ λ = dy`. Generic and half-precision pivoted QR use the stored factorization
+and the same rank cutoff as the forward solve. The other dense paths factor
+the adjoint of the backed-up `A`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1296,7 +1296,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if cache.A isa DenseMatrix
         F = cv.QRFactorizationPivoted
-        _is_generic_pivoted_qr(F) && return _generic_pivoted_qr_adjoint(F, dy)
+        _uses_pivoted_qr_rank(F) && return _pivoted_qr_adjoint(F, dy)
         A = cv.A_backup
         Aq = adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1320,7 +1320,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     @static if Base.USE_GPL_LIBS
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, dy)
     end
-    _is_generic_pivoted_qr(F) && return _generic_pivoted_qr_adjoint(F, dy)
+    _uses_pivoted_qr_rank(F) && return _pivoted_qr_adjoint(F, dy)
     if F isa LinearAlgebra.QRPivoted
         return qr(adjoint(convert(AbstractMatrix, cache.A)), _qr_fallback_pivot(cache.A)) \ dy
     end
@@ -1358,6 +1358,11 @@ end
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.QRFactorizationPivoted)
+            quote
+                F = cache.cacheval.QRFactorizationPivoted
+                F isa HalfPrecisionPivotedQR ? _pivoted_qr_adjoint(F, dy) : adjoint(F) \ dy
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,
@@ -1371,7 +1376,6 @@ end
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,
-                    DefaultAlgorithmChoice.QRFactorizationPivoted,
                     DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
                 )
             )

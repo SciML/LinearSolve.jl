@@ -947,3 +947,42 @@ end
         @test sol_ns.u ≈ qr(Atall, NoPivot()) \ btall
     end
 end
+
+@testset "Float16 pivoted QR rank" begin
+    n = 1024
+    A = Matrix{Float16}(I, n, n)
+    b = ones(Float16, n)
+
+    @testset "Explicit square QR" begin
+        sol = solve(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u == b
+        @test iszero(norm(A * sol.u - b))
+    end
+
+    @testset "Default wide QR" begin
+        Awide = hcat(A, zeros(Float16, n))
+        sol = solve(LinearProblem(copy(Awide), b))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u == [b; zero(Float16)]
+        @test iszero(norm(Awide * sol.u - b))
+    end
+
+    @testset "Default QR fallback adjoint" begin
+        δ = Float16(2.0^-12)
+        A = Float16[1 0 0; 0 δ 0; 0 0 0]
+        b = Float16[1, δ, 0]
+        g = Float16[0, δ, 1]
+        cache = init(LinearProblem(A, b))
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        @test cache.cacheval.fell_back_to_qr
+        @test sol.u == Float16[1, 1, 0]
+        x = copy(sol.u)
+
+        cache.b = g
+        adj = solve!(cache; adjoint = true)
+        @test adj.u == Float16[0, 1, 0]
+        @test dot(g, x) == dot(adj.u, b)
+    end
+end

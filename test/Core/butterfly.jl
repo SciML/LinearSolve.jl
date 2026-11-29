@@ -125,6 +125,23 @@ end
     @test cache.b == [1.0]
 end
 
+@testset "Solution destination shares diagonal storage" begin
+    diagonal = [2.0]
+    cache = init(
+        LinearProblem(Diagonal(diagonal), [1.0]; u0 = diagonal), ButterflyFactorization();
+        alias = LinearAliasSpecifier(alias_A = false)
+    )
+    for adjoint in (false, true)
+        @test solve!(cache; adjoint).u ≈ [0.5]
+        @test diagonal == [2.0]
+    end
+    for adjoint in (false, true)
+        cache.u = parent(cache.A)
+        @test solve!(cache; adjoint).u ≈ [0.5]
+        @test parent(cache.A) == [2.0]
+    end
+end
+
 @testset "Padding as in RecursiveFactorization: n = $n" for n in (5, 6, 7)
     pad! = Base.get_extension(LinearSolve, :LinearSolveRecursiveFactorizationExt).pad!
     A = rand(n, n)

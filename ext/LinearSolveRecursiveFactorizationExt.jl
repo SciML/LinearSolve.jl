@@ -217,13 +217,22 @@ function pad!(P, A)
     return P
 end
 
+_shares_storage(u, input) = Base.mightalias(u, input)
+
+function _shares_storage(u, input::AbstractArray)
+    Base.mightalias(u, input) && return true
+    # Some wrappers, including Diagonal, do not report the storage of their parent.
+    storage = parent(input)
+    return storage !== input && _shares_storage(u, storage)
+end
+
 function LinearSolve._init_solution_buffer(::ButterflyFactorization, prob, A, b, u0)
     # Use a replaceable vector in the precision needed by both forward and adjoint solves.
     # Check the original inputs, since the cache may already hold private copies.
     T = promote_type(eltype(A), eltype(b))
     n = size(A, 2)
     if u0 isa Vector{T} && length(u0) == n &&
-            !Base.mightalias(u0, prob.A) && !Base.mightalias(u0, prob.b)
+            !_shares_storage(u0, prob.A) && !_shares_storage(u0, prob.b)
         return u0
     end
     return zeros(T, n)
@@ -231,7 +240,7 @@ end
 
 function LinearSolve._store_solution!(cache, ::ButterflyFactorization, result)
     u = cache.u
-    if axes(u) != axes(result) || Base.mightalias(u, cache.A) || Base.mightalias(u, cache.b)
+    if axes(u) != axes(result) || _shares_storage(u, cache.A) || _shares_storage(u, cache.b)
         u = similar(u, length(result))
         cache.u = u
     end

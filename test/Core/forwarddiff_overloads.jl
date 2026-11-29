@@ -8,6 +8,7 @@ using ComponentArrays
 using Sparspak
 using SpecializingFactorizations
 using RecursiveFactorization
+using StaticArrays: SMatrix
 
 function h(p)
     return (
@@ -1073,6 +1074,24 @@ end
         end
         @test ForwardDiff.jacobian(grown, q0) ≈ ForwardDiff.jacobian(dense_u, q0) rtol = 1.0e-8
     end
+end
+
+@testset "GMRES with a static primal matrix and a Dual right-hand side" begin
+    A = SMatrix{2, 2}(2.0, 1.0, 1.0, 3.0)
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    u0 = zeros(eltype(b), 2)
+    cache = init(LinearProblem(A, b; u0), KrylovJL_GMRES())
+
+    # Apply the inverse [3 -1; -1 2] / 5 to b and db separately.
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1 / 5, 3 / 5]
+    @test [ForwardDiff.partials(x, 1) for x in u] ≈ [3 / 5, -1 / 5]
+
+    b2 = [ForwardDiff.Dual(2.0, 0.0), ForwardDiff.Dual(1.0, 1.0)]
+    reinit!(cache; b = b2, reuse_precs = true)
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1.0, 0.0]
+    @test [ForwardDiff.partials(x, 1) for x in u] ≈ [-1 / 5, 2 / 5]
 end
 
 # https://github.com/SciML/LinearSolve.jl/issues/1315

@@ -139,15 +139,16 @@ using LinearSolve, LinearAlgebra, Test
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
 
-        # Announce the new problem size, then set A to a new larger matrix.
-        resize!(cache, 5)
+        # Set A to a new larger matrix.
         A_new = rand(5, 5) + 5I
         b_new = rand(5)
+        expected = A_new \ b_new
         cache.A = A_new
         cache.b = b_new
         cache.u = zeros(5)
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
 
         # Set A to the same object again (in-place mutation + re-assignment)
         A_new .= rand(5, 5) + 5I
@@ -159,6 +160,45 @@ using LinearSolve, LinearAlgebra, Test
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ expected
+    end
+
+    @testset "staged direct cache assignments" begin
+        A = [2.0 0.0; 0.0 3.0]
+        A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
+        expected = [1.0, 2.0, 3.0]
+        for alg in (nothing, LUFactorization(), GenericLUFactorization()), first_field in (:A, :b)
+            cache = init(LinearProblem(A, [2.0, 6.0]), alg; alias = false)
+            @test solve!(cache).u ≈ [1.0, 2.0]
+            b_new = A_new * expected
+            if first_field === :A
+                cache.A = copy(A_new)
+                @test_throws DimensionMismatch solve!(cache)
+                cache.b = b_new
+            else
+                cache.b = b_new
+                @test_throws DimensionMismatch solve!(cache)
+                cache.A = copy(A_new)
+            end
+            @test_throws DimensionMismatch solve!(cache)
+            cache.u = zeros(3)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ expected
+        end
+    end
+
+    @testset "rectangular cache RHS follows the solve direction" begin
+        A = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]), SVDFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+        @test_throws DimensionMismatch solve!(cache; adjoint = true)
+
+        cache.b = [2.0, 6.0, 0.0]
+        @test_throws DimensionMismatch solve!(cache)
+        cache.u = zeros(2)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [1.0, 2.0]
     end
 
     @testset "multiple resizes" begin

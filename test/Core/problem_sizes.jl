@@ -6,27 +6,18 @@ matrix_for(alg, n, m = n) = alg isa KLUFactorization ? sparse(rand(n, m)) : rand
 function check_bad_b_rejection(alg, A, b, n)
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
-    old_b = cache.b
-    old_u = cache.u
-    old_isfresh = cache.isfresh
-    bad_b = rand(n)
-    @test_throws DimensionMismatch (cache.b = bad_b)
-    @test cache.b === old_b
-    @test cache.u === old_u
-    @test cache.isfresh === old_isfresh
+    cache.b = rand(n)
+    @test_throws DimensionMismatch solve!(cache)
+    @test !cache.isfresh
     return nothing
 end
 
 function check_bad_A_rejection(alg, A, b, bad_A)
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
-    old_A = cache.A
-    old_b = cache.b
-    old_isfresh = cache.isfresh
-    @test_throws DimensionMismatch (cache.A = bad_A)
-    @test cache.A === old_A
-    @test cache.b === old_b
-    @test cache.isfresh === old_isfresh
+    cache.A = bad_A
+    @test_throws DimensionMismatch solve!(cache)
+    @test cache.isfresh
     return nothing
 end
 
@@ -58,9 +49,11 @@ end
             @test solve!(cache).u ≈ Matrix(AA) \ b
 
             cache = init(LinearProblem(AA, rand(10, 2)), alg)
-            @test_throws DimensionMismatch (cache.b = rand(11, 2))
+            cache.b = rand(11, 2)
+            @test_throws DimensionMismatch solve!(cache)
             B = rand(10, 3)
             cache.b = B
+            @test_throws DimensionMismatch solve!(cache)
             cache.u = zeros(10, 3)
             @test size(cache.b) == (10, 3)
             @test solve!(cache).u ≈ Matrix(AA) \ B
@@ -94,6 +87,17 @@ end
             @test size(cache.A) == (12, 12)
             @test size(cache.b) == (12,)
             @test size(cache.u) == (12,)
+        end
+    end
+
+    @testset "staged replacement respects the cached algorithm's matrix shape" begin
+        A_rect = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        default_lu = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.GenericLUFactorization)
+        for alg in (LUFactorization(), default_lu)
+            cache = init(LinearProblem([2.0 0.0; 0.0 3.0], [2.0, 6.0]), alg)
+            cache.A = A_rect
+            cache.u = zeros(3)
+            @test_throws DimensionMismatch solve!(cache)
         end
     end
 

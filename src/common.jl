@@ -335,8 +335,16 @@ end
 @inline _prepare_cache_assignment(cache::LinearCache, name::Symbol, x) =
     _convert_cache_field(cache, name, x)
 
-@inline function _check_cache_assignment_size(cache::LinearCache, name::Symbol, x)
+@inline function _check_cache_assignment_size(
+        cache::LinearCache, name::Symbol, x, allow_staging::Bool = false
+    )
+    (name === :A || name === :b) || return nothing
     resize_rows = _resize_rows(getfield(cache, :resize_state))
+    # Direct assignment can replace the operands in either order. Keep the
+    # assignment-time checks for announced resizes and fixed-size static fields.
+    if allow_staging && resize_rows === nothing && !(getfield(cache, name) isa StaticArray)
+        return nothing
+    end
     if name === :A
         if resize_rows === nothing
             expected_size = _cache_problem_size(cache)
@@ -353,7 +361,7 @@ end
                 )
             )
         end
-    elseif name === :b
+    else
         expected_rows = resize_rows === nothing ?
             first(_cache_problem_size(cache)) : resize_rows
         _problem_rows(x) == expected_rows || throw(
@@ -438,7 +446,7 @@ end
 # through the prepared-assignment helper used by `reinit!` prevents Julia from
 # eliding the LinearSolution wrapper in warm standalone LU solves.
 @inline function Base.setproperty!(cache::LinearCache, name::Symbol, x)
-    _check_cache_assignment_size(cache, name, x)
+    _check_cache_assignment_size(cache, name, x, true)
     x = _convert_cache_field(cache, name, x)
     if name === :A
         setfield!(cache, :isfresh, true)
@@ -1140,6 +1148,29 @@ function SciMLBase.solve(
     return solve!(cache)
 end
 
+@inline function _check_cache_solve_sizes(cache::LinearCache, adjoint::Bool)
+    (; A, b, u, alg) = cache
+    m, n = _problem_size(A)
+    b_rows, u_rows = adjoint ? (n, m) : (m, n)
+    _problem_rows(b) == b_rows || throw(
+        DimensionMismatch("`cache.b` must have $b_rows rows for this solve, got $(_problem_rows(b)).")
+    )
+    _problem_rows(u) == u_rows || throw(
+        DimensionMismatch("`cache.u` must have $u_rows rows for this solve, got $(_problem_rows(u)).")
+    )
+    if (b isa AbstractMatrix || u isa AbstractMatrix) && size(u, 2) != size(b, 2)
+        throw(DimensionMismatch("`cache.u` and `cache.b` must have the same number of columns."))
+    end
+    if m != n && A isa AbstractMatrix
+        # Staged replacement keeps the algorithm selected at init.
+        active_alg = alg isa DefaultLinearSolver ? algchoice_to_alg(Symbol(alg.alg)) : alg
+        needs_square_A(active_alg) && throw(
+            DimensionMismatch("$(nameof(typeof(active_alg))) requires a square `cache.A`, got $(m)x$(n).")
+        )
+    end
+    return nothing
+end
+
 """
     solve!(cache::LinearCache, args...; adjoint = false, kwargs...)
 
@@ -1155,11 +1186,16 @@ lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factori
 
 Algorithms that have not opted into reusing their factorization for an adjoint solve
 fall back to factorizing `adjoint(A)`, so the keyword is always answerable. The
-solution is written into `cache.u` as usual.
+solution is written into `cache.u` as usual. For a rectangular problem, solve in
+the forward direction once before replacing `cache.b` and `cache.u` for the adjoint.
+
+`cache.A`, `cache.b`, and `cache.u` may be replaced in separate assignments. Their
+dimensions must agree for the requested direction when `solve!` is called.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
+    _check_cache_solve_sizes(cache, adjoint)
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
     return solve!(cache, cache.alg, args...; kwargs...)
 end
@@ -1167,7 +1203,7 @@ end
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
-    cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
+    cache.isfresh && solve!(cache, args...; kwargs...)
     copyto!(cache.u, _adjoint_solve(cache, cache.b))
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success

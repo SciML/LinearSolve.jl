@@ -119,7 +119,7 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         @test cache.abstol isa Real
     end
 
-    @testset "dimension mismatches are rejected without changing the cache" begin
+    @testset "dimension mismatches are rejected at init and solve" begin
         for bad in (short_params(), long_params())
             @test_throws DimensionMismatch solve(LinearProblem(A, bad))
             @test_throws DimensionMismatch init(LinearProblem(A, bad), LUFactorization())
@@ -127,15 +127,13 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
 
         cache = init(LinearProblem(A, params()), LUFactorization())
         old_b = cache.b
-        old_buffer = cache.cache.b
-        old_repack = cache.repack
         old_A = cache.A
-        @test_throws DimensionMismatch (cache.b = short_params())
-        @test cache.b === old_b
-        @test cache.cache.b === old_buffer
-        @test cache.repack === old_repack
-        @test_throws DimensionMismatch (cache.A = rand(N + 1, N + 1))
-        @test cache.A === old_A
+        cache.b = short_params()
+        @test_throws DimensionMismatch solve!(cache)
+        cache.b = old_b
+        cache.A = rand(N + 1, N + 1)
+        @test_throws DimensionMismatch solve!(cache)
+        cache.A = old_A
         @test flatten(solve!(cache).u) ≈ reference
     end
 

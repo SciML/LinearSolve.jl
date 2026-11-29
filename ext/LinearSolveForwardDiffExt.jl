@@ -485,7 +485,10 @@ function __dual_init(
     new_u0 = nodual_value(u0)
 
     if alg isa SparspakFactorization
-        new_b = copyto!(similar(new_b, promote_type(eltype(new_A), eltype(new_b))), new_b)
+        rhs_type = promote_type(eltype(new_A), eltype(new_b))
+        if eltype(new_b) !== rhs_type || !ArrayInterface.can_setindex(new_b)
+            new_b = copyto!(similar(new_b, rhs_type), new_b)
+        end
     end
 
     ∂_A = partial_vals(A)

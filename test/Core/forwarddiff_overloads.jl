@@ -436,6 +436,24 @@ prob = LinearProblem(sparse(A), b)
         f(p) = solve(LinearProblem(p[1] .* As, b), alg).u
         @test ForwardDiff.jacobian(f, [2.0]) ≈ reshape(-(Matrix(As) \ b) / 4, :, 1)
     end
+
+    A = ForwardDiff.Dual(2.0, 1.0) .* As
+    @testset "RHS alias_b = $alias_b" for alias_b in (true, nothing, false)
+        b = copy(rhs)
+        initial = Matrix(A) \ b
+        prob = LinearProblem(A, b; u0 = zeros(eltype(A), length(b)))
+        cache = init(prob, alg; alias = LinearAliasSpecifier(; alias_b))
+
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ ForwardDiff.value.(initial)
+        @test ForwardDiff.partials.(u, 1) ≈ ForwardDiff.partials.(initial, 1)
+
+        b .= (4.0, -1.0, 2.0)
+        expected = alias_b === false ? initial : Matrix(A) \ b
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ ForwardDiff.value.(expected)
+        @test ForwardDiff.partials.(u, 1) ≈ ForwardDiff.partials.(expected, 1)
+    end
 end
 
 # Test that solve still works correctly with GenericLUFactorization

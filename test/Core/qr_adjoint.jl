@@ -58,8 +58,8 @@ end
         b = [1.0, 2.0]
         forward_map = hcat((solve(LinearProblem(A, e), alg).u for e in eachcol(basis))...)
         expected = forward_map' * seeds
-        retained = δ > 2eps(Float64)
-        @test expected[:, 1] ≈ [0.0, retained ? inv(δ) : 0.0]
+        γ = δ > 2eps(Float64) ? inv(δ) : 0.0
+        @test expected ≈ [0.0 2.0; γ γ / 2]
 
         cache = init(LinearProblem(A, b), alg)
         solve!(cache)
@@ -85,6 +85,26 @@ end
         @test loss(b) ≈ expected
         db, = Zygote.gradient(loss, b)
         @test db ≈ SVector(0.0, expected)
+    end
+end
+
+@testset "Wide QR with a static complex right-hand side" begin
+    # The real and complex LAPACK rank estimates fall on opposite sides of the cutoff.
+    A = Float32[1 0.15625 -0.125 0; 0 0.75 -0.15625 0; 0 0 3.6559177f-7 0]
+    F = qr(A, ColumnNorm())
+    basis = Matrix{ComplexF32}(I, 3, 3)
+    forward_map = hcat((F \ SVector{3, ComplexF32}(e) for e in eachcol(basis))...)
+    seed = ComplexF32[1 + im, -2 + im, 3 - im, 0]
+    expected_adjoint = forward_map' * seed
+
+    for alg in (QRFactorization(ColumnNorm()), nothing), scale in (1.0f0, 1.0f34)
+        b = SVector{3, ComplexF32}(0, 0, scale * im)
+        cache = init(LinearProblem(A, b), alg)
+        result = solve!(cache)
+        @test result.retcode == ReturnCode.Success
+        @test all(isfinite, result.u)
+        @test result.u ≈ F \ b
+        @test LinearSolve._adjoint_solve(cache, seed) ≈ expected_adjoint
     end
 end
 

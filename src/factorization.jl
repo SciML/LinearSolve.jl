@@ -1021,14 +1021,16 @@ mutable struct _PivotedQRCache{F, G}
     rank::Int
 end
 
+# Match Julia's backslash dispatch for same-precision complex dense RHSs.
+_qr_split_complex_rhs(::Type{T}, b) where {T} = T <: Real && b isa VecOrMat{Complex{T}}
+
 _factorization_cache(alg, F, b, u) = F
 function _factorization_cache(
         ::QRFactorization, F::LinearAlgebra.QRPivoted{T, <:StridedMatrix}, b, u
     ) where {T <: BLASELTYPES}
-    # Static vector solves use `F \ b`, which promotes the factors. Julia solves
-    # a same-precision complex RHS against real factors in real arithmetic.
+    # Static vector solves use `F \ b` and follow its factorization promotion.
     S = eltype(b)
-    effective = if (b isa SVector || u isa SVector) && !(T <: Real && S === Complex{T})
+    effective = if (b isa SVector || u isa SVector) && !_qr_split_complex_rhs(T, b)
         Factorization{typeof(oneunit(S) / oneunit(T))}(F)
     else
         F
@@ -1065,7 +1067,7 @@ function _wide_qr_solve(c::_PivotedQRCache, b)
     size(b, 1) == m || throw(DimensionMismatch("arguments must have the same number of rows"))
     T = eltype(F)
     T <: BLASELTYPES || return F \ b
-    if T <: Real && eltype(b) === Complex{T}
+    if _qr_split_complex_rhs(T, b)
         k = size(b, 2)
         work = zeros(T, n, 2k)
         view(work, 1:m, 1:k) .= real.(b)

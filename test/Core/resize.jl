@@ -244,6 +244,31 @@ using LinearSolve, LinearAlgebra, Test
         @test cache.u[3] == 8.0
     end
 
+    @testset "announced resize is checked and can finish with in-place vectors" begin
+        A = [2.0 0.0; 0.0 3.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]), GenericLUFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0]
+
+        resize!(cache, 3)
+        pending = getfield(cache, :resize_state)
+        @test_throws DimensionMismatch solve!(cache)
+        @test getfield(cache, :resize_state) == pending
+
+        A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
+        expected = [1.0, 2.0, 3.0]
+        cache.A = A_new
+        resize!(cache.b, 3)
+        resize!(cache.u, 3)
+        cache.b .= A_new * expected
+        @test solve!(cache).u ≈ expected
+        @test getfield(cache, :resize_state) == 0
+
+        cache.A = Matrix{Float64}(I, 4, 4)
+        cache.b = [1.0, 2.0, 3.0, 4.0]
+        cache.u = zeros(4)
+        @test solve!(cache).u ≈ [1.0, 2.0, 3.0, 4.0]
+    end
+
     @testset "multiple resizes" begin
         A = rand(3, 3) + 5I
         b = rand(3)

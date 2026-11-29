@@ -1175,7 +1175,7 @@ end
     )
 end
 
-@inline function _check_cache_solve_sizes(cache::LinearCache, adjoint::Bool)
+@inline function _check_cache_solve_sizes!(cache::LinearCache, adjoint::Bool)
     (; A, b, u, alg) = cache
     m, n = _problem_size(A)
     b_rows, u_rows = adjoint ? (n, m) : (m, n)
@@ -1197,6 +1197,17 @@ end
         throw(
             DimensionMismatch("$(nameof(typeof(alg))) requires a square `cache.A`, got $(m)x$(n).")
         )
+    end
+    resize_rows = _resize_rows(getfield(cache, :resize_state))
+    if resize_rows !== nothing
+        rows = first(_cache_problem_size(cache))
+        rows == resize_rows || throw(
+            DimensionMismatch("`cache.A` must have $resize_rows rows after resize!, got $rows.")
+        )
+        # A fresh adjoint solve must validate the forward solve used to build its factorization.
+        if !adjoint || !cache.isfresh
+            setfield!(cache, :resize_state, 0)
+        end
     end
     return nothing
 end
@@ -1225,7 +1236,7 @@ dimensions must agree for the requested direction when `solve!` is called.
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
-    _check_cache_solve_sizes(cache, adjoint)
+    _check_cache_solve_sizes!(cache, adjoint)
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
     return solve!(cache, cache.alg, args...; kwargs...)
 end
@@ -1234,7 +1245,7 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     if cache.isfresh
-        _check_cache_solve_sizes(cache, false)
+        _check_cache_solve_sizes!(cache, false)
         solve!(cache, cache.alg, args...; kwargs...)
     end
     copyto!(cache.u, _adjoint_solve(cache, cache.b))

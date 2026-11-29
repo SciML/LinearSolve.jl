@@ -695,16 +695,10 @@ function EnzymeRules.reverse(
     return ntuple(_ -> nothing, Val(2 + length(args)))
 end
 
-# `setproperty!` is the public way to change a `LinearCache` between solves, so it is the
-# one place that has to copy. Reverse restores what the assignment overwrote, which walks
-# the cache backwards into the state each earlier `solve!` ran against, and that is what
-# lets the `solve!` rule hold the live cache instead of copying it defensively every time.
+# Both direct assignment and `reinit!` can replace the factorization used by a
+# previous solve. Save it in the assignment rule so the solve rule can hold the live cache.
 # See https://github.com/SciML/LinearSolve.jl/issues/380.
-function EnzymeRules.augmented_primal(
-        config, func::Const{typeof(Base.setproperty!)}, ::Type{RT},
-        cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
-        name::Const{Symbol}, x::EnzymeCore.Annotation
-    ) where {RT}
+function _augmented_cache_assignment(config, assign, cache, name, x)
     field = name.val
     old = getfield(cache.val, field)
     # Assigning any of these also flips the staleness flags, so they rewind together.
@@ -715,7 +709,7 @@ function EnzymeRules.augmented_primal(
     # replacement over the same cacheval, so this is the assignment that has to copy.
     old_cacheval = field === :A ? deepcopy(getfield(cache.val, :cacheval)) : nothing
 
-    func.val(cache.val, field, x.val)
+    assign(cache.val, field, x.val)
     if !(cache isa Const)
         dcaches = EnzymeRules.width(config) == 1 ? (cache.dval,) : cache.dval
         dxs = if x isa Const
@@ -729,7 +723,7 @@ function EnzymeRules.augmented_primal(
             if field === :A || field === :b
                 setfield!(dcache, :resize_state, old_resize_state)
             end
-            func.val(dcache, field, dx)
+            assign(dcache, field, dx)
         end
     end
 
@@ -738,11 +732,25 @@ function EnzymeRules.augmented_primal(
     return EnzymeRules.AugmentedReturn(primal, nothing, tape)
 end
 
-function EnzymeRules.reverse(
-        config, func::Const{typeof(Base.setproperty!)}, ::Type{RT}, tape,
+function EnzymeRules.augmented_primal(
+        config, func::Const{typeof(Base.setproperty!)}, ::Type{RT},
         cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
         name::Const{Symbol}, x::EnzymeCore.Annotation
     ) where {RT}
+    return _augmented_cache_assignment(config, func.val, cache, name, x)
+end
+
+function EnzymeRules.augmented_primal(
+        config, func::Const{typeof(LinearSolve._setproperty!)}, ::Type{RT},
+        cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
+        name::Const{Symbol}, x::EnzymeCore.Annotation,
+        original_x::EnzymeCore.Annotation, check_size::Const{Bool}
+    ) where {RT}
+    assign(cache, field, value) = func.val(cache, field, value, original_x.val, check_size.val)
+    return _augmented_cache_assignment(config, assign, cache, name, x)
+end
+
+function _rewind_cache_assignment!(cache, tape)
     field, old, old_isfresh, old_precsisfresh, old_cacheval, old_resize_state = tape
     # `setfield!` rather than `setproperty!`: this is a rewind, so it must not re-run the
     # bookkeeping that the forward assignment already did.
@@ -751,7 +759,26 @@ function EnzymeRules.reverse(
     setfield!(cache.val, :precsisfresh, old_precsisfresh)
     old_cacheval === nothing || setfield!(cache.val, :cacheval, old_cacheval)
     setfield!(cache.val, :resize_state, old_resize_state)
+    return nothing
+end
+
+function EnzymeRules.reverse(
+        config, func::Const{typeof(Base.setproperty!)}, ::Type{RT}, tape,
+        cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
+        name::Const{Symbol}, x::EnzymeCore.Annotation
+    ) where {RT}
+    _rewind_cache_assignment!(cache, tape)
     return (nothing, nothing, nothing)
+end
+
+function EnzymeRules.reverse(
+        config, func::Const{typeof(LinearSolve._setproperty!)}, ::Type{RT}, tape,
+        cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
+        name::Const{Symbol}, x::EnzymeCore.Annotation,
+        original_x::EnzymeCore.Annotation, check_size::Const{Bool}
+    ) where {RT}
+    _rewind_cache_assignment!(cache, tape)
+    return (nothing, nothing, nothing, nothing, nothing)
 end
 
 # y=inv(A) B
@@ -808,7 +835,7 @@ function EnzymeRules.augmented_primal(
         end
     end
 
-    # No copy: the `setproperty!` rules above rewind the cache as the tape unwinds, so by
+    # No copy: the assignment rules above rewind the cache as the tape unwinds, so by
     # the time this solve's reverse runs the live cache is back to what this solve saw.
     cache = (copy(res.u), resvals, linsolve.val, dAs, dbs)
 

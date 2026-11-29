@@ -708,3 +708,25 @@ end
         @test db ≈ grad_b rtol = 1.0e-10 atol = 1.0e-12
     end
 end
+
+@testset "reinit! rewinds the factorization between two solves" begin
+    function two_solves(A, B, b)
+        cache = init(LinearProblem(A, b), LUFactorization())
+        first_sum = sum(solve!(cache).u)
+        reinit!(cache; A = B)
+        return first_sum + sum(solve!(cache).u)
+    end
+
+    A = [4.0 1.0; 1.0 3.0]
+    B = [2.0 0.0; 0.0 5.0]
+    b = [1.0, 2.0]
+    dA, dB, db = zeros(size(A)), zeros(size(B)), zeros(size(b))
+    Enzyme.autodiff(
+        Enzyme.Reverse, two_solves, Duplicated(A, dA), Duplicated(B, dB), Duplicated(b, db)
+    )
+
+    zA, zB = A' \ ones(2), B' \ ones(2)
+    @test dA ≈ -zA * (A \ b)'
+    @test dB ≈ -zB * (B \ b)'
+    @test db ≈ zA + zB
+end

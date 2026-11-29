@@ -1217,6 +1217,39 @@ end
         linsolve = @inferred init(linprob, alg)
         linres = @inferred solve!(linsolve)
     end
+
+    # https://github.com/SciML/LinearSolve.jl/issues/1422
+    @testset "LUFactorization on sparse Symmetric/Hermitian uses sparse LU" begin
+        n = 200
+        S = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1))
+        S[1, n] = S[n, 1] = 0.5
+        Sc = sparse(ComplexF64.(S))
+        Sc[1, n] = 0.5im
+        for (wrap, A) in (
+                (Symmetric, S), (Hermitian, S),
+                (M -> Symmetric(M, :L), S), (Hermitian, Sc),
+            )
+            W = wrap(A)
+            b = rand(eltype(A), n)
+            cache = init(LinearProblem(W, b), LUFactorization())
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Matrix(W) \ b
+            @test LinearSolve.@get_cacheval(cache, :LUFactorization) isa
+                SparseArrays.UMFPACK.UmfpackLU
+            # refactorize after an update of A
+            cache.A = wrap(2A)
+            @test solve!(cache).u ≈ (2 * Matrix(W)) \ b
+        end
+        # element types UMFPACK does not support keep the generic path
+        for T in (Float32, BigFloat)
+            W = Symmetric(T.(S[1:50, 1:50]))
+            b = rand(T, 50)
+            sol = solve(LinearProblem(W, b), LUFactorization())
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Matrix(W) \ b
+        end
+    end
 end # testset
 
 # https://github.com/SciML/LinearSolve.jl/issues/347

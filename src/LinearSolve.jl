@@ -337,6 +337,8 @@ function _fast_sym_givens! end
 issparsematrixcsc(A) = false
 handle_sparsematrixcsc_lu(A) = lu(A)
 issparsematrix(A) = false
+# The matrix `LUFactorization` factorizes in place of `A` (see sparsearrays.jl)
+lu_operand(A) = A
 make_SparseMatrixCSC(A) = nothing
 makeempty_SparseMatrixCSC(A) = nothing
 

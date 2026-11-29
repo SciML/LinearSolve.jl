@@ -209,6 +209,30 @@ end # @static if Base.USE_GPL_LIBS
 # UMFPACK-backed algorithms must be bounded by this, not by `BLASELTYPES`.
 const UMFPACKELTYPES = Union{Float64, ComplexF64}
 
+# `lu` on a sparse `Symmetric`/`Hermitian` wrapper runs LinearAlgebra's generic dense
+# LU on the sparse storage, which takes O(n³) time. `LUFactorization` factorizes the
+# `SparseMatrixCSC` with both triangles filled in instead, like any other sparse matrix
+# (UMFPACK, so only for the element and index types it supports).
+@static if Base.USE_GPL_LIBS
+    const UMFPACKHermOrSym = Union{
+        Hermitian{T, <:SparseMatrixCSC{T, <:Union{Int32, Int64}}},
+        Symmetric{T, <:SparseMatrixCSC{T, <:Union{Int32, Int64}}},
+    } where {T <: UMFPACKELTYPES}
+
+    LinearSolve.lu_operand(A::UMFPACKHermOrSym) = SparseMatrixCSC(A)
+
+    function LinearSolve.init_cacheval(
+            alg::LUFactorization, A::UMFPACKHermOrSym, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        )
+        return LinearSolve.init_cacheval(
+            alg, SparseMatrixCSC(A), b, u, Pl, Pr, maxiters, abstol, reltol, verbose,
+            assumptions
+        )
+    end
+end
+
 function LinearSolve.init_cacheval(
         alg::LUFactorization, A::AbstractSparseArray{<:Number, <:Integer}, b, u,
         Pl, Pr,

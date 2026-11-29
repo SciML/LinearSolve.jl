@@ -626,6 +626,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A_original = needs_backup ? _copy_A_for_safety(cache) : A
     if cache.isfresh
         cacheval = @get_cacheval(cache, :LUFactorization)
+        A = lu_operand(A)
         local fact
         try
             if issparsematrix(A) && alg.reuse_symbolic

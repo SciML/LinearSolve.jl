@@ -915,8 +915,7 @@ function LinearSolve.pattern_changed(
     return getcolptr(Aold) != getcolptr(A) || rowvals(Aold) != rowvals(A)
 end
 
-function _snlu_residual!(F, y, b)
-    r = F.ir_r
+function _snlu_residual!(F, y, b, r = F.ir_r)
     LinearAlgebra.mul!(r, F.A, y)
     r .-= b
     return r
@@ -930,10 +929,13 @@ function _snlu_backward_error(F, y::AbstractVector, b::AbstractVector)
     return iszero(denom) ? zero(real(eltype(r))) : LinearAlgebra.norm(r) / denom
 end
 
-# Solve with the default refinement; also report whether refinement rejected a step.
+# Use the solve workspace for this check so continuing refinement keeps its residual.
+_snlu_trial_norm(F, y, b) = LinearAlgebra.norm(_snlu_residual!(F, y, b, F.work))
+
+# Solve with the default refinement; also report the first rejected trial's residual norm.
 function _snlu_solve!(u, F, b)
-    u isa AbstractVector || return SNLU.solve!(u, F, b), false
-    return u, SNLU._refine_solve!(u, F, b, SNLU._refine_steps(F, :auto))
+    u isa AbstractVector || return SNLU.solve!(u, F, b), nothing
+    return u, SNLU._refine_solve!(u, F, b, SNLU._refine_steps(F, :auto), _snlu_trial_norm)
 end
 
 # max_i |r_i| / (|A| |y| + |b|)_i for r = A y - b, using F.ir_dx as scratch. Unlike a
@@ -977,7 +979,7 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
     F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-    y, rejected = _snlu_solve!(cache.u, F, cache.b)
+    y, rejected_norm = _snlu_solve!(cache.u, F, cache.b)
     # A reused analysis carries the MC64 matching and its scaling, both derived from the
     # values of the matrix it was built on. New values can leave those stale and cost most
     # of the working precision without perturbing a pivot, so the check below cannot catch
@@ -994,7 +996,7 @@ function SciMLBase.solve!(
             )
             cache.cacheval = fact
             F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-            y, rejected = _snlu_solve!(cache.u, F, cache.b)
+            y, rejected_norm = _snlu_solve!(cache.u, F, cache.b)
         end
     end
     # Static pivoting never aborts: a numerically singular system factors with
@@ -1004,10 +1006,9 @@ function SciMLBase.solve!(
     if ok && SNLU.nperturbed(F) > 0
         bn = LinearAlgebra.norm(cache.b)
         limit = 1.0e-6 * max(bn, floatmin(real(eltype(F.ir_r))))
+        rejected = rejected_norm !== nothing
         if rejected
-            # F.ir_dx holds the rejected candidate until the rowwise check reuses it.
-            trial_norm = LinearAlgebra.norm(_snlu_residual!(F, F.ir_dx, cache.b))
-            ok = isfinite(trial_norm) && trial_norm <= limit
+            ok = isfinite(rejected_norm) && rejected_norm <= limit
         end
         if ok
             r = _snlu_residual!(F, y, cache.b)

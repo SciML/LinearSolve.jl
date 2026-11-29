@@ -75,6 +75,7 @@ mutable struct SupernodalLUFactor{Tv, Ti <: Integer}
     solve_scratch::Matrix{Tv}        # multi-RHS solve workspace (grown on demand)
     ir_r::Vector{Tv}                 # iterative-refinement residual
     ir_dx::Vector{Tv}                # iterative-refinement correction
+    ir_trial::Vector{Tv}             # latest refinement iterate when it is not the best
     btmp::Vector{Tv}                 # in-place ldiv! RHS copy
     threaded::Bool                   # use the etree-parallel numeric phase
     # Dense LinearSolve caches for the diagonal blocks at or above

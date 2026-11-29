@@ -420,12 +420,13 @@ end
     solve(F::SupernodalLUFactor, b; refine=:auto) -> x
 
 Solve `A x = b` (also accepts matrix right-hand sides).  `refine` is the
-number of iterative-refinement steps; `:auto` refines (up to 3 steps,
-stopping early on stagnation) whenever the factorization was numerically
-delicate — static pivot perturbation occurred or MC64 matching preprocessing
-was applied — and does 0 steps otherwise.  This is the accuracy-recovery
-mechanism the Schenk–Gärtner method prescribes for restricted pivoting.  Allocation-free after
-warmup.
+maximum number of iterative-refinement steps. `:auto` allows up to three
+steps when static pivot perturbation occurred and zero otherwise. Refinement
+continues from the latest finite trial and returns the earliest iterate with
+the smallest computed residual norm. It stops early at a zero residual or
+when the residual or trial becomes non-finite. This is the accuracy-recovery
+mechanism the Schenk–Gärtner method prescribes for restricted pivoting.
+Allocation-free after warmup.
 """
 function solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector;
@@ -435,37 +436,42 @@ function solve!(
     return x
 end
 
-# Solve with up to `nref` refinement steps. Returns `true` if a step was rejected
-# because it did not lower the residual.
+# The wrapper can inspect the first rejected trial for its LU acceptance check.
 function _refine_solve!(
-        x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
-    ) where {Tv}
+        x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector,
+        nref::Integer, check_trial::C = nothing
+    ) where {Tv, C}
     _solve_once!(x, F, b)
-    rejected = false
+    rejected_norm = nothing
     if nref > 0
         r = F.ir_r
         dx = F.ir_dx
         copyto!(r, b)
         mul!(r, F.A, x, -one(Tv), one(Tv))           # r = b - A x
-        rn = norm(r)
+        bestn = rn = norm(r)
+        trial_is_best = true
         for _ in 1:nref
             (iszero(rn) || !isfinite(rn)) && break   # converged, or residual overflowed
             _solve_once!(dx, F, r)
-            dx .+= x                                 # candidate; x is kept until accepted
+            dx .+= (trial_is_best ? x : F.ir_trial)
             copyto!(r, b)
             mul!(r, F.A, dx, -one(Tv), one(Tv))
-            rn_new = norm(r)
-            if !(rn_new < rn)                        # not better (or NaN): keep x
-                rejected = true
-                break
+            rn = norm(r)
+            finite_trial = isfinite(rn) && all(isfinite, dx)
+            trial_is_best = finite_trial && rn < bestn
+            if trial_is_best
+                copyto!(x, dx)
+                bestn = rn
+            else
+                if check_trial !== nothing && rejected_norm === nothing
+                    rejected_norm = check_trial(F, dx, b)
+                end
+                finite_trial || break
+                copyto!(F.ir_trial, dx)
             end
-            copyto!(x, dx)
-            stagnated = rn_new >= 0.5 * rn
-            rn = rn_new
-            stagnated && break
         end
     end
-    return rejected
+    return rejected_norm
 end
 
 function solve!(

@@ -197,6 +197,7 @@ function _snlu_assemble(
         zeros(Int, n), Vector{Int}(undef, n), Vector{Int}(undef, n),
         Matrix{Tv}(undef, n, 0),
         Vector{Tv}(undef, n), Vector{Tv}(undef, n), Vector{Tv}(undef, n),
+        Vector{Tv}(undef, n),
         threaded,
         bcaches, bcacheidx
     )

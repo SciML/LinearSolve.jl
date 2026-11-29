@@ -17,11 +17,12 @@ Replace the given parts of the cached problem and keep the rest, as `LinearSolve
 `reinit!` does for its own cache.
 
 Passing `J` marks the factorization stale, also when it is the same array changed in
-place, so the next `solve!` refactors. A cache cannot see an in-place change on its own:
-without `reinit!`, `solve!` keeps solving against the factorization of the old `J`.
-A new `b`, `c` or `d` keeps a [`BorderingBLS`](@ref) factorization, and refactors a
-[`DirectBLS`](@ref) cache, since they sit in its assembled matrix. Passing only `f` or
-`g` keeps the factorization.
+place, so the next `solve!` refactors. A [`BorderingBLS`](@ref) cache cannot see an
+in-place change on its own: without `reinit!`, `solve!` keeps solving against the
+factorization of the old `J`. A [`DirectBLS`](@ref) cache compares its matrix-side
+inputs before solving and refreshes them after such a change. A new `b`, `c` or `d`
+keeps a [`BorderingBLS`](@ref) factorization, and refactors a [`DirectBLS`](@ref) cache,
+since they sit in its assembled matrix. Passing only `f` or `g` keeps the factorization.
 
 Assigning `cache.prob = prob` replaces the whole problem and always refactors.
 

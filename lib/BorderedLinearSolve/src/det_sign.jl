@@ -11,10 +11,10 @@ but the bordered determinant does not. [`BorderingBLS`](@ref) multiplies the sig
 [`DirectBLS`](@ref) takes the sign of the assembled matrix.
 
 The algorithm must be built with `det_sign = true` and `inner = LUFactorization()`. Each
-successful `solve!` then reads the sign from the LU factors before they can change, with
-`logabsdet`: one pass over the diagonal of a dense `U`, while a sparse LU copies its
-factors out. A cache with no successful `solve!` since it was last built or updated
-throws an `ArgumentError`, as does one whose algorithm keeps no sign.
+successful `solve!` then reads the sign from the LU factors before they can change: one
+pass over the diagonal of a dense `U`, while a sparse LU copies its factors out. A cache
+with no successful `solve!` since it was last built or updated throws an `ArgumentError`,
+as does one whose algorithm keeps no sign.
 """
 function det_sign(cache::Union{BorderedCache, DirectCache})
     cache.alg.det_sign || throw(
@@ -42,4 +42,19 @@ function _check_signing(alg)
     return nothing
 end
 
-_lu_sign(inner) = last(logabsdet(inner.cacheval))
+_lu_sign(inner) = _factorization_sign(inner.cacheval)
+
+_factorization_sign(factors) = last(logabsdet(factors))
+
+function _factorization_sign(factors::LinearAlgebra.LU{T}) where {T}
+    LinearAlgebra.issuccess(factors) || return zero(T)
+    # Vector-index extraction and bulk copies avoid scalar indexing on device arrays.
+    diagonal = Array(factors.factors[LinearAlgebra.diagind(factors.factors)])
+    pivots = Array(factors.ipiv)
+    P = one(T)
+    for x in diagonal
+        P *= sign(x)
+    end
+    swaps = count(i -> pivots[i] != i, eachindex(pivots))
+    return ifelse(isodd(swaps), -one(real(T)), one(real(T))) * P
+end

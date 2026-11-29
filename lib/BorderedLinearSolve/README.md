@@ -82,9 +82,10 @@ reinit!(cache; J)
 sol = solve!(cache)
 ```
 
-A cache cannot see an in-place change to `J` on its own: without `reinit!`, `solve!` keeps
-solving against the factorization of the old `J`. Assigning `cache.prob = prob` replaces
-the whole problem and always refactors.
+A `BorderingBLS` cache cannot see an in-place change to `J` on its own: without
+`reinit!`, `solve!` keeps solving against the factorization of the old `J`. `DirectBLS`
+compares the inputs in its assembled matrix before solving and refreshes them after such
+a change. Assigning `cache.prob = prob` replaces the whole problem and always refactors.
 
 An update may change the size or shape of the state, but not the type of any part: the
 cache is typed for its problem. A tuple border of another length, or a wide border for a

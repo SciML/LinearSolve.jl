@@ -17,9 +17,10 @@ state as a matrix, and nothing here requires it to be flattened into a vector.
 same shape as `f`, and `d` and `g` are scalars.
 
 For a border of width `m > 1`, pass `b` and `c` as a tuple (or vector) of `m` states,
-`d` as an `m x m` matrix and `g` as a length-`m` vector. The width is taken from that
-structure and never inferred from an array's shape, since a state can itself be a
-matrix and the two cannot be told apart otherwise.
+`d` as an `m x m` matrix and `g` as `m` scalar entries. Tuple and matrix forms of `g`
+are normalized to a vector. The width is taken from the border's structure and never
+inferred from an array's shape, since a state can itself be a matrix and the two cannot
+be told apart otherwise.
 
 `J` is only ever applied and solved against, so it can be a matrix or a matrix-free
 operator. For a vector state of length `n`, a matrix or `SciMLOperators` operator `J` must
@@ -60,6 +61,7 @@ struct BorderedLinearProblem{TJ, Tb, Tc, Td, Tf, Tg}
                 )
             end
         end
+        g = _border_rhs(g, mb)
         _check_border_block(d, g, mb)
         return new{
             typeof(J), typeof(b), typeof(c), typeof(d), typeof(f), typeof(g),
@@ -76,6 +78,10 @@ _border_width(b::AbstractVector{<:AbstractArray}) = length(b)
 _border_parts(b) = (b,)
 _border_parts(b::Tuple) = b
 _border_parts(b::AbstractVector{<:AbstractArray}) = b
+
+_border_rhs(g, m) = g
+_border_rhs(g::Tuple, m) = m == 1 ? g : collect(g)
+_border_rhs(g::AbstractArray, m) = m == 1 ? g : vec(g)
 
 # `d` and `g` are scalars for a width-1 border, else an `m x m` matrix and a length-`m` vector.
 function _check_border_block(d, g, m)

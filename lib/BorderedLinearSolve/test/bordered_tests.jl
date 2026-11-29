@@ -101,6 +101,26 @@ end
 # object thrown.
 mutable struct Sentinel <: Exception end
 
+# Dense array stand-ins for device memory: scalar indexing is unavailable, while indexing by a
+# vector or range and copying the whole array are bulk operations.
+struct NoScalarMatrix{T} <: AbstractMatrix{T}
+    data::Matrix{T}
+end
+Base.size(A::NoScalarMatrix) = size(A.data)
+Base.axes(A::NoScalarMatrix) = axes(A.data)
+Base.getindex(A::NoScalarMatrix, i::Int) = throw(ArgumentError("scalar indexing"))
+Base.getindex(A::NoScalarMatrix, i::Int, j::Int) = throw(ArgumentError("scalar indexing"))
+Base.getindex(A::NoScalarMatrix, I::AbstractVector) = A.data[I]
+
+struct NoScalarVector{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(v::NoScalarVector) = size(v.data)
+Base.axes(v::NoScalarVector) = axes(v.data)
+Base.getindex(v::NoScalarVector, i::Int) = throw(ArgumentError("scalar indexing"))
+Base.getindex(v::NoScalarVector, I::AbstractVector) = v.data[I]
+Base.Array(v::NoScalarVector) = copy(v.data)
+
 # A matrix-free `J` that scales row `i` of a state of any shape by `i`.
 struct RowScaling end
 Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
@@ -256,6 +276,17 @@ Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
         end
     end
 
+    @testset "DirectBLS detects in-place matrix edits" begin
+        n = 6
+        for part in (:J, :b, :c, :d)
+            parts = random_parts(n, 2)
+            cache = init(BorderedLinearProblem(parts...), DirectBLS())
+            solve!(cache)
+            change!(parts[part])
+            test_reference(solve!(cache), parts...; rtol = 1.0e-9)
+        end
+    end
+
     @testset "a sparse J works and keeps J sparse" begin
         n = 60
         J = spdiagm(-1 => -ones(n - 1), 0 => 4ones(n), 1 => -ones(n - 1))
@@ -313,6 +344,20 @@ Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
             xref = assembled \ vcat(f2, g2)
             @test sol.v ≈ xref[1:n] rtol = rtol
             @test sol.σ ≈ xref[(n + 1):end] rtol = rtol
+        end
+    end
+
+    @testset "a wide right-hand side accepts vector-shaped forms" begin
+        n, m = 6, 2
+        J = rand(n, n) + n * I
+        b = ntuple(i -> rand(n), m)
+        c = ntuple(i -> rand(n), m)
+        d = rand(m, m) + m * I
+        f = rand(n)
+        for g in ((2.0, 3.0), reshape([2.0, 3.0], 2, 1))
+            sol = solve(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS())
+            x = vcat(vec(sol.v), sol.σ)
+            @test assembled(J, b, c, d) * x ≈ vcat(f, collect(g))
         end
     end
 
@@ -609,8 +654,8 @@ Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
             )
             @test_throws DimensionMismatch BorderedLinearProblem(parts...)
         end
-        # A tuple `g` has the right length but is not the vector bordering subtracts from.
-        @test_throws "expected a vector of length 2" BorderedLinearProblem(J, wide, wide, rand(2, 2), x, (1.0, 2.0))
+        @test_throws "expected a vector of length 2" BorderedLinearProblem(J, wide, wide, rand(2, 2), x, 1.0)
+        @test_throws "expected a vector of length 2" BorderedLinearProblem(J, wide, wide, rand(2, 2), x, rand(3, 1))
 
         # On a state that is not a vector, `J` acts on the state's own shape and is left to the
         # algorithm. Bordering applies this 2 x 2 `J` to each column of the 2 x 2 state, while
@@ -658,6 +703,15 @@ Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
             solve!(cache)
             @test det_sign(cache) == sign(det(assembled(J, b, c, d))) == -1
         end
+    end
+
+    @testset "det_sign reads dense LU factors without scalar indexing" begin
+        A = [2.0 1.0; 1.0 3.0]
+        factors = lu(A)
+        device_like = LinearAlgebra.LU(
+            NoScalarMatrix(copy(factors.factors)), NoScalarVector(copy(factors.ipiv)), factors.info
+        )
+        @test BorderedLinearSolve._lu_sign((; cacheval = device_like)) == last(logabsdet(factors))
     end
 
     @testset "det_sign keeps its sign through a fold of J" begin

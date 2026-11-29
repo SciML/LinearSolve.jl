@@ -49,4 +49,5 @@ solve(::BorderedLinearProblem, ::Any)
 BorderingBLS
 DirectBLS
 det_sign
+reinit!(::Union{BorderedLinearSolve.BorderedCache, BorderedLinearSolve.DirectCache})
 ```

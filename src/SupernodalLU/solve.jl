@@ -417,7 +417,7 @@ end
 
 """
     solve!(x, F::SupernodalLUFactor, b; refine=:auto, resolve=true) -> x
-    solve(F::SupernodalLUFactor, b; refine=:auto, resolve=true) -> x
+    solve(F::SupernodalLUFactor, b; refine=:auto) -> x
 
 Solve `A x = b` (also accepts matrix right-hand sides).  `refine` is the
 number of iterative-refinement steps; `:auto` refines (up to 3 steps,
@@ -425,9 +425,8 @@ stopping early on stagnation) whenever the factorization was numerically
 delicate — static pivot perturbation occurred or MC64 matching preprocessing
 was applied — and does 0 steps otherwise.  This is the accuracy-recovery
 mechanism the Schenk–Gärtner method prescribes for restricted pivoting.
-`resolve=false` skips the initial substitution and refines the current `x`
-(used when a post-solve residual check requests more IR).  Allocation-free after
-warmup.
+In `solve!`, `resolve=false` skips the initial substitution and refines an
+initialized `x`. The in-place solve is allocation-free after warmup.
 """
 function solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector;
@@ -467,9 +466,11 @@ function solve!(
     return X
 end
 
-function solve(F::SupernodalLUFactor{Tv}, b::AbstractVecOrMat; kwargs...) where {Tv}
+function solve(
+        F::SupernodalLUFactor{Tv}, b::AbstractVecOrMat; refine::Union{Symbol, Integer} = :auto
+    ) where {Tv}
     x = similar(b, promote_type(Tv, eltype(b)))
-    return solve!(x, F, b; kwargs...)
+    return solve!(x, F, b; refine)
 end
 
 function LinearAlgebra.ldiv!(

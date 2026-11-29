@@ -171,6 +171,16 @@ end
     sol = solve(LinearProblem(A, b), alg)
     @test sol.retcode == ReturnCode.Success
     @test A * sol.u ≈ b
+
+    a = ldexp(1.0, 1023)
+    A = sparse([a a; 0.0 a])
+    F = SNLU.snlu(A; matching = false)
+    x = [ldexp(1.0 + 2.0^-20, -1023), ldexp(1.0, -1023)]
+    @test norm(A * x - b, Inf) == 2.0^-20
+    ber = setprecision(BigFloat, 16) do
+        LinearSolve._snlu_backward_error_max(F, x, b)
+    end
+    @test ber > 2 * eps(Float64)
 end
 
 @testset "same-pattern refactorization refreshes both backward-error norms" begin
@@ -189,6 +199,46 @@ end
     @test F.anorm1 == opnorm(Matrix(A2), 1) == 12
     @test F.anorminf == opnorm(Matrix(A2), Inf) == 14
     @test A2 * cache.u ≈ b
+end
+
+@testset "zero rows must be consistent with every RHS" begin
+    A = spdiagm(0 => [1.0, 0.0])
+    alg = SupernodalLUFactorization(matching = false, eps_pivot = 1.0e-18)
+    compatible = [1.0, 0.0]
+    incompatible = [0.0, 1.0]
+    sol = solve(LinearProblem(A, compatible), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test A * sol.u ≈ compatible
+    @test solve(LinearProblem(A, incompatible), alg).retcode == ReturnCode.Infeasible
+    A_with_stored_zero = SparseMatrixCSC(2, 2, [1, 2, 3], [1, 2], [1.0, 0.0])
+    cache = init(
+        LinearProblem(A_with_stored_zero, incompatible), alg;
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    )
+    @test solve!(cache).retcode == ReturnCode.Infeasible
+    F = cache.cacheval
+    cache.A = spdiagm(0 => [1.0, 2.0])
+    @test solve!(cache).retcode == ReturnCode.Success
+    @test cache.cacheval === F
+    cache.A = A_with_stored_zero
+    @test solve!(cache).retcode == ReturnCode.Infeasible
+    @test cache.cacheval === F
+    @test solve(LinearProblem(A, hcat(compatible, incompatible)), alg).retcode ==
+        ReturnCode.Infeasible
+end
+
+@testset "refinement can reuse only an initialized iterate" begin
+    A = spdiagm(0 => [2.0, 4.0])
+    F = SNLU.snlu(A; matching = false)
+    for b in ([2.0, 4.0], [2.0 4.0; 4.0 8.0])
+        @test_throws MethodError SNLU.solve(F, b; resolve = false, refine = 0)
+        @test A * SNLU.solve(F, b; refine = 0) ≈ b
+        x = fill(0.25, size(b))
+        @test SNLU.solve!(x, F, b; resolve = false, refine = 0) === x
+        @test all(==(0.25), x)
+        SNLU.solve!(x, F, b; resolve = false, refine = 1)
+        @test A * x ≈ b
+    end
 end
 
 @testset "residual check does not allocate a work vector" begin

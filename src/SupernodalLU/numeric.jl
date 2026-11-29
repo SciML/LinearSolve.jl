@@ -55,6 +55,8 @@ mutable struct SupernodalLUFactor{Tv, Ti <: Integer}
     anorm::Float64                   # ‖M‖_max (NaN for non-Float64-convertible Tv)
     anorm1::Float64                  # ‖A‖₁ for post-solve ber (NaN if unavailable)
     anorminf::Float64                # ‖A‖∞ for post-solve ber (NaN if unavailable)
+    zero_rows::BitVector             # exact zero rows of the original matrix
+    has_zero_column::Bool
     eps_pivot::Float64
     A::SparseMatrixCSC{Tv, Ti}       # original matrix (iterative refinement)
     work::Vector{Tv}                 # solve workspace (length n)
@@ -503,24 +505,28 @@ function _store_ber_anorms!(F::SupernodalLUFactor{Tv}) where {Tv}
     rv = rowvals(A)
     xv = nonzeros(A)
     Tr = typeof(abs(zero(Tv)))
+    r = fill!(F.ir_r, zero(Tv))
     anorm1 = zero(Tr)
+    has_zero_column = false
     @inbounds for j in 1:n
         s = zero(Tr)
         for p in cp[j]:(cp[j + 1] - 1)
-            s += abs(xv[p])
+            a = abs(xv[p])
+            s += a
+            r[rv[p]] += a
         end
         anorm1 = max(anorm1, s)
+        has_zero_column |= iszero(s)
     end
-    r = F.ir_r
-    fill!(r, zero(Tv))
-    @inbounds for j in 1:n
-        for p in cp[j]:(cp[j + 1] - 1)
-            r[rv[p]] += abs(xv[p])
-        end
+    anorminf = zero(Tr)
+    @inbounds for i in eachindex(r)
+        s = abs(r[i])
+        anorminf = max(anorminf, s)
+        F.zero_rows[i] = iszero(s)
     end
-    anorminf = maximum(abs, r; init = zero(Tr))
     F.anorm1 = _scalarval(anorm1)
     F.anorminf = _scalarval(anorminf)
+    F.has_zero_column = has_zero_column
     return F
 end
 

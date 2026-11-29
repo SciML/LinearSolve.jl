@@ -980,6 +980,8 @@ _snlu_error_ratio(rn, denom) = iszero(rn) && iszero(denom) ? zero(rn) : rn / den
     ) where {Tv <: Union{Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64}}
     # A finite solution can have an overflowing residual or denominator. Recompute
     # from the operands because widening the rounded intermediate cannot recover it.
+    # The caller can lower BigFloat precision below that of the products being checked.
+    precision(BigFloat) >= 128 || return convert(real(Tv), Inf)
     Tw = Tv <: Real ? BigFloat : Complex{BigFloat}
     A = Tw.(F.A)
     yw = Tw.(y)
@@ -1007,22 +1009,15 @@ function _snlu_backward_error_max(F, Y::AbstractMatrix, B::AbstractMatrix)
     return ber
 end
 
-function _snlu_has_zero_row_or_column(F)
-    A = F.A
-    rows = fill!(F.ir_r, zero(eltype(A)))
-    nzrows = rowvals(A)
-    nzvals = nonzeros(A)
-    @inbounds for j in axes(A, 2)
-        zero_column = true
-        for p in SparseArrays.nzrange(A, j)
-            if !iszero(nzvals[p])
-                zero_column = false
-                rows[nzrows[p]] = one(eltype(A))
-            end
+function _snlu_inconsistent_zero_row(F, b)
+    i = findfirst(F.zero_rows)
+    while i !== nothing
+        for j in axes(b, 2)
+            iszero(b[i, j]) || return true
         end
-        zero_column && return true
+        i = findnext(F.zero_rows, i + 1)
     end
-    return any(iszero, rows)
+    return false
 end
 
 function SciMLBase.solve!(
@@ -1076,7 +1071,8 @@ function SciMLBase.solve!(
         end
     end
     # Measure ber on every solve; refine from current y above n*eps; else safety-fail.
-    ok = all(isfinite, y)
+    # A perturbed zero row can inflate ‖y‖ enough to hide an inconsistent RHS.
+    ok = all(isfinite, y) && !_snlu_inconsistent_zero_row(F, cache.b)
     residual_fail = false
     shapes_match = (y isa AbstractVector && cache.b isa AbstractVector) ||
         (y isa AbstractMatrix && cache.b isa AbstractMatrix)
@@ -1102,7 +1098,7 @@ function SciMLBase.solve!(
         # Default sparse-LU fallback treats both retcodes as QR triggers.
         SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing;
-            retcode = residual_fail && !_snlu_has_zero_row_or_column(F) ?
+            retcode = residual_fail && !F.has_zero_column && !any(F.zero_rows) ?
                 ReturnCode.APosterioriSafetyFailure :
                 ReturnCode.Infeasible
         )

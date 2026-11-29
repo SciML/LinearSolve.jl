@@ -84,6 +84,27 @@ using SciMLOperators: MatrixOperator, FunctionOperator
         @test_throws DimensionMismatch solve(LinearProblem(fop, rand(8)))
     end
 
+    @testset "FunctionOperator state shapes and batches" begin
+        state = zeros(2, 2)
+        op = (w, v, u, p, t) -> (w .= 2 .* v)
+        op_inverse = (w, v, u, p, t) -> (w .= v ./ 2)
+        nonbatched = FunctionOperator(op, state; op_inverse, batch = false)
+        batched = FunctionOperator(op, state; op_inverse, batch = true)
+        b = fill(6, 2, 2)
+        expected = fill(3, 2, 2)
+
+        for alg in (nothing, DirectLdiv!())
+            @test solve(LinearProblem(nonbatched, b), alg).u == expected
+            @test solve(LinearProblem(nonbatched, b; u0 = copy(state)), alg).u == expected
+            @test solve(LinearProblem(nonbatched, vec(b)), alg).u == vec(expected)
+            @test_throws DimensionMismatch init(LinearProblem(nonbatched, reshape(b, 4, 1)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(nonbatched, b; u0 = zeros(4)), alg)
+
+            @test solve(LinearProblem(batched, b), alg).u == expected
+            @test_throws DimensionMismatch init(LinearProblem(batched, b; u0 = zeros(2, 1)), alg)
+        end
+    end
+
     @testset "cache.b / cache.A / cache.u / reinit! validation" begin
         for alg in (
                 nothing, LUFactorization(), GenericLUFactorization(),

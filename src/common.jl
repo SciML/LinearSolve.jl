@@ -565,19 +565,23 @@ same element type as `b` and sized to match the number of columns in `A`.
 A zero-initialized vector of size `(size(A, 2),)` with element type matching `b`.
 For a matrix (batched) right-hand side `b` of size `(size(A, 1), k)`, returns a
 zero-initialized matrix of size `(size(A, 2), k)` so that each column of `u0`
-corresponds to a column of `b`.
+corresponds to a column of `b`. For a nonbatched `FunctionOperator` with a
+shaped right-hand side, uses the operator's input prototype shape.
 
 ## Specializations
 - For static matrices (`SMatrix`): Returns a static vector (`SVector`)
 - For regular matrices: Returns a similar vector to `b` with appropriate size
 """
 function __init_u0_from_Ab(A, b)
-    u0 = similar(b, size(A, 2))
-    fill!(u0, false)
-    return u0
-end
-function __init_u0_from_Ab(A, b::AbstractMatrix)
-    u0 = similar(b, size(A, 2), size(b, 2))
+    dims = if A isa SciMLOperators.FunctionOperator && !A.traits.batch &&
+            b isa AbstractArray && size(b) == A.traits.sizes[2]
+        A.traits.sizes[1]
+    elseif b isa AbstractMatrix
+        (size(A, 2), size(b, 2))
+    else
+        (size(A, 2),)
+    end
+    u0 = similar(b, dims...)
     fill!(u0, false)
     return u0
 end
@@ -740,6 +744,26 @@ Validate that the operator `A`, right-hand side `b`, and solution container `u`
         end
     elseif u isa AbstractArray
         _throw_u_ndims_mismatch(u)
+    end
+    return nothing
+end
+
+@inline function _check_problem_dimensions(A::SciMLOperators.FunctionOperator, b, u)
+    if A.traits.batch
+        return invoke(_check_problem_dimensions, Tuple{Any, Any, Any}, A, b, u)
+    end
+
+    # Solving maps the operator's output (b) back to its input (u).
+    input_shape, output_shape = A.traits.sizes
+    if b isa AbstractArray && size(b) ∉ (output_shape, (size(A, 1),))
+        throw(DimensionMismatch("Right-hand side `b` has size $(size(b)), expected $output_shape or a vector of length $(size(A, 1))."))
+    end
+    if u isa AbstractArray && size(u) ∉ (input_shape, (size(A, 2),))
+        throw(DimensionMismatch("Solution `u` has size $(size(u)), expected $input_shape or a vector of length $(size(A, 2))."))
+    end
+    if b isa AbstractArray && u isa AbstractArray &&
+            (size(b) == output_shape) != (size(u) == input_shape)
+        throw(DimensionMismatch("Right-hand side `b` and solution `u` must both match the FunctionOperator prototype shapes or both be vectors."))
     end
     return nothing
 end

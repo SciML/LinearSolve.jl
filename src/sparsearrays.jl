@@ -928,10 +928,10 @@ end
 # Largest of the 2-norm / inf-norm backward errors; ‖A‖₁/‖A‖∞ come from the factor.
 function _snlu_cached_anorms(F)
     Tr = real(eltype(F.ir_r))
-    if !isnan(F.anorm1) && !isnan(F.anorminf)
+    if Tr !== BigFloat && !isnan(F.anorm1) && !isnan(F.anorminf)
         return Tr(F.anorm1), Tr(F.anorminf)
     end
-    # Non-Float64-convertible eltypes (e.g. Dual): fall back to opnorm.
+    # Compute in the native type when the Float64 cache cannot represent the norms.
     r = F.ir_r
     fill!(r, zero(eltype(r)))
     cp = getcolptr(F.A)
@@ -966,10 +966,37 @@ function _snlu_backward_error_max(F, y::AbstractVector, b::AbstractVector)
     bni = LinearAlgebra.norm(b, Inf)
     anorm1, anorminf = _snlu_cached_anorms(F)
     denom = anorm1 * yn + bn
-    ber = iszero(denom) ? zero(real(eltype(r))) : rn / denom
     denomi = anorminf * yni + bni
-    beri = iszero(denomi) ? zero(real(eltype(r))) : rni / denomi
-    return max(ber, beri)
+    if !(isfinite(rn) && isfinite(rni) && isfinite(denom) && isfinite(denomi))
+        return _snlu_wide_backward_error(F, y, b)
+    end
+    return max(_snlu_error_ratio(rn, denom), _snlu_error_ratio(rni, denomi))
+end
+
+_snlu_error_ratio(rn, denom) = iszero(rn) && iszero(denom) ? zero(rn) : rn / denom
+
+@noinline function _snlu_wide_backward_error(
+        F::SNLU.SupernodalLUFactor{Tv}, y, b
+    ) where {Tv <: Union{Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64}}
+    # A finite solution can have an overflowing residual or denominator. Recompute
+    # from the operands because widening the rounded intermediate cannot recover it.
+    Tw = Tv <: Real ? BigFloat : Complex{BigFloat}
+    A = Tw.(F.A)
+    yw = Tw.(y)
+    bw = Tw.(b)
+    r = A * yw - bw
+    denom = LinearAlgebra.opnorm(A, 1) * LinearAlgebra.norm(yw) + LinearAlgebra.norm(bw)
+    denomi = LinearAlgebra.opnorm(A, Inf) * LinearAlgebra.norm(yw, Inf) +
+        LinearAlgebra.norm(bw, Inf)
+    ber = max(
+        _snlu_error_ratio(LinearAlgebra.norm(r), denom),
+        _snlu_error_ratio(LinearAlgebra.norm(r, Inf), denomi),
+    )
+    return convert(real(Tv), ber)
+end
+
+function _snlu_wide_backward_error(F::SNLU.SupernodalLUFactor{Tv}, y, b) where {Tv}
+    return oftype(real(zero(Tv)), Inf)
 end
 
 function _snlu_backward_error_max(F, Y::AbstractMatrix, B::AbstractMatrix)
@@ -978,6 +1005,24 @@ function _snlu_backward_error_max(F, Y::AbstractMatrix, B::AbstractMatrix)
         ber = max(ber, _snlu_backward_error_max(F, view(Y, :, j), view(B, :, j)))
     end
     return ber
+end
+
+function _snlu_has_zero_row_or_column(F)
+    A = F.A
+    rows = fill!(F.ir_r, zero(eltype(A)))
+    nzrows = rowvals(A)
+    nzvals = nonzeros(A)
+    @inbounds for j in axes(A, 2)
+        zero_column = true
+        for p in SparseArrays.nzrange(A, j)
+            if !iszero(nzvals[p])
+                zero_column = false
+                rows[nzrows[p]] = one(eltype(A))
+            end
+        end
+        zero_column && return true
+    end
+    return any(iszero, rows)
 end
 
 function SciMLBase.solve!(
@@ -1037,13 +1082,11 @@ function SciMLBase.solve!(
         (y isa AbstractMatrix && cache.b isa AbstractMatrix)
     if ok && eltype(y) == eltype(F.ir_r) && shapes_match
         tol = size(As, 2) * eps(real(eltype(As)))
-        if _snlu_backward_error_max(F, y, cache.b) > tol
+        if !(_snlu_backward_error_max(F, y, cache.b) <= tol)
             y = SNLU.solve!(cache.u, F, cache.b; refine = 3, resolve = false)
             ok = all(isfinite, y)
-        end
-        if ok && _snlu_backward_error_max(F, y, cache.b) > tol
-            ok = false
-            residual_fail = true
+            residual_fail = ok && !(_snlu_backward_error_max(F, y, cache.b) <= tol)
+            ok = ok && !residual_fail
         end
     end
     return if ok
@@ -1059,7 +1102,8 @@ function SciMLBase.solve!(
         # Default sparse-LU fallback treats both retcodes as QR triggers.
         SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing;
-            retcode = residual_fail ? ReturnCode.APosterioriSafetyFailure :
+            retcode = residual_fail && !_snlu_has_zero_row_or_column(F) ?
+                ReturnCode.APosterioriSafetyFailure :
                 ReturnCode.Infeasible
         )
     end

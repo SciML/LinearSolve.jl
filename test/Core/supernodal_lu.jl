@@ -152,6 +152,45 @@ end
     @test LinearSolve._snlu_backward_error_max(Fg, view(Y, :, 1:2), view(Bg, :, 1:2)) <= tolg
 end
 
+@testset "backward error with overflowing matrix norms" begin
+    A = sparse(fill(1.0e308, 2, 2))
+    b = [1.0, 2.0]
+    alg = SupernodalLUFactorization(matching = false)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    Abig, xbig, bbig = BigFloat.(Matrix(A)), BigFloat.(sol.u), BigFloat.(b)
+    rbig = Abig * xbig - bbig
+    ber2 = norm(rbig) / (opnorm(Abig, 1) * norm(xbig) + norm(bbig))
+    beri = norm(rbig, Inf) / (opnorm(Abig, Inf) * norm(xbig, Inf) + norm(bbig, Inf))
+    @test beri > 2 * eps(Float64)
+    @test LinearSolve._snlu_backward_error_max(cache.cacheval, sol.u, b) ≈ Float64(max(ber2, beri))
+    @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+
+    A = sparse([1.0e308 1.0e308; 0.0 1.0e308])
+    b = [2.0, 1.0]
+    sol = solve(LinearProblem(A, b), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test A * sol.u ≈ b
+end
+
+@testset "same-pattern refactorization refreshes both backward-error norms" begin
+    A = sparse([4.0 2.0; 1.0 5.0])
+    b = A * ones(2)
+    cache = init(LinearProblem(A, b), SupernodalLUFactorization(matching = false))
+    @test solve!(cache).retcode == ReturnCode.Success
+    F = cache.cacheval
+    @test F.anorm1 == opnorm(Matrix(A), 1) == 7
+    @test F.anorminf == opnorm(Matrix(A), Inf) == 6
+
+    A2 = sparse([4.0 1.0; 8.0 6.0])
+    cache.A = A2
+    @test solve!(cache).retcode == ReturnCode.Success
+    @test cache.cacheval === F
+    @test F.anorm1 == opnorm(Matrix(A2), 1) == 12
+    @test F.anorminf == opnorm(Matrix(A2), Inf) == 14
+    @test A2 * cache.u ≈ b
+end
+
 @testset "residual check does not allocate a work vector" begin
     # The post-solve residual check on a perturbed factor used to allocate a
     # fresh n-vector (8n+104 = 2504 B at n=300); it now writes into the

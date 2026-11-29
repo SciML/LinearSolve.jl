@@ -267,3 +267,27 @@ end
         @test solve!(cache; adjoint = true).u ≈ Matrix(A)' \ b
     end
 end
+
+@testset "SupernodalQRFactorization minimum norm with a tiny live pivot" begin
+    b = [1.0, 1.0]
+    B = [1.0 2.0; 1.0 -3.0]
+    for (d, tol) in ((2.3e-14, nothing), (1.0e-20, 0.0)), ordering in (:amd, :natural)
+        A = sparse([1, 2], [1, 1], [d, 1.0], 2, 3)
+        alg = SupernodalQRFactorization(; wide = :minnorm, ordering, tol)
+        for rhs in (b, B)
+            cache = init(LinearProblem(A, rhs), alg)
+            # Reuse the symbolic factorization with different numeric values.
+            for M in (A, 2A)
+                cache.A = M
+                sol = solve!(cache)
+                xref = pinv(Matrix(M)) * rhs
+                residual = M * sol.u - rhs
+                @test SciMLBase.successful_retcode(sol)
+                @test sol.u ≈ xref rtol = 1.0e-12
+                @test norm(sol.u) ≈ norm(xref) rtol = 1.0e-12
+                @test norm(residual) ≈ norm(M * xref - rhs) rtol = 1.0e-12
+                @test norm(M' * residual) <= 1.0e-12 * norm(M' * rhs)
+            end
+        end
+    end
+end

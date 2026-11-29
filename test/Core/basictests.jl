@@ -502,6 +502,23 @@ end
         # ws sizes.
     end
 
+    @testset "FastQRFactorization refactor with column pivoting ($T)" for T in (Float64, ComplexF64)
+        A1 = T[1 4; 0 1; 0 0]
+        b1 = T[9, 2, 0]
+        A2 = T[0 1; 0 0; 0 0]
+        b2 = T[1, 0, 0]
+
+        cache = init(LinearProblem(A1, b1), FastQRFactorization(ColumnNorm()))
+        solve!(cache)
+        cache.A = copy(A2)
+        cache.b = b2
+        x = solve!(cache).u
+
+        expected = qr(A2, ColumnNorm()) \ b2
+        @test x ≈ expected
+        @test norm(A2 * x - b2) ≈ norm(A2 * expected - b2) atol = eps(real(T))
+    end
+
     @testset "SymTridiagonal with LDLtFactorization" begin
         # Test that LDLtFactorization works correctly with SymTridiagonal
         # and that the default algorithm correctly selects it

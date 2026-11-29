@@ -93,8 +93,6 @@ function SciMLBase.solve!(
     A = convert(AbstractMatrix, A)
     ws_and_fact = LinearSolve.@get_cacheval(cache, :FastQRFactorization)
     if cache.isfresh
-        # we will fail here if A is a different *size* than in a previous version of the same cache.
-        # it may instead be desirable to resize the workspace.
         if P === NoPivot
             @set! ws_and_fact.factors = LinearAlgebra.QRCompactWY(
                 LAPACK.geqrt!(
@@ -103,11 +101,15 @@ function SciMLBase.solve!(
                 )...
             )
         else
+            ws = ws_and_fact.workspace
+            m, n = size(A)
+            if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
+                resize!(ws, A)
+            end
+            # LAPACK treats nonzero pivot entries as fixed columns on input.
+            fill!(ws.jpvt, 0)
             @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(
-                LAPACK.geqp3!(
-                    ws_and_fact.workspace,
-                    A
-                )...
+                LAPACK.geqp3!(ws, A; resize = false)...
             )
         end
         cache.cacheval = ws_and_fact

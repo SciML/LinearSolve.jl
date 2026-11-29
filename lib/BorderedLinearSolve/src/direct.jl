@@ -1,12 +1,12 @@
 """
-    DirectBLS(; inner = nothing)
+    DirectBLS(; inner = nothing, reuse_factorization = false)
 
-Assemble the full bordered matrix and hand it to `LinearSolve`.
+Assemble the full bordered matrix and hand it to `LinearSolve`. By default, each
+`solve!` reassembles and refactors from the current `J` and border.
 
-The cache keeps the assembled matrix and the `LinearSolve` cache over it, so a new
-right-hand side ([`reinit!`](@ref) with `f` or `g` alone) reuses the factorization. A `J`
-or border passed to `reinit!` is written into the same matrix and refactored at the next
-`solve!`. Pass it also after changing it in place, since the cache cannot see that change.
+With `reuse_factorization = true`, changing only the right-hand side reuses the
+factorization. Pass changed coefficients (`J`, `b`, `c`, or `d`) to [`reinit!`](@ref),
+including after in-place changes, so the next `solve!` refactors.
 
 What this gives up is the reuse across a changing `J` that [`BorderingBLS`](@ref) exists
 for, and for a sparse `J` the assembled matrix has a dense row and column that the
@@ -16,10 +16,28 @@ inner solves.
 
 Assembling requires a `J` that is an actual matrix and a state that can be flattened,
 so unlike [`BorderingBLS`](@ref) this is not available for a matrix-free `J`.
+
+```jldoctest
+julia> using BorderedLinearSolve
+
+julia> J = [2.0;;]; prob = BorderedLinearProblem(J, [0.0], [0.0], 1.0, [2.0], 3.0);
+
+julia> cache = init(prob, DirectBLS());
+
+julia> only(solve!(cache).v)
+1.0
+
+julia> J[1, 1] = 4.0; only(solve!(cache).v)
+0.5
+```
 """
 Base.@kwdef struct DirectBLS{S}
     inner::S = nothing
+    reuse_factorization::Bool = false
 end
+
+DirectBLS(inner) = DirectBLS(; inner)
+DirectBLS{S}(inner) where {S} = DirectBLS{S}(inner, false)
 
 """
     DirectCache
@@ -44,15 +62,21 @@ end
 SciMLBase.init(prob::BorderedLinearProblem, alg::DirectBLS; kwargs...) =
     DirectCache(alg, _direct_parts(prob, alg, kwargs)..., prob, kwargs, false)
 
-# The assembled matrix and stacked right-hand side of `prob`, and the `LinearSolve` cache over them.
-function _direct_parts(prob::BorderedLinearProblem, alg::DirectBLS, kwargs)
-    n, m = length(prob.f), _border_width(prob.b)
+function _direct_eltypes(prob::BorderedLinearProblem)
     matrix_type = promote_type(
         eltype(prob.J), map(eltype, _border_parts(prob.b))...,
         map(eltype, _border_parts(prob.c))..., eltype(prob.d)
     )
+    rhs_type = promote_type(eltype(prob.f), eltype(prob.g))
+    return matrix_type, rhs_type
+end
+
+# The assembled matrix and stacked right-hand side of `prob`, and the `LinearSolve` cache over them.
+function _direct_parts(prob::BorderedLinearProblem, alg::DirectBLS, kwargs)
+    n, m = length(prob.f), _border_width(prob.b)
+    matrix_type, rhs_type = _direct_eltypes(prob)
     matrix = _assemble!(Matrix{matrix_type}(undef, n + m, n + m), prob)
-    rhs = _stack_rhs!(Vector{promote_type(eltype(prob.f), eltype(prob.g))}(undef, n + m), prob)
+    rhs = _stack_rhs!(Vector{rhs_type}(undef, n + m), prob)
     return matrix, rhs, init(LinearProblem(matrix, rhs), alg.inner; kwargs...)
 end
 
@@ -100,6 +124,14 @@ _refactors(::DirectCache, J, b, c, d) = !(isnothing(J) && isnothing(b) && isnoth
 # width gets a new matrix, right-hand side and inner cache, built as at `init`.
 function _refresh!(cache::DirectCache, refactor::Bool)
     prob = cache.prob
+    matrix_type, rhs_type = _direct_eltypes(prob)
+    if matrix_type !== eltype(cache.matrix) || rhs_type !== eltype(cache.rhs)
+        throw(
+            ArgumentError(
+                "a DirectBLS cache requires the same assembled matrix and right-hand side element types; call init with the new problem instead"
+            )
+        )
+    end
     if length(cache.rhs) != length(prob.f) + _border_width(prob.b)
         cache.matrix, cache.rhs, cache.inner = _direct_parts(prob, cache.alg, cache.kwargs)
     elseif refactor
@@ -109,7 +141,7 @@ function _refresh!(cache::DirectCache, refactor::Bool)
 end
 
 function SciMLBase.solve!(cache::DirectCache)
-    cache.stale && _sync!(cache, true)
+    (cache.stale || !cache.alg.reuse_factorization) && _sync!(cache, true)
     prob = cache.prob
     # Some backends solve in place and overwrite `b`, so it is restacked for every solve.
     cache.inner.b = _stack_rhs!(cache.rhs, prob)

@@ -17,11 +17,13 @@ Replace the given parts of the cached problem and keep the rest, as `LinearSolve
 `reinit!` does for its own cache.
 
 Passing `J` marks the factorization stale, also when it is the same array changed in
-place, so the next `solve!` refactors. A cache cannot see an in-place change on its own:
-without `reinit!`, `solve!` keeps solving against the factorization of the old `J`.
-A new `b`, `c` or `d` keeps a [`BorderingBLS`](@ref) factorization, and refactors a
-[`DirectBLS`](@ref) cache, since they sit in its assembled matrix. Passing only `f` or
-`g` keeps the factorization.
+place, so the next `solve!` refactors. For [`BorderingBLS`](@ref), pass `J` after each
+in-place change. Updating only the border or the right-hand side reuses its
+factorization.
+
+[`DirectBLS`](@ref) refactors on every solve by default. With `reuse_factorization = true`,
+pass any updated `J`, `b`, `c`, or `d` to invalidate the factorization. Passing only `f`
+or `g` reuses it.
 
 Assigning `cache.prob = prob` replaces the whole problem and always refactors.
 
@@ -35,7 +37,9 @@ problem. If the update would have refactored, or it began to refresh the cache, 
 Neither way of updating may change the type of a part, since the cache is typed for its
 problem. A tuple border of another length, a wide border for a single one, or an `Int` for
 a `Float64` throws an `ArgumentError`. Call `init` for such a problem instead, or give a
-border whose width will change as a vector of states.
+border whose width will change as a vector of states. For `DirectBLS`, changing the
+promoted element type of the assembled matrix or stacked right-hand side also throws
+an `ArgumentError` and requires a new `init`.
 """
 function SciMLBase.reinit!(
         cache::Union{BorderedCache, DirectCache};

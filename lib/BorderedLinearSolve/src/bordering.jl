@@ -69,10 +69,15 @@ function _refresh!(cache::BorderedCache, refactor::Bool)
         cache.inner = _inner_cache(prob, cache.alg, cache.kwargs)
     elseif refactor
         op = _flatten_operator(prob.J, prob.f)
-        cache.inner.A = op isa AbstractMatrix && !cache.inner.alias_A ? copy(op) : op
+        cache.inner.A = op isa AbstractMatrix && !cache.inner.alias_A ? _copy_operator(op) : op
     end
     return nothing
 end
+
+# Match the wrapper-preserving copies used by LinearSolve.init.
+_copy_operator(op) = copy(op)
+_copy_operator(op::LinearAlgebra.Adjoint) = adjoint(copy(parent(op)))
+_copy_operator(op::LinearAlgebra.Transpose) = transpose(copy(parent(op)))
 
 # The right-hand side is copied in. Some backends solve in place and overwrite `b`,
 # which would both mutate the problem the caller handed us and corrupt the residual the

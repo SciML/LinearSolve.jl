@@ -82,21 +82,25 @@ reinit!(cache; J)
 sol = solve!(cache)
 ```
 
-A cache cannot see an in-place change to `J` on its own: without `reinit!`, `solve!` keeps
-solving against the factorization of the old `J`. Assigning `cache.prob = prob` replaces
-the whole problem and always refactors.
+For `BorderingBLS`, pass `J` to `reinit!` after each in-place change. `DirectBLS` reads
+the current `J` and border on every solve by default. With
+`DirectBLS(; reuse_factorization = true)`, pass changed coefficients (`J`, `b`, `c`,
+or `d`) to `reinit!`, including after in-place changes. Assigning `cache.prob = prob`
+replaces the whole problem and always refactors.
 
 An update may change the size or shape of the state, but not the type of any part: the
 cache is typed for its problem. A tuple border of another length, or a wide border for a
 single one, throws an `ArgumentError` and leaves the cache as it was. Call `init` for such a
-problem, or give a border whose width will change as a vector of states.
+problem, or give a border whose width will change as a vector of states. A `DirectBLS`
+update that changes the promoted element type of the assembled matrix or right-hand
+side also throws an `ArgumentError` and requires a new `init`.
 
 ## Algorithms
 
 | | |
 |---|---|
 | `BorderingBLS(; inner, k, tol)` | block elimination, `k` correction sweeps |
-| `DirectBLS(; inner)` | assemble `[J b; c' d]` and solve it |
+| `DirectBLS(; inner, reuse_factorization)` | assemble `[J b; c' d]` and solve it |
 
 `BorderingBLS` loses accuracy as `J` approaches singular, which is exactly where
 continuation spends its time. The `k` correction sweeps recover it, at two extra inner

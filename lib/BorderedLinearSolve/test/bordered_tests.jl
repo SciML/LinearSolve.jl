@@ -49,8 +49,11 @@ const OVERWRITING = LinearSolveFunction(
     end
 )
 
-# Bordering without and with correction sweeps (which re-read the problem), and assembly.
-bordered_algorithms(inner) = (BorderingBLS(; inner), BorderingBLS(; inner, k = 2), DirectBLS(; inner))
+# Bordering with and without correction sweeps, and assembly with both cache policies.
+bordered_algorithms(inner) = (
+    BorderingBLS(; inner), BorderingBLS(; inner, k = 2),
+    DirectBLS(; inner), DirectBLS(; inner, reuse_factorization = true),
+)
 
 # Run `step()`, test that it leaves every array in `inputs` as it found it, and return its
 # result. A solve must not overwrite the caller's problem, which BEC+k also re-reads.
@@ -154,10 +157,64 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
         @test !cache.inner.isfresh
     end
 
+    @testset "DirectBLS factorization reuse skips reading J for a new RHS" begin
+        A = [2.0 0.0; 0.0 3.0]
+        J = BreakableMatrix(A, false)
+        b, c, d, f, g = zeros(2), zeros(2), 1.0, [2.0, 6.0], 3.0
+        alg = DirectBLS(; inner = LUFactorization(), reuse_factorization = true)
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
+        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+        J.broken = true
+        f = [4.0, 3.0]
+        reinit!(cache; f)
+        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+        J.broken = false
+        A[1, 1] = 4.0
+        reinit!(cache; J)
+        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+    end
+
+    @testset "DirectBLS reads in-place Jacobian changes on solve!" begin
+        J = [2.0 0.0; 0.0 3.0]
+        b, c, d, f, g = zeros(2), zeros(2), 1.0, [2.0, 6.0], 3.0
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS(; inner = LUFactorization()))
+        test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+        J[1, 1] = 4.0
+        test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+    end
+
+    @testset "BorderingBLS reinit! preserves Jacobian wrappers" begin
+        for wrap in (adjoint, transpose)
+            @testset "$wrap" begin
+                A = ComplexF64[3 1 + im; 0 2]
+                J = wrap(A)
+                b, c, d, f, g = [0.3, 0.1], [0.2, 0.4], 1.5, ComplexF64[1, 2 - im], 0.7
+                cache = init(BorderedLinearProblem(J, b, c, d, f, g), BorderingBLS(LUFactorization()))
+                test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+                A[1, 1] = 4.0 + im
+                reinit!(cache; J)
+                @test cache.inner.A isa typeof(J)
+                @test parent(cache.inner.A) !== A
+                test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+            end
+        end
+    end
+
+    @testset "DirectBLS rejects changes to the assembled element type" begin
+        J = [2.0 0.0; 0.0 3.0]
+        b = AbstractVector[[1.0, 0.0], [0.0, 1.0]]
+        c, d, f, g = (zeros(2), zeros(2)), [1.0 0.0; 0.0 1.0], [2.0, 6.0], [3.0, 4.0]
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS(; inner = LUFactorization()))
+        test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
+        new_b = copy(b)
+        new_b[1] = ComplexF64[1 + im, 0]
+        @test_throws ArgumentError reinit!(cache; b = new_b)
+        test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
+    end
+
     @testset "reinit! refactors for exactly the parts in the factorization" begin
-        # A cache cannot see a part changed in place, so `reinit!` has to say so. Without it
-        # the next solve ran against the old factorization and returned a wrong answer with a
-        # Success retcode. Each part changes alone, so a cache that misses any one fails here.
+        # When a cache reuses factors, pass parts changed in place to `reinit!` to invalidate
+        # them. Each part changes alone, so a cache that misses any one fails here.
         # The border sits in DirectBLS's assembled matrix, and outside `J` for bordering. A
         # wide border makes `d` and `g` arrays, which can change in place too.
         n = 12

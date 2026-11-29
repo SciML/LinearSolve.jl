@@ -602,15 +602,15 @@ function SciMLBase.solve!(
         DT <:
         ForwardDiff.Dual,
     }
-    # `getproperty(cache, :A)` returns `dual_A`, so `copyto!(cache.A, A2)` mutates
-    # only that buffer. The primal factorisation matrix and the cached partials
-    # are derived at `setA!` time; when `isfresh` is raised after an in-place
-    # write they must be re-derived from whatever `dual_A` now holds, the same
-    # way `_solve_direct_dual!` already re-reads `dual_A` on `isfresh`.
-    # See https://github.com/SciML/LinearSolve.jl/issues/1315.
+    # An in-place write through cache.A can leave the primal and partials stale.
     linear_cache = getfield(cache, :linear_cache)
     if linear_cache.isfresh
-        setA!(cache, getfield(cache, :dual_A))
+        A = getfield(cache, :dual_A)
+        # The matrix setter also invalidates the preconditioners.
+        precsisfresh = linear_cache.precsisfresh
+        sync_primal_A!(linear_cache, A)
+        linear_cache.precsisfresh = precsisfresh
+        refresh_A_partials!(cache, A)
     end
 
     # Check if this algorithm can work directly with Duals (e.g., GenericLUFactorization)
@@ -693,13 +693,21 @@ function _solve_direct_dual!(
 end
 
 function setA!(dc::DualLinearCache, A)
-    # Put the Dual-stripped versions in the LinearCache
-    prop = nodual_value!(getproperty(dc.linear_cache, :A), A) # Update in-place
-    setproperty!(dc.linear_cache, :A, prop) # Does additional invalidation logic etc.
+    sync_primal_A!(getfield(dc, :linear_cache), A)
+    setfield!(dc, :dual_A, A)
+    return refresh_A_partials!(dc, A)
+end
 
+function sync_primal_A!(linear_cache, A)
+    primal_A = linear_cache.A
+    # Shared primal storage is already current, including immutable matrices.
+    prop = primal_A === A ? primal_A : nodual_value!(primal_A, A)
+    return setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
+end
+
+function refresh_A_partials!(dc::DualLinearCache, A)
     # Update partials only when A actually carries Duals; otherwise there is
     # nothing to extract and the partials slot may be unallocated.
-    setfield!(dc, :dual_A, A)
     if get_dual_type(A) !== nothing
         if scatter_partials!(getfield(dc, :partials_A_list), A)
             # The list is now current, so `partials_A` is never read back; keep

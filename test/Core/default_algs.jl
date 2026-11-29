@@ -1,5 +1,6 @@
 using LinearSolve, RecursiveFactorization, LinearAlgebra, SparseArrays, Test
 using SciMLOperators: FunctionOperator, MatrixOperator, WOperator, has_concretization
+using StaticArrays: SVector
 
 struct CountingIdentityPreconditioner
     calls::Base.RefValue{Int}
@@ -943,5 +944,74 @@ end
         @test SciMLBase.successful_retcode(sol)
         @test sol.u ≈ xref
         @test norm(W * sol.u - rhs) < 1.0e-12
+    end
+end
+
+@testset "Wide wrapped sparse QR with immutable initial guess" begin
+    A = transpose(sparse(reshape([1.0, 1.0], 2, 1)))
+    b = [1.0]
+    prob = LinearProblem(A, b; u0 = SVector(0.0, 0.0))
+    for args in ((), (QRFactorization(false),))
+        for sol in (solve(prob, args...), solve!(init(prob, args...)))
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ [0.5, 0.5]
+            @test norm(A * sol.u - b) < 1.0e-12
+        end
+    end
+end
+
+@testset "Wide wrapped sparse QR element types" begin
+    for T in (Float32, ComplexF32, BigFloat), wrap in (transpose, adjoint)
+        A = wrap(sparse(T[1 0; 0 1; 1 1]))
+        δ = T === BigFloat ? ldexp(one(T), -100) : zero(T)
+        b = T[1 + δ, 2 - δ]
+        expected = T[δ, 1 - δ, 1]
+        for args in ((), (QRFactorization(false),))
+            @testset "$T $wrap $args" begin
+                sol = solve(LinearProblem(A, b), args...)
+                @test SciMLBase.successful_retcode(sol)
+                @test eltype(sol.u) === T
+                @test sol.u ≈ expected
+                @test A * sol.u ≈ b
+            end
+        end
+    end
+end
+
+@testset "Cached adjoint solve for wrapped sparse QR" begin
+    A = transpose(sparse([4.0 1.0; 2.0 3.0]))
+    W = adjoint(sparse(ComplexF64[1 + im 0; 0 2 - im; 1 1 + 2im]))
+    Wdef = adjoint(sparse(ComplexF64[1 + im 2 + 2im; 0 0; 1 2]))
+    explicit = (QRFactorization(false),)
+    for (A, b, rhs, solvers) in (
+                (A, [1.0, 2.0], [2.0, -3.0], (explicit,)),
+                (W, ComplexF64[1, 2], ComplexF64[1 + im, 2 - im, 0.5], ((), explicit)),
+                (Wdef, ComplexF64[1, 2], ComplexF64[1 + im, 2 - im, 0.5], ((), explicit)),
+            ), args in solvers
+        @testset "$(size(A)) $args" begin
+            cache = init(LinearProblem(A, b), args...)
+            @test SciMLBase.successful_retcode(solve!(cache))
+            cache.b = rhs
+            cache.u = similar(rhs, size(A, 1))
+            sol = solve!(cache; adjoint = true)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ pinv(Matrix(adjoint(A))) * rhs
+            @test norm(A * (adjoint(A) * sol.u - rhs)) < 1.0e-12
+        end
+    end
+end
+
+@testset "Empty wrapped sparse QR" begin
+    for (A, b, expected) in (
+                (adjoint(spzeros(3, 0)), Float64[], zeros(3)),
+                (transpose(spzeros(3, 0)), zeros(0, 2), zeros(3, 2)),
+                (transpose(spzeros(0, 3)), ones(3), Float64[]),
+            ), args in ((), (QRFactorization(false),))
+        @testset "$(size(A)) $(size(b)) $args" begin
+            sol = solve(LinearProblem(A, b), args...)
+            @test SciMLBase.successful_retcode(sol)
+            @test size(sol.u) == size(expected)
+            @test sol.u == expected
+        end
     end
 end

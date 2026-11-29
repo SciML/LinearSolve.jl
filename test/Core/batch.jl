@@ -196,6 +196,51 @@ end
     @test all(==(-99.0), u0_packed)
 end
 
+@testset "KLU complex structured RHS with real factors" begin
+    A = sparse([3.0 1; 2 5])
+    B = Diagonal(Number[5im, -2im])
+    expected = A \ Matrix{ComplexF64}(B)
+    @testset "padded output = $padded" for padded in (false, true)
+        storage = fill(-99.0 + 0.0im, padded ? 3 : 2, 2)
+        u0 = padded ? view(storage, 1:2, :) : storage
+        sol = solve(LinearProblem(A, B; u0), KLUFactorization())
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ expected
+        if padded
+            @test storage[3, :] == [-99.0, -99.0]
+        end
+    end
+end
+
+@testset "KLU strided vector output" begin
+    A = sparse([3.0 1; 2 5])
+    b = [5.0, -1.0]
+    storage = fill(-99.0, 4)
+    u0 = view(storage, 1:2:3)
+    sol = solve(LinearProblem(A, b; u0), KLUFactorization())
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.u === u0
+    @test sol.u ≈ A \ b
+    @test storage[2:2:4] == [-99.0, -99.0]
+end
+
+@testset "KLU packed output avoids a staging buffer" begin
+    function cached_allocations(cache)
+        solve!(cache)
+        return @allocated solve!(cache)
+    end
+
+    n_alloc = 64
+    A = spdiagm(0 => fill(2.0, n_alloc))
+    diagonal = Diagonal(ones(n_alloc))
+    for B in (diagonal, Matrix(diagonal))
+        u0 = zeros(n_alloc, n_alloc)
+        cache = init(LinearProblem(A, B; u0), KLUFactorization())
+        @test cached_allocations(cache) < sizeof(u0)
+    end
+end
+
 @testset "Cache reuse: new b and new A" begin
     A1 = rand(n, n) + n * I
     A2 = rand(n, n) + n * I

@@ -1005,8 +1005,13 @@ lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factori
 ```
 
 Algorithms that have not opted into reusing their factorization for an adjoint solve
-fall back to factorizing `adjoint(A)`, so the keyword is always answerable. The
-solution is written into `cache.u` as usual.
+fall back to factorizing `adjoint(A)`. For square systems, the solution is written into
+`cache.u` as usual. For rectangular systems, solve the forward problem before setting
+the adjoint right-hand side. The adjoint result has `size(A, 1)` rows and uses
+separate storage from the forward workspace.
+
+When wide sparse QR chooses a basic forward solution, the adjoint applies the adjoint
+of that basic-solution map, including for inconsistent adjoint right-hand sides.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
@@ -1019,9 +1024,13 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    u = _adjoint_solve(cache, cache.b)
+    if size(u) == size(cache.u)
+        copyto!(cache.u, u)
+        u = cache.u
+    end
     return SciMLBase.build_linear_solution(
-        cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        cache.alg, u, nothing, cache; retcode = ReturnCode.Success
     )
 end
 

@@ -187,10 +187,24 @@ function _qr_adjoint_solve(F, b)
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, b)
     end
     if F isa LinearAlgebra.QRPivoted && size(F, 1) < size(F, 2)
-        # A[:, p] = Q*R: the adjoint of the minimum-norm forward map is
-        # Q * pinv(R') * b[p]. Factoring R' avoids the unsupported wide-QR adjoint.
+        m, n = size(F)
+        r = m
+        if F isa LinearAlgebra.QRPivoted{<:LinearAlgebra.BlasFloat, <:StridedMatrix}
+            # Use the rank returned by the forward solver at its default tolerance.
+            T = eltype(F)
+            _, r = ldiv!(F, zeros(T, n, 1), m * eps(real(T)))
+        end
+
+        # A[:, p] = Q*R. The forward solve uses only the first r rows of R
+        # and the first r columns of Q. Solve with those rows of R' at full rank.
         rhs = b isa AbstractVector ? b[F.p] : b[F.p, :]
-        return F.Q * (qr(adjoint(F.R), ColumnNorm()) \ rhs)
+        rows = Base.OneTo(r)
+        z = qr(adjoint(view(F.R, rows, :))) \ rhs
+        r == m && return F.Q * z
+
+        y = zeros(eltype(z), m, size(b)[2:end]...)
+        copyto!(selectdim(y, 1, rows), z)
+        return F.Q * y
     end
     return adjoint(F) \ b
 end

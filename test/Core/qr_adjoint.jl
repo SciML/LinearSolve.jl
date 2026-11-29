@@ -49,3 +49,43 @@ using LinearSolve, LinearAlgebra, SparseArrays, Zygote, Random, Test
         @test solve!(cache).u == forward
     end
 end
+
+@testset "Wide QR adjoint follows the forward rank cutoff" begin
+    basis = Matrix{Float64}(I, 2, 2)
+    seeds = [0.0 2.0; 1.0 0.0; 1.0 1.0]
+    for alg in (QRFactorization(ColumnNorm()), nothing), δ in (3.5e-16, 5.0e-16)
+        A = [1.0 0.0 0.0; 0.0 δ δ]
+        b = [1.0, 2.0]
+        forward_map = hcat((solve(LinearProblem(A, e), alg).u for e in eachcol(basis))...)
+        expected = forward_map' * seeds
+
+        cache = init(LinearProblem(A, b), alg)
+        solve!(cache)
+        seed = seeds[:, 1]
+        @test LinearSolve._adjoint_solve(cache, seed) ≈ expected[:, 1]
+        @test LinearSolve._adjoint_solve(cache, seeds) ≈ expected
+        db, = Zygote.gradient(y -> dot(seed, solve(LinearProblem(A, y), alg).u), b)
+        @test db ≈ expected[:, 1]
+    end
+end
+
+@testset "Rectangular cached QR adjoint output and forward workspace" begin
+    for A in ([1.0 0.0 0.0; 0.0 2.0 0.0], sparse([1.0 0.0; 0.0 2.0; 0.0 0.0]))
+        m, n = size(A)
+        b = collect(1.0:m)
+        seed = collect(3.0:(n + 2))
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        forward = copy(solve!(cache).u)
+        workspace = cache.u
+        cache.b = seed
+
+        result = solve!(cache; adjoint = true).u
+        @test length(result) == m
+        @test result ≈ pinv(Matrix(A))' * seed
+        @test cache.u === workspace
+        @test cache.u == forward
+
+        cache.b = b
+        @test solve!(cache).u ≈ forward
+    end
+end

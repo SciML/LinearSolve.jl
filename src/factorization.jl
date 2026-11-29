@@ -1018,24 +1018,31 @@ end
 mutable struct _PivotedQRCache{F, G}
     factorization::F
     effective::G
-    rank::Int
+    rank::Int  # -1 until the rank-revealing solve has selected a rank
 end
 
 # Match Julia's backslash dispatch for same-precision complex dense RHSs.
-_qr_split_complex_rhs(::Type{T}, b) where {T} = T <: Real && b isa VecOrMat{Complex{T}}
+_qr_split_complex_rhs(::Type{T}, b) where {T} =
+    T <: Union{Float32, Float64} && b isa VecOrMat{Complex{T}}
+
+_qr_tracks_rank(F) = F isa LinearAlgebra.QRPivoted{<:BLASELTYPES, <:StridedMatrix}
 
 _factorization_cache(alg, F, b, u) = F
 function _factorization_cache(
-        ::QRFactorization, F::LinearAlgebra.QRPivoted{T, <:StridedMatrix}, b, u
-    ) where {T <: BLASELTYPES}
-    # Static vector solves use `F \ b` and follow its factorization promotion.
-    S = eltype(b)
-    effective = if (b isa SVector || u isa SVector) && !_qr_split_complex_rhs(T, b)
-        Factorization{typeof(oneunit(S) / oneunit(T))}(F)
+        ::QRFactorization, F::LinearAlgebra.QRPivoted{T}, b, u
+    ) where {T}
+    # Static vector solves use `F \ b`, which can change the factor type.
+    # Other solves pass the original factors and the output workspace to ldiv!.
+    backslash = b isa SVector || u isa SVector
+    effective = if backslash && !_qr_split_complex_rhs(T, b)
+        Factorization{typeof(oneunit(eltype(b)) / oneunit(T))}(F)
     else
         F
     end
-    return _PivotedQRCache(F, effective, size(F, 1))
+    tracks_rank = _qr_tracks_rank(effective) && (backslash || eltype(u) === T)
+    (tracks_rank || typeof(effective) !== typeof(F)) || return F
+    m = size(effective, 1)
+    return _PivotedQRCache(F, effective, tracks_rank && m > 0 ? -1 : m)
 end
 
 _factorization_ldiv!(x, F, b) = _ldiv!(x, F, b)
@@ -1065,8 +1072,8 @@ function _wide_qr_solve(c::_PivotedQRCache, b)
     m, n = size(F)
     require_one_based_indexing(b)
     size(b, 1) == m || throw(DimensionMismatch("arguments must have the same number of rows"))
+    _qr_tracks_rank(F) || return c.factorization \ b
     T = eltype(F)
-    T <: BLASELTYPES || return F \ b
     if _qr_split_complex_rhs(T, b)
         k = size(b, 2)
         work = zeros(T, n, 2k)
@@ -1089,13 +1096,10 @@ function _wide_qr_ldiv!(c::_PivotedQRCache, x)
         c.rank = 0
         return fill!(x, zero(eltype(x)))
     end
+    # A zero-column batch leaves the rank untouched, as in Julia's ldiv!.
+    size(x, 2) == 0 && size(x, 1) >= n && return x
     # View before reshaping so a subsequent resize! of the vector works on Julia 1.10.
     work = x isa AbstractVector ? reshape(view(x, :), length(x), 1) : x
-    if isempty(work)
-        # Julia skips the rank estimate for a zero-column batch. Capture it now
-        # so a later adjoint can use a nonempty batch on the same cache.
-        work = zeros(eltype(F), n, 1)
-    end
     _, c.rank = ldiv!(F, work, m * eps(real(eltype(F))))
     return x
 end

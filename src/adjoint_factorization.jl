@@ -197,7 +197,16 @@ end
 function _qr_adjoint_solve(c::_PivotedQRCache, b)
     F = c.factorization
     size(F, 1) < size(F, 2) || return adjoint(F) \ b
-    return _wide_qr_adjoint_solve(c.effective, b, c.rank)
+    effective = c.effective
+    r = c.rank
+    if r < 0
+        isempty(b) && return _wide_qr_adjoint_solve(effective, b, 0)
+        # An empty forward batch leaves rank unselected. Record it for all
+        # subsequent adjoints of this factorization.
+        _wide_qr_ldiv!(c, zeros(eltype(effective), size(effective, 2), 1))
+        r = c.rank
+    end
+    return _wide_qr_adjoint_solve(effective, b, r)
 end
 
 function _wide_qr_adjoint_solve(F, b, r)

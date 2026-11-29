@@ -59,13 +59,16 @@ end
         forward_map = hcat((solve(LinearProblem(A, e), alg).u for e in eachcol(basis))...)
         expected = forward_map' * seeds
         γ = δ > 2eps(Float64) ? inv(δ) : 0.0
-        @test expected ≈ [0.0 2.0; γ γ / 2]
+        @test expected[1, :] ≈ [0.0, 2.0]
+        @test expected[2, :] ≈ [γ, γ / 2]
 
         cache = init(LinearProblem(A, b), alg)
         solve!(cache)
         seed = seeds[:, 1]
         @test LinearSolve._adjoint_solve(cache, seed) ≈ expected[:, 1]
-        @test LinearSolve._adjoint_solve(cache, seeds) ≈ expected
+        batched_adjoint = LinearSolve._adjoint_solve(cache, seeds)
+        @test batched_adjoint[1, :] ≈ expected[1, :]
+        @test batched_adjoint[2, :] ≈ expected[2, :]
         db, = Zygote.gradient(y -> dot(seed, solve(LinearProblem(A, y), alg).u), b)
         @test db ≈ expected[:, 1]
 
@@ -75,16 +78,26 @@ end
 end
 
 @testset "Wide QR adjoint uses the precision of the forward solve" begin
-    δ = 3.5f-8
-    A = Float32[1 0 0; 0 δ δ]
-    b = SVector(0.0, 1.0)
-    seed = [0.0, 1.0, 1.0]
-    for alg in (QRFactorization(ColumnNorm()), nothing)
-        loss(y) = dot(seed, solve(LinearProblem(A, y), alg).u)
-        expected = inv(Float64(δ))
-        @test loss(b) ≈ expected
-        db, = Zygote.gradient(loss, b)
-        @test db ≈ SVector(0.0, expected)
+    cases = (
+        (Float16, 2 * nextfloat(Float16(0)), SVector(1.0f0, 1.0f0)),
+        (Float32, 3.5f-8, SVector(0.0, 1.0)),
+        (Float32, 1.5f-7, SVector{2, ComplexF32}(1 + im, 1 - im)),
+        (Float64, 5.0e-16, [1.0, 1.0]),
+    )
+    for (T, δ, b) in cases
+        @testset "$T / $(eltype(b))" begin
+            A = T[1 0 0; 0 δ δ]
+            F = qr!(copy(A), ColumnNorm())
+            basis = Matrix{eltype(b)}(I, 2, 2)
+            forward_map = hcat((F \ typeof(b)(e) for e in eachcol(basis))...)
+            seed = eltype(b)[0, 1, 1]
+            for alg in (QRFactorization(ColumnNorm()), nothing)
+                @test solve(LinearProblem(A, b), alg).u ≈ F \ b
+                loss(y) = real(dot(seed, solve(LinearProblem(A, y), alg).u))
+                db, = Zygote.gradient(loss, b)
+                @test db ≈ forward_map' * seed
+            end
+        end
     end
 end
 
@@ -117,11 +130,19 @@ end
 end
 
 @testset "Wide QR adjoint after an empty forward batch" begin
+    function empty_batch_allocations(cache)
+        return @allocated for _ in 1:3
+            solve!(cache)
+        end
+    end
     A = [1.0 0.0 0.0; 0.0 3.5e-16 3.5e-16]
     for alg in (QRFactorization(ColumnNorm()), nothing)
         cache = init(LinearProblem(A, zeros(2, 0)), alg)
         @test size(solve!(cache).u) == (3, 0)
+        empty_batch_allocations(cache)
+        @test empty_batch_allocations(cache) == 0
         cache.b = [1.0 2.0; 1.0 -1.0; 1.0 1.0]
+        @test solve!(cache; adjoint = true).u ≈ [1.0 2.0; 0.0 0.0]
         @test solve!(cache; adjoint = true).u ≈ [1.0 2.0; 0.0 0.0]
     end
 end

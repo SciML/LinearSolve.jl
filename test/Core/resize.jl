@@ -208,4 +208,32 @@ using LinearSolve, LinearAlgebra, Test
             @test length(resize!(cache.u, 4)) == 4
         end
     end
+
+    @testset "Default maxiters follows the size" begin
+        n_init, n_new = 2, 6
+        resized(n; kwargs...) = resize!(
+            init(LinearProblem(Matrix(1.0I, n_init, n_init), ones(n_init)), KrylovJL_GMRES(); kwargs...), n
+        )
+        @test resized(n_new).maxiters == n_new
+        @test resized(1).maxiters == 1
+        @test resized(n_new; maxiters = n_init).maxiters == n_init
+
+        cache = init(LinearProblem(Matrix(1.0I, n_init, n_init), ones(n_init)), KrylovJL_GMRES())
+        cache.maxiters = n_init
+        @test resize!(cache, n_new).maxiters == n_init
+
+        A = Matrix(Diagonal(1.0:n_new))
+        cache = init(
+            LinearProblem(Matrix(1.0I, n_init, n_init), ones(n_init)), KrylovJL_GMRES();
+            reltol = 1.0e-12
+        )
+        solve!(cache)
+        resize!(cache, n_new)
+        cache.A = A
+        cache.b = ones(n_new)
+        cache.u = zeros(n_new)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ 1 ./ (1:n_new) rtol = 1.0e-8
+    end
 end

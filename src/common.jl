@@ -258,6 +258,7 @@ calling the constructor directly.
   - `sensealg::S`: Sensitivity algorithm associated with the solve.
   - `sparse_reduction::Tred`: State for persistent sparse-pattern reduction, or `nothing`.
   - `alias_A::Bool`: Whether the caller permits replacing or mutating `A`.
+  - `default_maxiters::Bool`: Whether `maxiters` is the default `length(b)`, which `resize!` updates.
 
 # Interface rules
 
@@ -303,6 +304,7 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     # never `nothing`). `true` means the user permitted overwriting `A`, which
     # also permits in-place refactorization (e.g. `lu!(A)`) after `cache.A = X`.
     alias_A::Bool
+    default_maxiters::Bool
 end
 
 # `@inline` is load-bearing: `name` must constant-propagate into the body so the
@@ -338,6 +340,8 @@ end
         update_cacheval!(cache, :A, x)
     elseif name === :p
         setfield!(cache, :precsisfresh, true)
+    elseif name === :maxiters
+        setfield!(cache, :default_maxiters, false)
     elseif name === :b
         # In case there is something that needs to be done when b is updated
         update_cacheval!(cache, :b, x)
@@ -351,6 +355,7 @@ end
 
 function Base.resize!(cache::LinearCache, i::Int)
     resize_cacheval!(cache, cache.cacheval, i)
+    cache.default_maxiters && setfield!(cache, :maxiters, i)
     setfield!(cache, :isfresh, true)
     return cache
 end
@@ -751,7 +756,7 @@ function __init(
         alias = LinearAliasSpecifier(),
         abstol = default_tol(real(eltype(prob.b))),
         reltol = default_tol(real(eltype(prob.b))),
-        maxiters::Int = length(prob.b),
+        maxiters::Union{Int, Nothing} = nothing,
         verbose = LinearVerbosity(),
         Pl = nothing,
         Pr = nothing,
@@ -760,6 +765,8 @@ function __init(
         kwargs...
     )
     (; A, b, u0, p) = prob
+    default_maxiters = maxiters === nothing
+    maxiters = default_maxiters ? length(b) : maxiters
     _check_matrix_support(A)
 
     # Integer-eltype problems are solved as their float (or joint-promoted)
@@ -919,7 +926,8 @@ function __init(
         typeof(sensealg), typeof(sparse_reduction),
     }(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A
+        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A,
+        default_maxiters
     )
     return cache
 end

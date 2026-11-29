@@ -1039,7 +1039,9 @@ function do_factorization(alg::QRFactorization, A, b, u)
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
         elseif alg.inplace
-            if A isa Symmetric
+            # `qr!` stores the Householder reflectors in `A`. These wrappers have no
+            # room for them (e.g. outside the band of a `Tridiagonal`), so copy.
+            if A isa Union{Symmetric, Tridiagonal, SymTridiagonal, Bidiagonal}
                 fact = qr(A, alg.pivot)
             else
                 fact = qr!(A, alg.pivot)
@@ -1073,6 +1075,16 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     return qr(convert(AbstractMatrix, A), alg.pivot)
+end
+
+# `do_factorization` factors these with the out-of-place `qr`, which works on a dense
+# copy, so type the slot for a dense `Matrix`.
+function init_cacheval(
+        alg::QRFactorization, A::Union{Tridiagonal, SymTridiagonal, Bidiagonal}, b, u,
+        Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return qr(similar(A, 0, 0), alg.pivot)
 end
 
 const PREALLOCATED_QR_ColumnNorm = ArrayInterface.qr_instance(rand(1, 1), ColumnNorm())

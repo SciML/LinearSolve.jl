@@ -863,6 +863,40 @@ end
     end
 end
 
+@testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin
+    b = [1.0, 2.0, 3.0]
+    mats = (
+        Tridiagonal([1.0, 1.0], [4.0, 4.0, 4.0], [1.0, 1.0]),
+        SymTridiagonal([4.0, 4.0, 4.0], [1.0, 1.0]),
+        Bidiagonal([4.0, 4.0, 4.0], [1.0, 1.0], :U),
+    )
+    for A in mats, pivot in (NoPivot(), ColumnNorm())
+        sol = solve(LinearProblem(copy(A), copy(b)), QRFactorization(pivot))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+    end
+
+    # Singular `Tridiagonal` (rows 1 and 2 are equal) with a consistent `b`: on
+    # Julia 1.10 the default LU fails and the column-pivoted QR fallback, which
+    # used to throw, solves it.
+    A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+    b = [1.0, 1.0, 1.0]
+    @test solve(LinearProblem(copy(A), copy(b)), LUFactorization()).retcode ==
+        ReturnCode.Failure
+    sol = solve(LinearProblem(copy(A), copy(b)), QRFactorization(ColumnNorm()))
+    @test sol.retcode == ReturnCode.Success
+    @test Matrix(A) * sol.u ≈ b
+    @static if VERSION < v"1.11"
+        for sol in (
+                solve(LinearProblem(copy(A), copy(b))),
+                solve!(init(LinearProblem(copy(A), copy(b)))),
+            )
+            @test sol.retcode == ReturnCode.Success
+            @test Matrix(A) * sol.u ≈ b
+        end
+    end
+end
+
 @testset "triangular matrices reach a direct solve (#1335)" begin
     rng = Random.MersenneTwister(5)
     n = 10

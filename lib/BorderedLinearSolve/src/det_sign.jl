@@ -42,4 +42,20 @@ function _check_signing(alg)
     return nothing
 end
 
-_lu_sign(inner) = last(logabsdet(inner.cacheval))
+_lu_sign(inner) = _factorization_sign(inner.cacheval)
+
+function _factorization_sign(F)
+    if hasproperty(F, :facts)
+        facts = getproperty(F, :facts)
+        if facts isa AbstractVector{<:LinearAlgebra.Factorization}
+            return prod(_factorization_sign, facts)
+        end
+    end
+    return last(logabsdet(F))
+end
+
+function _factorization_sign(F::LinearAlgebra.LU{T}) where {T}
+    diagonal_sign = prod(sign, diag(F.factors))
+    swaps = count(F.ipiv .!= eachindex(F.ipiv))
+    return (isodd(swaps) ? -one(real(T)) : one(real(T))) * diagonal_sign
+end

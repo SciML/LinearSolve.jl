@@ -40,6 +40,7 @@ Base.@kwdef struct BorderingBLS{S, T <: Real}
 end
 
 BorderingBLS(inner) = BorderingBLS(; inner)
+BorderingBLS(inner, k, tol) = BorderingBLS(; inner, k, tol)
 
 """
     BorderedCache
@@ -65,7 +66,8 @@ function SciMLBase.init(prob::BorderedLinearProblem, alg::BorderingBLS; kwargs..
     _check_signing(alg)
     inner = _inner_cache(prob, alg, kwargs)
     # The sign of `det J` takes the type of `J`, and the Schur complement also that of `c` and `d`.
-    T = float(promote_type(eltype(inner.A), eltype(inner.u), eltype(prob.d), map(eltype, _border_parts(prob.c))...))
+    T = alg.det_sign ?
+        float(promote_type(eltype(inner.A), eltype(inner.u), eltype(prob.d), map(eltype, _border_parts(prob.c))...)) : Bool
     return BorderedCache{typeof(alg), typeof(inner), typeof(prob), typeof(kwargs), T}(alg, inner, prob, kwargs, false, nothing)
 end
 
@@ -85,10 +87,14 @@ function _refresh!(cache::BorderedCache, refactor::Bool)
         cache.inner = _inner_cache(prob, cache.alg, cache.kwargs)
     elseif refactor
         op = _flatten_operator(prob.J, prob.f)
-        cache.inner.A = op isa AbstractMatrix && !cache.inner.alias_A ? copy(op) : op
+        cache.inner.A = op isa AbstractMatrix && !cache.inner.alias_A ? _copy_operator(op) : op
     end
     return nothing
 end
+
+_copy_operator(op::Adjoint) = adjoint(copy(parent(op)))
+_copy_operator(op::Transpose) = transpose(copy(parent(op)))
+_copy_operator(op) = copy(op)
 
 # The right-hand side is copied in. Some backends solve in place and overwrite `b`,
 # which would both mutate the problem the caller handed us and corrupt the residual the
@@ -131,7 +137,7 @@ function _border_solve(prob, x1, Δ, g, signing::Bool)
     if _border_width(prob.b) == 1
         # Scalar division, which stays on whatever device the state lives on.
         S = prob.d - _cdot(only(cs), only(Δ))
-        return (g - _cdot(only(cs), x1)) / S, sign(S)
+        return (g - _cdot(only(cs), x1)) / S, signing ? sign(S) : nothing
     end
     # A dense m x m solve. `m` is small by assumption, and doing it on the host keeps
     # it off a GPU `\`, whose pivoting would scalar-index at these sizes.

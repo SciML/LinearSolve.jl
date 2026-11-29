@@ -51,7 +51,7 @@ be `n x n`. On a state of another shape, `J` acts on that shape. A part that doe
 the state or the border width throws a `DimensionMismatch`.
 
 A border wider than 1 is given explicitly as a tuple of states, with `d` an `m x m`
-matrix and `g` a vector of length `m`:
+matrix and `g` a vector or tuple of length `m`:
 
 ```julia
 prob = BorderedLinearProblem(J, (b1, b2), (c1, c2), d, f, g)
@@ -96,7 +96,7 @@ problem, or give a border whose width will change as a vector of states.
 | | |
 |---|---|
 | `BorderingBLS(; inner, k, tol)` | block elimination, `k` correction sweeps |
-| `DirectBLS(; inner)` | assemble `[J b; c' d]` and solve it |
+| `DirectBLS(; inner, reuse_factorization)` | assemble `[J b; c' d]` and solve it |
 
 `BorderingBLS` loses accuracy as `J` approaches singular, which is exactly where
 continuation spends its time. The `k` correction sweeps recover it, at two extra inner
@@ -108,6 +108,11 @@ k = 3   relative error 1.9e-15
 ```
 
 The default is `k = 0`; raise it if you are working near a fold.
+
+`DirectBLS` assembles afresh on every solve by default, so a `J` or border changed in place
+is read by the next `solve!`. For a repeated right-hand side with unchanged coefficients,
+`DirectBLS(; reuse_factorization = true)` keeps the factorization; use `reinit!` whenever a
+matrix-side part changes.
 
 ## GPU
 

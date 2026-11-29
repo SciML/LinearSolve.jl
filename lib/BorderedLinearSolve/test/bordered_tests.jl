@@ -1,5 +1,6 @@
 using BorderedLinearSolve
 using LinearAlgebra, SparseArrays, Random, Test
+using BlockDiagonals: BlockDiagonal
 using LinearSolve: AbstractFactorization, LUFactorization, GenericLUFactorization, QRFactorization,
     KrylovJL_GMRES, LinearAliasSpecifier, LinearSolveFunction, NormalCholeskyFactorization
 using SciMLOperators: FunctionOperator, MatrixOperator
@@ -7,7 +8,8 @@ using SciMLBase: ReturnCode, successful_retcode
 
 # The assembled bordered matrix. A wide border is a tuple of states, with `d` an m x m matrix.
 function assembled(J, b, c, d)
-    columns(x) = reduce(hcat, [vec(xi) for xi in (x isa Tuple ? x : (x,))])
+    parts(x) = x isa Tuple || x isa AbstractVector{<:AbstractArray} ? x : (x,)
+    columns(x) = reduce(hcat, [vec(xi) for xi in parts(x)])
     return [Matrix(J) columns(b); columns(c)' (d isa Number ? fill(d, 1, 1) : d)]
 end
 
@@ -15,7 +17,8 @@ end
 # checked against this rather than against another code path in the package. With a wide
 # border, `g` is a vector.
 function reference(J, b, c, d, f, g)
-    x = assembled(J, b, c, d) \ vcat(vec(f), g)
+    tail = g isa Number ? [g] : collect(g)
+    x = assembled(J, b, c, d) \ vcat(vec(f), tail)
     n = length(f)
     return x[1:n], g isa Number ? x[end] : x[(n + 1):end]
 end
@@ -101,6 +104,21 @@ end
 # object thrown.
 mutable struct Sentinel <: Exception end
 
+# Reads one entry at a time are errors, while a bulk copy into a host Matrix works.
+struct BulkMatrix <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::BulkMatrix) = size(A.data)
+Base.IndexStyle(::Type{BulkMatrix}) = IndexLinear()
+Base.getindex(::BulkMatrix, ::Int) = error("scalar indexing is disallowed")
+Base.getindex(::BulkMatrix, ::Int, ::Int) = error("scalar indexing is disallowed")
+Base.getindex(A::BulkMatrix, I::AbstractVector{<:Integer}) = A.data[I]
+Base.copyto!(dest::Matrix{Float64}, A::BulkMatrix) = copyto!(dest, A.data)
+
+struct FactorizationHolder{F}
+    cacheval::F
+end
+
 # A matrix-free `J` that scales row `i` of a state of any shape by `i`.
 struct RowScaling end
 Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
@@ -157,6 +175,47 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
         @test cache.inner.isfresh
         leaving_intact(() -> solve!(cache), J)
         @test !cache.inner.isfresh
+    end
+
+    @testset "DirectBLS reads live matrix entries by default and reuse is opt-in" begin
+        n = 2
+        J = diagm([2.0, 3.0])
+        b = [1.0, 0.0]; c = [1.0, 0.0]; d = 1.0
+        f = [9.0, 9.0]; g = 3.0
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS(; inner = LUFactorization()))
+        sol = solve!(cache)
+        @test sol.v ≈ [6.0, 3.0]
+        @test sol.σ ≈ -3.0
+        J[1, 1] = 4.0
+        sol = solve!(cache)
+        @test sol.v ≈ [2.0, 3.0]
+        @test sol.σ ≈ 1.0
+
+        J[1, 1] = 2.0
+        reuse = init(
+            BorderedLinearProblem(J, b, c, d, f, g),
+            DirectBLS(; inner = LUFactorization(), reuse_factorization = true)
+        )
+        @test successful_retcode(solve!(reuse))
+        f2 = [5.0, 6.0]
+        reinit!(reuse; f = f2)
+        @test !reuse.inner.isfresh
+        test_reference(solve!(reuse), J, b, c, d, f2, g; rtol = 1.0e-9)
+    end
+
+    @testset "positional constructors forward to the keyword forms" begin
+        inner = LUFactorization()
+        direct = DirectBLS(inner)
+        signed_direct = DirectBLS(inner, true)
+        bordering = BorderingBLS(inner, 2, 1.0e-10)
+        @test direct.inner === inner
+        @test !direct.det_sign
+        @test signed_direct.det_sign
+        @test !signed_direct.reuse_factorization
+        @test bordering.inner === inner
+        @test bordering.k == 2
+        @test bordering.tol == 1.0e-10
+        @test !bordering.det_sign
     end
 
     @testset "reinit! refactors for exactly the parts in the factorization" begin
@@ -250,6 +309,45 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
             @test sol.v ≈ xref[1:n] rtol = rtol
             @test sol.σ ≈ xref[(n + 1):end] rtol = rtol
         end
+    end
+
+    @testset "wrapped Jacobians keep their wrapper through updates" begin
+        n = 6
+        for wrap in (adjoint, transpose), update in (:reinit, :prob)
+            P = rand(n, n) + n * I
+            J = wrap(P)
+            b = rand(n); c = rand(n); d = 1.5; f = rand(n); g = 0.7
+            cache = init(BorderedLinearProblem(J, b, c, d, f, g), BorderingBLS(LUFactorization()))
+            @test successful_retcode(solve!(cache))
+            J2 = wrap(rand(n, n) + n * I)
+            if update === :reinit
+                reinit!(cache; J = J2)
+            else
+                cache.prob = BorderedLinearProblem(J2, b, c, d, f, g)
+            end
+            test_reference(solve!(cache), J2, b, c, d, f, g; rtol = 1.0e-9)
+        end
+    end
+
+    @testset "a wide border accepts a tuple right-hand side" begin
+        n, m = 7, 2
+        J = rand(n, n) + n * I
+        b = ntuple(_ -> rand(n), m); c = ntuple(_ -> rand(n), m)
+        d = rand(m, m) + m * I; f = rand(n); g = (0.4, -0.2)
+        prob = BorderedLinearProblem(J, b, c, d, f, g)
+        @test prob.g == collect(g)
+        for alg in (BorderingBLS(LUFactorization()), DirectBLS(; inner = LUFactorization()))
+            test_reference(solve(prob, alg), J, b, c, d, f, g; rtol = 1.0e-9)
+        end
+    end
+
+    @testset "DirectBLS materializes matrices without scalar indexing" begin
+        n = 5
+        data = rand(n, n) + n * I
+        J = BulkMatrix(data)
+        b = rand(n); c = rand(n); d = 1.5; f = rand(n); g = 0.7
+        sol = solve(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS(; inner = LUFactorization()))
+        test_reference(sol, data, b, c, d, f, g; rtol = 1.0e-9)
     end
 
     @testset "a border may be one state, a tuple of states or a vector of states" begin
@@ -468,6 +566,20 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
         end
     end
 
+    @testset "a DirectBLS update rejects a changed assembled element type" begin
+        n = 5
+        J = rand(n, n) + n * I
+        b = AbstractVector[rand(n)]; c = AbstractVector[rand(n)]
+        d = 1.5; f = rand(n); g = 0.7
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS(; inner = LUFactorization()))
+        @test successful_retcode(solve!(cache))
+        real_b = b[1]
+        b[1] = rand(ComplexF64, n)
+        @test_throws ArgumentError reinit!(cache; b)
+        b[1] = real_b
+        test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+    end
+
     @testset "an update cannot change the type of a part" begin
         # A cache's fields are typed at `init`. A tuple border of another length, or a wide
         # border for a single one, threw a `TypeError` from `setfield!` or a `MethodError`.
@@ -545,8 +657,6 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
             )
             @test_throws DimensionMismatch BorderedLinearProblem(parts...)
         end
-        # A tuple `g` has the right length but is not the vector bordering subtracts from.
-        @test_throws "expected a vector of length 2" BorderedLinearProblem(J, wide, wide, rand(2, 2), x, (1.0, 2.0))
 
         # On a state that is not a vector, `J` acts on the state's own shape and is left to the
         # algorithm. Bordering applies this 2 x 2 `J` to each column of the 2 x 2 state, while
@@ -596,6 +706,32 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
         end
     end
 
+    @testset "unsigned bordering does not need a determinant sign type" begin
+        J = diagm([2.0, 3.0])
+        b = [1.0, 0.0]; c = Any[1.0, 0.0]; d = 1.0
+        f = [9.0, 9.0]; g = 3.0
+        sol = solve(BorderedLinearProblem(J, b, c, d, f, g), BorderingBLS(LUFactorization()))
+        @test sol.v ≈ [6.0, 3.0]
+        @test sol.σ ≈ -3.0
+    end
+
+    @testset "det_sign reads LU factors without scalar indexing" begin
+        factors = LinearAlgebra.LU(BulkMatrix([2.0 1.0; 0.0 -3.0]), [1, 2], 0)
+        @test BorderedLinearSolve._lu_sign(FactorizationHolder(factors)) == -1
+    end
+
+    @testset "det_sign multiplies blockwise LU signs" begin
+        J = BlockDiagonal([[2.0 1.0; 1.0 3.0], [-1.0 0.2; 0.1 -2.0]])
+        n = 4
+        b = rand(n); c = rand(n); d = 0.4; f = rand(n); g = 0.7
+        cache = init(
+            BorderedLinearProblem(J, b, c, d, f, g),
+            BorderingBLS(; inner = LUFactorization(), det_sign = true)
+        )
+        @test successful_retcode(solve!(cache))
+        @test det_sign(cache) ≈ sign(det(assembled(J, b, c, d)))
+    end
+
     @testset "det_sign keeps its sign through a fold of J" begin
         # J = diag(t, 1, ...) is singular at t = 0, where det J = t and the Schur complement
         # -1/t both change sign. The bordered determinant stays -1 on both sides.
@@ -640,7 +776,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
     @testset "DirectBLS retries a singular aliased matrix" begin
         prob = BorderedLinearProblem(fill(1.0, 1, 1), [1.0], [2.0], 2.0, [1.0], 1.0)
         alias = LinearAliasSpecifier(alias_A = true)
-        cache = init(prob, DirectBLS(; inner = LUFactorization(), det_sign = true); alias)
+        cache = init(prob, DirectBLS(; inner = LUFactorization(), det_sign = true, reuse_factorization = true); alias)
         for _ in 1:2
             @test solve!(cache).retcode == ReturnCode.Failure
             @test_throws "successful solve!" det_sign(cache)
@@ -650,7 +786,7 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
         throwing_lu = LinearSolveFunction(
             (A, b, u, p, isfresh, Pl, Pr, cacheval; kwargs...) -> ldiv!(u, lu!(A), b)
         )
-        cache = init(prob, DirectBLS(; inner = throwing_lu); alias)
+        cache = init(prob, DirectBLS(; inner = throwing_lu, reuse_factorization = true); alias)
         for _ in 1:2
             @test_throws SingularException solve!(cache)
         end

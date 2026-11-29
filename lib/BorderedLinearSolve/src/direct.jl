@@ -1,9 +1,10 @@
 """
-    DirectBLS(; inner = nothing, det_sign = false)
+    DirectBLS(; inner = nothing, det_sign = false, reuse_factorization = false)
 
 Assemble the full bordered matrix and hand it to `LinearSolve`.
 
-The cache keeps the assembled matrix and the `LinearSolve` cache over it, so a new
+The matrix is assembled afresh for every solve by default, so changing `J` or a border in
+place is reflected in the next `solve!`. With `reuse_factorization = true`, a new
 right-hand side ([`reinit!`](@ref) with `f` or `g` alone) reuses the factorization. A `J`
 or border passed to `reinit!` is written into the same matrix and refactored at the next
 `solve!`. Pass it also after changing it in place, since the cache cannot see that change.
@@ -23,7 +24,11 @@ determinant for [`det_sign`](@ref). `inner` must then be `LUFactorization()`.
 Base.@kwdef struct DirectBLS{S}
     inner::S = nothing
     det_sign::Bool = false
+    reuse_factorization::Bool = false
 end
+
+DirectBLS(inner) = DirectBLS(; inner)
+DirectBLS(inner, det_sign) = DirectBLS(; inner, det_sign)
 
 """
     DirectCache
@@ -58,10 +63,7 @@ end
 # The assembled matrix and stacked right-hand side of `prob`, and the `LinearSolve` cache over them.
 function _direct_parts(prob::BorderedLinearProblem, alg::DirectBLS, kwargs)
     n, m = length(prob.f), _border_width(prob.b)
-    matrix_type = promote_type(
-        eltype(prob.J), map(eltype, _border_parts(prob.b))...,
-        map(eltype, _border_parts(prob.c))..., eltype(prob.d)
-    )
+    matrix_type = _assembled_type(prob)
     matrix = _assemble!(Matrix{matrix_type}(undef, n + m, n + m), prob)
     rhs = _stack_rhs!(Vector{promote_type(eltype(prob.f), eltype(prob.g))}(undef, n + m), prob)
     return matrix, rhs, init(LinearProblem(matrix, rhs), alg.inner; kwargs...)
@@ -90,8 +92,24 @@ function _assemble!(matrix::AbstractMatrix, prob::BorderedLinearProblem)
     return matrix
 end
 
-_as_matrix(J::AbstractMatrix) = J
+_as_matrix(J::Matrix) = J
 _as_matrix(J) = Matrix(J)
+
+_assembled_type(prob) = promote_type(
+    eltype(prob.J), map(eltype, _border_parts(prob.b))...,
+    map(eltype, _border_parts(prob.c))..., eltype(prob.d)
+)
+
+function _check_assembled_type(cache, prob)
+    T = _assembled_type(prob)
+    T == eltype(cache.matrix) && return nothing
+    throw(
+        ArgumentError(
+            "an update cannot change the assembled matrix's element type from " *
+                "$(eltype(cache.matrix)) to $T; call init with the new problem instead"
+        )
+    )
+end
 
 function _stack_rhs!(rhs::AbstractVector, prob::BorderedLinearProblem)
     n = length(prob.f)
@@ -114,6 +132,7 @@ function _refresh!(cache::DirectCache, refactor::Bool)
     if length(cache.rhs) != length(prob.f) + _border_width(prob.b)
         cache.matrix, cache.rhs, cache.inner = _direct_parts(prob, cache.alg, cache.kwargs)
     elseif refactor
+        _check_assembled_type(cache, prob)
         cache.inner.A = _assemble!(cache.matrix, prob)
     end
     return nothing
@@ -121,7 +140,11 @@ end
 
 function SciMLBase.solve!(cache::DirectCache)
     cache.determinant_sign = nothing
-    cache.stale && _sync!(cache, true)
+    if cache.alg.reuse_factorization
+        cache.stale && _sync!(cache, true)
+    else
+        _sync!(cache, true)
+    end
     prob = cache.prob
     # Some backends solve in place and overwrite `b`, so it is restacked for every solve.
     cache.inner.b = _stack_rhs!(cache.rhs, prob)

@@ -66,11 +66,9 @@ function LinearSolve.init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    A = convert(AbstractMatrix, A)
     ws = QRPivotedWs(A)
-    return WorkspaceAndFactors(
-        ws,
-        ArrayInterface.qr_instance(convert(AbstractMatrix, A), ColumnNorm())
-    )
+    return WorkspaceAndFactors(ws, LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt))
 end
 
 function LinearSolve.init_cacheval(
@@ -91,6 +89,7 @@ function SciMLBase.solve!(
     ) where {P}
     A = cache.A
     A = convert(AbstractMatrix, A)
+    zero_rows = P === ColumnNorm && iszero(size(A, 1))
     ws_and_fact = LinearSolve.@get_cacheval(cache, :FastQRFactorization)
     if cache.isfresh
         if P === NoPivot
@@ -106,16 +105,23 @@ function SciMLBase.solve!(
             if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
                 resize!(ws, A)
             end
-            # LAPACK treats nonzero pivot entries as fixed columns on input.
-            fill!(ws.jpvt, 0)
-            @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(
-                LAPACK.geqp3!(ws, A; resize = false)...
-            )
+            if zero_rows
+                ws.jpvt .= 1:n
+            else
+                # LAPACK treats nonzero pivot entries as fixed columns on input.
+                fill!(ws.jpvt, 0)
+                LAPACK.geqp3!(ws, A; resize = false)
+            end
+            @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)
         end
         cache.cacheval = ws_and_fact
         cache.isfresh = false
     end
-    y = ldiv!(cache.u, cache.cacheval.factors, cache.b)
+    y = if zero_rows
+        fill!(cache.u, zero(eltype(cache.u)))
+    else
+        ldiv!(cache.u, cache.cacheval.factors, cache.b)
+    end
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
 end
 

@@ -496,10 +496,6 @@ end
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
         # Column pivoting has its own workspace type.
         test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
-
-        # TODO: Resizing tests. Upstream doesn't currently support it.
-        # Need to be absolutely certain we never segfault with incorrect
-        # ws sizes.
     end
 
     @testset "FastQRFactorization refactor with column pivoting ($T)" for T in (Float64, ComplexF64)
@@ -517,6 +513,49 @@ end
         expected = qr(A2, ColumnNorm()) \ b2
         @test x ≈ expected
         @test norm(A2 * x - b2) ≈ norm(A2 * expected - b2) atol = eps(real(T))
+    end
+
+    @testset "FastQRFactorization pivoted edge cases" begin
+        alg = FastQRFactorization(ColumnNorm())
+
+        @testset "Aliased strided view" begin
+            parent = [1.0 4 20; 0 1 30; 0 0 40]
+            A_view = @view parent[:, 1:2]
+            rhs = [9.0, 2, 0]
+            expected = qr(copy(A_view), ColumnNorm()) \ rhs
+            sol = solve(
+                LinearProblem(A_view, rhs), alg;
+                alias = LinearAliasSpecifier(alias_A = true),
+            )
+            @test sol.u ≈ expected
+        end
+
+        @testset "Zero-row system" begin
+            A_empty = zeros(0, 2)
+            rhs = Float64[]
+            expected = qr(A_empty, ColumnNorm()) \ rhs
+            sol = solve(LinearProblem(A_empty, rhs; u0 = ones(2)), alg)
+            @test sol.u == expected
+        end
+
+        @testset "Workspace resizing" begin
+            A_initial = [1.0 4; 0 1; 0 0; 0 0]
+            cache = init(LinearProblem(A_initial, [9.0, 2, 0, 0]), alg)
+            solve!(cache)
+
+            # Grow the pivot buffer, then change the reflector count at fixed width.
+            for A_new in ([0.0 0 1; 0 0 0; 0 0 0; 0 0 0], [0.0 1 0; 0 0 2])
+                rhs = ones(size(A_new, 1))
+                cache.A = copy(A_new)
+                cache.b = rhs
+                cache.u = zeros(size(A_new, 2))
+                x = solve!(cache).u
+
+                expected = qr(A_new, ColumnNorm()) \ rhs
+                @test x ≈ expected
+                @test norm(A_new * x - rhs) ≈ norm(A_new * expected - rhs) atol = eps(Float64)
+            end
+        end
     end
 
     @testset "SymTridiagonal with LDLtFactorization" begin

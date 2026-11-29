@@ -1,5 +1,6 @@
 using LinearSolve, RecursiveFactorization, LinearAlgebra, SparseArrays, Test
 using SciMLOperators: FunctionOperator, MatrixOperator, WOperator, has_concretization
+using StaticArrays: SVector
 
 struct CountingIdentityPreconditioner
     calls::Base.RefValue{Int}
@@ -882,5 +883,165 @@ end
         @test SciMLBase.successful_retcode(sol)
         # a direct triangular solve, not the Krylov fallback the unit variants used to take
         @test norm(Matrix(A) * sol.u - rhs) / norm(rhs) < 1.0e-13
+    end
+end
+
+@testset "QR fallback and QRFactorization for non-BLAS float types" begin
+    @testset "default QR fallback on singular $T matrix" for T in (BigFloat, Complex{BigFloat})
+        A = T[1 2; 2 4]
+        b1 = T[1, 2]
+        b2 = 3b1
+        expected = T[1, 2] / 5
+
+        cache = init(LinearProblem(copy(A), copy(b1)))
+        sol1 = solve!(cache)
+        @test sol1.retcode === ReturnCode.Success
+        @test cache.cacheval.fell_back_to_qr
+        @test sol1.u ≈ expected
+        F = cache.cacheval.QRFactorizationPivoted
+        x = copy(sol1.u)
+
+        cache.b = copy(b2)
+        sol2 = solve!(cache)
+        @test sol2.retcode === ReturnCode.Success
+        @test sol2.u ≈ 3expected
+        @test cache.cacheval.QRFactorizationPivoted === F
+
+        g = T[1, 0]
+        cache.b = copy(g)
+        adj = solve!(cache; adjoint = true)
+        @test dot(g, x) ≈ dot(adj.u, b1)
+
+        sol = solve(LinearProblem(copy(A), copy(b1)), QRFactorization(ColumnNorm()))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ expected
+    end
+
+    @testset "default QR fallback with a zero column" begin
+        A = BigFloat[1 0; 2 0]
+        b = BigFloat[1, 2]
+        sol = solve(LinearProblem(A, b))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ BigFloat[1, 0]
+    end
+
+    @testset "QRFactorization on $T" for T in (Float16, ComplexF16, BigFloat, Complex{BigFloat})
+        A = T[4 1; 1 3]
+        b = T[1, 2]
+        for piv in (NoPivot(), ColumnNorm()), inplace in (true, false)
+            alg = QRFactorization(piv, inplace)
+            ref = qr(A, piv) \ b
+            sol = solve(LinearProblem(copy(A), copy(b)), alg)
+            @test sol.retcode === ReturnCode.Success
+            @test sol.u ≈ ref
+        end
+
+        Av = view(T[4 1 0; 1 3 0; 0 0 1], 1:2, 1:2)
+        for piv in (NoPivot(), ColumnNorm())
+            solv = solve(LinearProblem(copy(Av), copy(b)), QRFactorization(piv))
+            @test solv.retcode === ReturnCode.Success
+            @test solv.u ≈ qr(Av, piv) \ b
+        end
+
+        Atall = T[4 1; 1 3; 2 1]
+        btall = T[1, 2, 3]
+        sol_ns = solve(LinearProblem(copy(Atall), copy(btall)))
+        @test sol_ns.retcode === ReturnCode.Success
+        @test sol_ns.u ≈ qr(Atall, NoPivot()) \ btall
+    end
+end
+
+@testset "Float16 pivoted QR preserves native precision" begin
+    n = 1024
+    A = Matrix{Float16}(I, n, n)
+    b = ones(Float16, n)
+
+    @testset "Explicit square QR" begin
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u == b
+        @test iszero(norm(A * sol.u - b))
+        @test eltype(cache.cacheval) === Float16
+    end
+
+    @testset "Default wide QR" begin
+        Awide = hcat(A, zeros(Float16, n))
+        cache = init(LinearProblem(Awide, b))
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u == [b; zero(Float16)]
+        @test iszero(norm(Awide * sol.u - b))
+        @test eltype(cache.cacheval.QRFactorizationPivoted) === Float16
+    end
+end
+
+@testset "Pivoted QR preserves wrapped matrices and static right-hand sides" begin
+    for δ in (Float16(2.0^-12), big"1e-90"), inplace in (true, false)
+        T = typeof(δ)
+        A = Symmetric(T[1 0; 0 δ])
+        cache = init(LinearProblem(A, T[1, δ]), QRFactorization(ColumnNorm(), inplace))
+        @test cache.A isa Symmetric
+        @test solve!(cache).u ≈ T[1, 1]
+    end
+
+    T = Complex{BigFloat}
+    δ = big"1e-90"
+    A = T[1 0; 0 δ]
+    b = SVector{2, T}(0, 1)
+    sol = solve(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ T[0, inv(δ)]
+end
+
+@testset "Dense BigFloat pivoted QR adjoint uses the forward rank" begin
+    δ = big"1e-90"
+    b = BigFloat[0, 1]
+
+    @testset "Explicit square QR" begin
+        A = BigFloat[1 0; 0 δ]
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        x = copy(sol.u)
+        adj = solve!(cache; adjoint = true)
+        @test iszero(x)
+        @test adj.retcode === ReturnCode.Success
+        @test iszero(adj.u)
+        @test dot(b, x) == dot(adj.u, b)
+    end
+
+    @testset "Default wide QR" begin
+        A = BigFloat[1 0 0; 0 δ 0]
+        g = BigFloat[0, 1, 0]
+        cache = init(LinearProblem(A, b))
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        x = copy(sol.u)
+        y = LinearSolve._adjoint_solve(cache, g)
+        @test iszero(x)
+        @test y == zeros(BigFloat, 2)
+        @test dot(g, x) == dot(y, b)
+    end
+
+    @testset "Batched adjoint rejects a smaller result" begin
+        A = BigFloat[1 0; 0 δ]
+        cache = init(LinearProblem(A, BigFloat[1 2; 3 4]), QRFactorization(ColumnNorm()))
+        x = copy(solve!(cache).u)
+        cache.b = reshape(b, 2, 1)
+        @test_throws DimensionMismatch solve!(cache; adjoint = true)
+        @test cache.u == x
+    end
+end
+
+@testset "Rectangular public adjoint rejects a mismatched output buffer" begin
+    for T in (Float16, BigFloat), alg in (nothing, QRFactorization(ColumnNorm()))
+        A = T[1 0 1; 0 1 1]
+        prob = LinearProblem(A, T[1, 2])
+        cache = alg === nothing ? init(prob) : init(prob, alg)
+        x = copy(solve!(cache).u)
+        cache.b = T[1, 2, 3]
+        @test_throws DimensionMismatch solve!(cache; adjoint = true)
+        @test cache.u == x
     end
 end

@@ -1283,9 +1283,9 @@ forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+`Aᴴ λ = dy`. When the forward solve uses the rank-aware pivoted QR path, the
+adjoint uses the same stored factorization and rank cutoff. The other dense
+paths factor the adjoint of the backed-up `A`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1296,6 +1296,9 @@ forward solve is already the minimum-norm least-squares one).
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if cache.A isa DenseMatrix
+        F = cv.QRFactorizationPivoted
+        _uses_pivoted_qr_rank(cache.A, F, cache.b, cache.u) &&
+            return _pivoted_qr_adjoint(F, dy)
         A = cv.A_backup
         Aq = adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1356,6 +1359,12 @@ end
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.QRFactorizationPivoted)
+            quote
+                F = cache.cacheval.QRFactorizationPivoted
+                _uses_pivoted_qr_rank(cache.A, F, cache.b, cache.u) ?
+                    _pivoted_qr_adjoint(F, dy) : adjoint(F) \ dy
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,
@@ -1369,7 +1378,6 @@ end
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,
-                    DefaultAlgorithmChoice.QRFactorizationPivoted,
                     DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
                 )
             )

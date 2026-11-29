@@ -300,6 +300,10 @@ This is the one place that decides how an adjoint solve is carried out, so the p
 """
 function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
+    if alg isa QRFactorization{ColumnNorm} &&
+            _uses_pivoted_qr_rank(cache.A, cache.cacheval, cache.b, cache.u)
+        return _pivoted_qr_adjoint(cache.cacheval, b)
+    end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached
 

@@ -70,11 +70,11 @@ function snqr(
     F = SupernodalQRFactor{Tv, Tr, Ti}(
         sym, A, fronts, taus, hcol, vend, frows, zeros(Int, ns), zeros(Int, ns),
         0, zero(Tr), usertol, tol === nothing, zeros(Int, sym.nmf),
-        Int[], zeros(Int, sym.nmf), _empty_chol(Tv),
+        Int[], zeros(Int, sym.nmf), nothing,
         Matrix{Tv}[], Vector{Int}[],
         Int[], Int[], Tv[], Tv[], Int[], Int[], Int[],
         Matrix{Tv}(undef, sym.m, 1), Matrix{Tv}(undef, sym.nmf, 1),
-        Matrix{Tv}(undef, sym.nmf, 1), Matrix{Tv}(undef, maxmf, 1),
+        Matrix{Tv}(undef, maxmf, 1),
         Matrix{Tv}(undef, sym.maxnp, 1), Matrix{Tv}(undef, sym.maxnu, 1), maxmf
     )
     return _factor_core!(F)
@@ -165,7 +165,6 @@ end
 
 # Assemble the sparse upper-triangular R of the multifrontal block (nmf × nmf
 # in `qf` numbering, singletons excluded; dead columns give empty rows).
-# Test/inspection path, not perf-critical.
 function _extract_R(F::SupernodalQRFactor{Tv}) where {Tv}
     sym = getfield(F, :sym)
     Is = Int[]

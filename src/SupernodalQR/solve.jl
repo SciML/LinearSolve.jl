@@ -12,25 +12,17 @@
 # x1 = R11⁻¹ (b1 - R12 x2) by substitution.  Dead columns get zero (Heath's
 # basic solution, as SPQR).
 #
-# B = Aᴴ (`wide = :minnorm`; B[:, q] = QR, so A[q, :] = Rᴴ Qᴴ): with L the live part of Rᴴ
-# (square lower triangular) and E the rows of Rᴴ at dead columns (equations of
-# dependent rows of A), A[q, :] x = b[q] becomes, for x = Q y with y on the
-# live rows of R,
-#     L y ≈ c₁,   E y ≈ c₂.
-# Full row rank (no E): y = L⁻¹ c₁, the minimum-norm solution.  Otherwise the
-# least-squares y is, with G = E L⁻¹ and K = I + G Gᴴ (d × d, Cholesky at
-# factorization time),
-#     y = y₀ + L⁻¹ L⁻ᴴ Eᴴ K⁻¹ (c₂ - E y₀),   y₀ = L⁻¹ c₁,
-# where c₂ - E y₀ is exactly what a forward substitution leaves behind at the
-# dead columns.  Since x = Q y stays in the range of the live columns of Aᴴ,
-# this is the minimum-norm least-squares solution.
+# B = Aᴴ (`wide = :minnorm`; B[:, q] = QR, so A[q, :] = Rᴴ Qᴴ):
+# for x = Q y with y supported on the live rows of R, solve R_liveᴴ y ≈ b[q].
+# When all pivots are live, use the triangular solve Rᴴ y = b[q]. With dead
+# pivots, a second sparse QR of R_liveᴴ includes the equations at their columns.
+# The unused coordinates of y stay zero, giving the minimum-norm solution.
 
 function _ensure_rhs!(F::SupernodalQRFactor{Tv}, k::Int) where {Tv}
     size(F.C, 2) >= k && return F
     sym = F.sym
     F.W = Matrix{Tv}(undef, sym.m, k)
     F.C = Matrix{Tv}(undef, sym.nmf, k)
-    F.T = Matrix{Tv}(undef, sym.nmf, k)
     F.Y = Matrix{Tv}(undef, F.maxmf, k)
     F.Z = Matrix{Tv}(undef, sym.maxnp, k)
     F.U = Matrix{Tv}(undef, sym.maxnu, k)
@@ -245,57 +237,13 @@ function _rh_forward!(C::AbstractVecOrMat, F::SupernodalQRFactor{Tv}) where {Tv}
     return C
 end
 
-# T[pivot column of live row r, :] += Σ_j R[r, dead[j]] V[j - j0 + 1, :] over
-# dead columns with j0 ≤ j < j0 + size(V, 1)  (i.e. T += Eᴴ V, restricted to a
-# block of dead columns).
-function _add_eh!(T::AbstractVecOrMat, F::SupernodalQRFactor, V::AbstractMatrix, j0::Int)
-    sym = F.sym
-    deadidx = F.deadidx
-    nv = size(V, 1)
-    @inbounds for s in 1:(length(sym.sstart) - 1)
-        c1 = sym.sstart[s]
-        np = sym.sstart[s + 1] - c1
-        U = sym.cols[s]
-        nf = np + length(U)
-        Fs = F.fronts[s]
-        hc = F.hcol[s]
-        for q in 1:F.npiv[s]
-            row = c1 + hc[q] - 1
-            for t in (hc[q] + 1):nf
-                gc = t <= np ? c1 + t - 1 : U[t - np]
-                jj = deadidx[gc] - j0 + 1
-                (1 <= jj <= nv && deadidx[gc] > 0) || continue
-                r = Fs[q, t]
-                for c in axes(T, 2)
-                    T[row, c] += r * V[jj, c]
-                end
-            end
-        end
-    end
-    return T
-end
-
-# K = I + G Gᴴ, G = E L⁻¹, by blocks of dead columns: column j of G Gᴴ is
-# G (L⁻ᴴ Eᴴ eⱼ) = -(what a forward solve of L⁻ᴴ Eᴴ eⱼ leaves at the dead
-# columns).
-function _deficiency_system(F::SupernodalQRFactor{Tv}) where {Tv}
-    d = length(F.dead)
-    d == 0 && return _empty_chol(Tv)
-    K = Matrix{Tv}(I(d))
-    nb = min(d, 64)
-    _ensure_rhs!(F, nb)
-    for j0 in 1:nb:d
-        w = min(nb, d - j0 + 1)
-        T = view(F.T, :, 1:w)
-        fill!(T, zero(Tv))
-        _add_eh!(T, F, Matrix{Tv}(I(w)), j0)
-        _r_backward!(T, F)
-        _rh_forward!(T, F)
-        for c in 1:w, i in 1:d
-            K[i, j0 + c - 1] -= T[F.dead[i], c]
-        end
-    end
-    return LinearAlgebra.cholesky!(LinearAlgebra.Hermitian(K))
+# R_liveᴴ is tall and has a nonzero triangular submatrix at the live pivots.
+# Use zero tolerance to avoid applying a second numerical rank threshold.
+function _deficiency_system(F::SupernodalQRFactor)
+    (isempty(F.dead) || iszero(F.rank)) && return nothing
+    live = findall(iszero, F.deadidx)
+    Rh = dropzeros!(copy(_extract_R(F)[live, :]'))
+    return snqr(Rh; ordering = F.sym.ordering, tol = zero(F.tol), singletons = false)
 end
 
 function _check_dims(F::SupernodalQRFactor, x::AbstractVecOrMat, b::AbstractVecOrMat)
@@ -317,20 +265,19 @@ function _solve_block!(X::AbstractVecOrMat, F::SupernodalQRFactor{Tv}, B::Abstra
         @inbounds for c in 1:k, i in eachindex(qf)
             C[i, c] = B[qf[i], c]
         end
-        _rh_forward!(C, F)
-        d = length(F.dead)
-        if d > 0
-            V = Matrix{Tv}(undef, d, k)
-            @inbounds for c in 1:k, i in 1:d
-                V[i, c] = C[F.dead[i], c]
+        D = F.deficiency
+        if isempty(F.dead)
+            _rh_forward!(C, F)
+        elseif D !== nothing
+            y = D \ C
+            j = 0
+            @inbounds for i in eachindex(F.deadidx)
+                iszero(F.deadidx[i]) || continue
+                j += 1
+                for c in 1:k
+                    C[i, c] = y[j, c]
+                end
             end
-            ldiv!(F.Kfac, V)
-            T = _bview(F.T, B)
-            fill!(T, zero(Tv))
-            _add_eh!(T, F, V, 1)
-            _r_backward!(T, F)
-            _rh_forward!(T, F)
-            C .+= T
         end
         _cols_to_slots!(W, F, C)
         _apply_q!(F, W, false)

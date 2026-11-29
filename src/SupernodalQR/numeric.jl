@@ -40,12 +40,11 @@ diagonal, rows of R on and above it.  Reflector `k` of front `s` (scalar
 `hcol[s][k]` below row `k`; the first `npiv[s]` reflectors belong to live
 pivot columns, the next `nrefl[s] - npiv[s]` to the contribution block.
 
-For a rank-deficient factorization of `Aᴴ`, the dead columns of `B` are rows
-of `A` whose equations the triangular solve cannot enforce; `dead` lists
-them and `Kfac` is the Cholesky factorization of the small `d × d` system
-that turns the solve into the minimum-norm least-squares solution (see
-solve.jl).  Column singletons (`sym.srow`/`sym.scol`) are not stored:
-their rows of R are rows of `A`, read back at solve time.
+For a rank-deficient factorization of `Aᴴ`, `deficiency` caches a sparse QR
+factorization of the adjoint of the live rows of R. It solves the
+least-squares system including the equations at the dead columns of `B`.
+Column singletons (`sym.srow`/`sym.scol`) are not stored: their rows of R
+are rows of `A`, read back at solve time.
 """
 mutable struct SupernodalQRFactor{Tv, Tr <: Real, Ti <: Integer}
     sym::QRSymbolic
@@ -64,7 +63,7 @@ mutable struct SupernodalQRFactor{Tv, Tr <: Real, Ti <: Integer}
     relmap::Vector{Int}            # multifrontal column -> front column
     dead::Vector{Int}              # dead multifrontal columns
     deadidx::Vector{Int}           # multifrontal column -> index into `dead`, 0 if live
-    Kfac::LinearAlgebra.Cholesky{Tv, Matrix{Tv}}
+    deficiency::Union{Nothing, SupernodalQRFactor{Tv, Tr, Int}}
     # R rows of fronts that touch dead columns, packed to their live columns
     # for the back substitution (dead columns have x = 0): Rp[s] is
     # npiv × (npiv + |Rcols[s]|), live pivot block first (upper triangular),
@@ -86,7 +85,6 @@ mutable struct SupernodalQRFactor{Tv, Tr <: Real, Ti <: Integer}
     # solve workspaces, (re)sized for the widest right-hand-side block seen
     W::Matrix{Tv}                  # slot space (rows of B)
     C::Matrix{Tv}                  # multifrontal column space
-    T::Matrix{Tv}                  # multifrontal column space, rank-deficiency correction
     Y::Matrix{Tv}                  # front gather
     Z::Matrix{Tv}                  # pivot block
     U::Matrix{Tv}                  # update columns
@@ -440,12 +438,9 @@ function _factor_core!(F::SupernodalQRFactor{Tv}) where {Tv}
     end
     _find_dead!(F)
     _pack_R!(F)
-    F.Kfac = sym.transposed ? _deficiency_system(F) : _empty_chol(Tv)
+    F.deficiency = sym.transposed ? _deficiency_system(F) : nothing
     return F
 end
-
-_empty_chol(::Type{Tv}) where {Tv} =
-    LinearAlgebra.Cholesky(Matrix{Tv}(undef, 0, 0), 'U', LinearAlgebra.BlasInt(0))
 
 # Pack the R rows of every front that touches a dead column (see `Rp`).
 function _pack_R!(F::SupernodalQRFactor{Tv}) where {Tv}

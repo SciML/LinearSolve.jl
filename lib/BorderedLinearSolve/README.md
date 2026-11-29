@@ -51,7 +51,8 @@ be `n x n`. On a state of another shape, `J` acts on that shape. A part that doe
 the state or the border width throws a `DimensionMismatch`.
 
 A border wider than 1 is given explicitly as a tuple of states, with `d` an `m x m`
-matrix and `g` a vector or tuple of length `m`:
+matrix and `g` a vector or tuple of length `m`, or an `m x 1` matrix. Mixed numeric
+tuple entries are promoted to a common type:
 
 ```julia
 prob = BorderedLinearProblem(J, (b1, b2), (c1, c2), d, f, g)
@@ -97,6 +98,10 @@ problem, or give a border whose width will change as a vector of states. With
 `DirectBLS(; reuse_factorization = true)`, an update that changes the promoted element
 type of the assembled matrix or right-hand side also throws an `ArgumentError` and
 requires a new `init`.
+
+A rejected update keeps the existing problem and cached factors. Caller-owned arrays
+edited before the update keep their edits until the caller restores them or installs
+the changed coefficients with a successful update.
 
 ## Algorithms
 

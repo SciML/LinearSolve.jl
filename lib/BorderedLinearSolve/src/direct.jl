@@ -54,22 +54,20 @@ mutable struct DirectCache{A, M, R, C, P, K}
     prob::P
     # The `init` keywords for building the inner cache.
     kwargs::K
-    # Whether a refresh threw since the last one that finished; see `_sync!`.
-    stale::Bool
 end
 
 function SciMLBase.init(prob::BorderedLinearProblem, alg::DirectBLS; kwargs...)
-    _check_problem_sizes(prob)
+    g = _check_problem_sizes(prob)
     if alg.reuse_factorization
-        return DirectCache(alg, _direct_parts(prob, alg, kwargs)..., prob, kwargs, false)
+        J = _as_matrix(prob.J)
+        return DirectCache(alg, _direct_parts(prob, J, g, alg, kwargs)..., prob, kwargs)
     end
     J = prob.J isa AbstractMatrix ? prob.J : Matrix(prob.J)
     _check_jacobian_size(J, length(prob.f))
-    return DirectCache(alg, nothing, nothing, nothing, prob, kwargs, false)
+    return DirectCache(alg, nothing, nothing, nothing, prob, kwargs)
 end
 
 function _assemble(prob::BorderedLinearProblem)
-    _check_problem_sizes(prob)
     J = Matrix(prob.J)
     _check_jacobian_size(J, length(prob.f))
     bcols = reduce(hcat, [vec(x) for x in _border_parts(prob.b)])
@@ -78,28 +76,28 @@ function _assemble(prob::BorderedLinearProblem)
     return [J bcols; ccols' d]
 end
 
-function _direct_eltypes(prob::BorderedLinearProblem)
-    matrix_type = promote_type(
-        eltype(prob.J), map(eltype, _border_parts(prob.b))...,
+function _direct_matrix_eltype(prob::BorderedLinearProblem, J)
+    return promote_type(
+        eltype(J), map(eltype, _border_parts(prob.b))...,
         map(eltype, _border_parts(prob.c))..., eltype(prob.d)
     )
-    rhs_type = promote_type(eltype(prob.f), eltype(prob.g))
-    return matrix_type, rhs_type
 end
 
+_direct_rhs_eltype(prob, g) = promote_type(eltype(prob.f), eltype(g))
+
 # The assembled matrix and stacked right-hand side of `prob`, and the `LinearSolve` cache over them.
-function _direct_parts(prob::BorderedLinearProblem, alg::DirectBLS, kwargs)
+function _direct_parts(
+        prob::BorderedLinearProblem, J, g, alg::DirectBLS, kwargs,
+        matrix_type = _direct_matrix_eltype(prob, J), rhs_type = _direct_rhs_eltype(prob, g)
+    )
     n, m = length(prob.f), _border_width(prob.b)
-    matrix_type, rhs_type = _direct_eltypes(prob)
-    matrix = _assemble!(Matrix{matrix_type}(undef, n + m, n + m), prob)
-    rhs = _stack_rhs!(Vector{rhs_type}(undef, n + m), prob)
+    matrix = _assemble!(Matrix{matrix_type}(undef, n + m, n + m), J, prob)
+    rhs = _stack_rhs!(Vector{rhs_type}(undef, n + m), prob, g)
     return matrix, rhs, init(LinearProblem(matrix, rhs), alg.inner; kwargs...)
 end
 
-# Every entry of `matrix` is written, so it may hold anything before, factors included.
-function _assemble!(matrix::AbstractMatrix, prob::BorderedLinearProblem)
+function _assemble!(matrix::AbstractMatrix, J, prob::BorderedLinearProblem)
     n, m = length(prob.f), _border_width(prob.b)
-    J = _as_matrix(prob.J)
     _check_jacobian_size(J, n)
     copyto!(view(matrix, 1:n, 1:n), J)
     for (i, bi) in enumerate(_border_parts(prob.b))
@@ -119,13 +117,13 @@ end
 _as_matrix(J::Matrix) = J
 _as_matrix(J) = Matrix(J)
 
-function _stack_rhs!(rhs::AbstractVector, prob::BorderedLinearProblem)
+function _stack_rhs!(rhs::AbstractVector, prob::BorderedLinearProblem, g)
     n = length(prob.f)
     copyto!(view(rhs, 1:n), vec(prob.f))
     if _border_width(prob.b) == 1
-        rhs[n + 1] = prob.g
+        rhs[n + 1] = g
     else
-        copyto!(view(rhs, (n + 1):length(rhs)), prob.g)
+        copyto!(view(rhs, (n + 1):length(rhs)), g)
     end
     return rhs
 end
@@ -134,17 +132,17 @@ end
 _refactors(::DirectCache, J, b, c, d) = !(isnothing(J) && isnothing(b) && isnothing(c) && isnothing(d))
 
 # Validate coefficient updates before accepting them, as for the reusable cache.
-function _refresh!(cache::DirectCache{<:Any, Nothing}, refactor::Bool)
-    refactor && _assemble(cache.prob)
+function _refresh!(::DirectCache{<:Any, Nothing}, prob, g, refactor::Bool)
+    refactor && _assemble(prob)
     return nothing
 end
 
-# The matrix-side refresh behind `reinit!` and `cache.prob = prob`. A new state size or border
-# width gets a new matrix, right-hand side and inner cache, built as at `init`.
-function _refresh!(cache::DirectCache, refactor::Bool)
-    prob = cache.prob
-    _check_problem_sizes(prob)
-    matrix_type, rhs_type = _direct_eltypes(prob)
+# Prepare replacements without writing where the live LU factors or RHS may be stored.
+function _refresh!(cache::DirectCache, prob, g, refactor::Bool)
+    refactor |= length(cache.rhs) != length(prob.f) + _border_width(prob.b)
+    J = refactor ? _as_matrix(prob.J) : cache.matrix
+    matrix_type = refactor ? _direct_matrix_eltype(prob, J) : eltype(cache.matrix)
+    rhs_type = _direct_rhs_eltype(prob, g)
     if matrix_type !== eltype(cache.matrix) || rhs_type !== eltype(cache.rhs)
         throw(
             ArgumentError(
@@ -152,32 +150,33 @@ function _refresh!(cache::DirectCache, refactor::Bool)
             )
         )
     end
-    if length(cache.rhs) != length(prob.f) + _border_width(prob.b)
-        cache.matrix, cache.rhs, cache.inner = _direct_parts(prob, cache.alg, cache.kwargs)
-    elseif refactor
-        cache.inner.A = _assemble!(cache.matrix, prob)
+    if refactor
+        matrix, rhs, inner = _direct_parts(prob, J, g, cache.alg, cache.kwargs, matrix_type, rhs_type)
+        cache.inner = inner
+        # The element type checks above ensure these buffers have the exact field types.
+        setfield!(cache, :matrix, matrix)
+        setfield!(cache, :rhs, rhs)
     end
     return nothing
 end
 
 function SciMLBase.solve!(cache::DirectCache{<:Any, Nothing})
     prob = cache.prob
+    g = _check_problem_sizes(prob)
     matrix = _assemble(prob)
-    cache.stale = false
-    rhs = vcat(vec(prob.f), _border_width(prob.b) == 1 ? [prob.g] : collect(prob.g))
+    rhs = vcat(vec(prob.f), g isa Number ? [g] : collect(g))
     sol = solve!(init(LinearProblem(matrix, rhs), cache.alg.inner; cache.kwargs...))
     return _direct_solution(sol, prob)
 end
 
 function SciMLBase.solve!(cache::DirectCache)
-    cache.stale && _sync!(cache, true)
     prob = cache.prob
-    _check_problem_sizes(prob)
+    g = _check_problem_sizes(prob)
     length(cache.rhs) == length(prob.f) + _border_width(prob.b) || throw(
         DimensionMismatch("problem size changed in place; call reinit! before solving with factorization reuse")
     )
     # Some backends solve in place and overwrite `b`, so it is restacked for every solve.
-    cache.inner.b = _stack_rhs!(cache.rhs, prob)
+    cache.inner.b = _stack_rhs!(cache.rhs, prob, g)
     return _direct_solution(solve!(cache.inner), prob)
 end
 

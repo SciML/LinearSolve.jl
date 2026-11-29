@@ -44,40 +44,39 @@ mutable struct BorderedCache{A, C, P, K}
     alg::A
     inner::C
     prob::P
-    # The `init` keywords, kept to build a new inner cache for a new state size.
+    # The `init` keywords for preparing a replacement inner cache.
     kwargs::K
-    # Whether `inner` may not match `prob`, after a refresh that threw; see `_sync!`.
-    stale::Bool
 end
 
 SciMLBase.init(prob::BorderedLinearProblem, alg::BorderingBLS; kwargs...) =
-    BorderedCache(alg, _inner_cache(prob, alg, kwargs), prob, kwargs, false)
+    BorderedCache(alg, _inner_cache(prob, alg, kwargs), prob, kwargs)
 
-function _inner_cache(prob::BorderedLinearProblem, alg::BorderingBLS, kwargs)
+function _inner_cache(prob::BorderedLinearProblem, alg::BorderingBLS, kwargs, protect_alias = false)
     # A state that is not a vector is flattened for the inner solve only; see
     # flatten.jl. The bordering algebra below always works in the state's own shape.
     op = _flatten_operator(prob.J, prob.f)
+    # Initialization may write into an aliased matrix. Keep any live storage isolated
+    # while preparing its replacement, preserving the operator's concrete type.
+    if protect_alias && op isa AbstractMatrix
+        op = _copy_for_update(op)
+    end
     return init(LinearProblem(op, _rhs_copy(_flatten(prob.f, prob.f))), alg.inner; kwargs...)
 end
 
-# The refresh behind `reinit!` and `cache.prob = prob`. A new state size gets a new inner cache,
-# built as at `init`. Otherwise `refactor` hands the inner cache `J` again, copied unless
-# `alias_A` allows otherwise: most dense factorizations overwrite `A`, and BEC+k re-reads `J`.
-function _refresh!(cache::BorderedCache, refactor::Bool)
-    prob = cache.prob
-    if length(prob.f) != length(cache.inner.b)
-        cache.inner = _inner_cache(prob, cache.alg, cache.kwargs)
-    elseif refactor
-        op = _flatten_operator(prob.J, prob.f)
-        cache.inner.A = op isa AbstractMatrix && !cache.inner.alias_A ? _copy_operator(op) : op
+function _copy_for_update(A)
+    copied = copy(A)
+    return copied isa typeof(A) ? copied : deepcopy(A)
+end
+_copy_for_update(A::Adjoint) = adjoint(_copy_for_update(parent(A)))
+_copy_for_update(A::Transpose) = transpose(_copy_for_update(parent(A)))
+
+# Initialize the replacement independently so a backend error cannot change live factors.
+function _refresh!(cache::BorderedCache, prob, _g, refactor::Bool)
+    if refactor || length(prob.f) != length(cache.inner.b)
+        cache.inner = _inner_cache(prob, cache.alg, cache.kwargs, cache.inner.alias_A)
     end
     return nothing
 end
-
-# Match the wrapper-preserving copies used by LinearSolve.init.
-_copy_operator(op) = copy(op)
-_copy_operator(op::LinearAlgebra.Adjoint) = adjoint(copy(parent(op)))
-_copy_operator(op::LinearAlgebra.Transpose) = transpose(copy(parent(op)))
 
 # The right-hand side is copied in. Some backends solve in place and overwrite `b`,
 # which would both mutate the problem the caller handed us and corrupt the residual the
@@ -130,9 +129,8 @@ _combine(Δ, σ::Number) = only(Δ) * σ
 _combine(Δ, σ::AbstractVector) = sum(Δ[i] * σ[i] for i in eachindex(Δ))
 
 function SciMLBase.solve!(cache::BorderedCache{<:BorderingBLS})
-    cache.stale && _sync!(cache, true)
     alg, prob = cache.alg, cache.prob
-    g = prob.g isa Tuple ? collect(prob.g) : prob.g
+    g = _normalize_border_rhs(prob.g, _border_width(prob.b))
     v, σ, rc = _bec(cache, prob.f, g)
 
     for _ in 1:(alg.k)

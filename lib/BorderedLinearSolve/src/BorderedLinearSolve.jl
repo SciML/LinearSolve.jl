@@ -23,7 +23,7 @@ See [`BorderedLinearProblem`](@ref), [`BorderingBLS`](@ref) and [`DirectBLS`](@r
 """
 module BorderedLinearSolve
 
-using LinearAlgebra: LinearAlgebra, dot, norm
+using LinearAlgebra: Adjoint, Transpose, dot, norm
 using LinearSolve: LinearSolve, LinearProblem, init, solve!
 using SciMLBase: SciMLBase, ReturnCode, reinit!, solve
 using SciMLOperators: AbstractSciMLOperator, FunctionOperator

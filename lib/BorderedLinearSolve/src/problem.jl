@@ -17,9 +17,9 @@ state as a matrix, and nothing here requires it to be flattened into a vector.
 same shape as `f`, and `d` and `g` are scalars.
 
 For a border of width `m > 1`, pass `b` and `c` as a tuple (or vector) of `m` states,
-`d` as an `m x m` matrix and `g` as a length-`m` vector or tuple. The width is taken from that
-structure and never inferred from an array's shape, since a state can itself be a
-matrix and the two cannot be told apart otherwise.
+`d` as an `m x m` matrix and `g` as a length-`m` vector or tuple, or an `m x 1` matrix.
+Tuple entries are promoted to a common numeric type. The width is taken from the
+structure of `b` and `c`, since a state can itself be a matrix.
 
 `J` is only ever applied and solved against, so it can be a matrix or a matrix-free
 operator. For a vector state of length `n`, a matrix or `SciMLOperators` operator `J` must
@@ -38,10 +38,16 @@ struct BorderedLinearProblem{TJ, Tb, Tc, Td, Tf, Tg}
     g::Tg
 
     function BorderedLinearProblem(J, b, c, d, f, g)
-        _check_problem_sizes(J, b, c, d, f, g)
+        if _border_width(b) > 1 && !(d isa AbstractArray) && applicable(Array, d)
+            d = Array(d)
+        end
+        rhs = _check_problem_sizes(J, b, c, d, f, g)
+        # Retain the public array and tuple representations. Materialize other sized
+        # iterables once so they can also be used with repeated solves.
+        stored_g = g isa Union{Number, AbstractArray, Tuple} ? g : rhs
         return new{
-            typeof(J), typeof(b), typeof(c), typeof(d), typeof(f), typeof(g),
-        }(J, b, c, d, f, g)
+            typeof(J), typeof(b), typeof(c), typeof(d), typeof(f), typeof(stored_g),
+        }(J, b, c, d, f, stored_g)
     end
 end
 
@@ -62,8 +68,16 @@ function _check_problem_sizes(J, b, c, d, f, g)
             )
         )
     end
-    _check_border_block(d, g, mb)
-    return nothing
+    if mb == 1
+        d isa Number || throw(
+            DimensionMismatch("d is a $(summary(d)), expected a scalar for a width-1 border")
+        )
+    else
+        d isa AbstractMatrix && size(d) == (mb, mb) || throw(
+            DimensionMismatch("d is a $(summary(d)), expected a matrix of size ($mb, $mb) to match the border width")
+        )
+    end
+    return _normalize_border_rhs(g, mb)
 end
 
 function _check_jacobian_size(J, n)
@@ -83,24 +97,24 @@ _border_parts(b) = (b,)
 _border_parts(b::Tuple) = b
 _border_parts(b::AbstractVector{<:AbstractArray}) = b
 
-# `d` and `g` are scalars for a width-1 border, else an `m x m` matrix and a length-`m` vector or tuple.
-function _check_border_block(d, g, m)
+function _normalize_border_rhs(g, m)
     if m == 1
-        d isa Number || throw(
-            DimensionMismatch("d is a $(summary(d)), expected a scalar for a width-1 border")
-        )
         g isa Number || throw(
             DimensionMismatch("g is a $(summary(g)), expected a scalar for a width-1 border")
         )
-    else
-        d isa AbstractMatrix && size(d) == (m, m) || throw(
-            DimensionMismatch("d is a $(summary(d)), expected a matrix of size ($m, $m) to match the border width")
-        )
-        g isa Union{AbstractVector, Tuple} && length(g) == m || throw(
-            DimensionMismatch("g is a $(summary(g)), expected a vector or tuple of length $m to match the border width")
-        )
+        return g
     end
-    return nothing
+    rhs = g
+    if !(g isa AbstractArray) && applicable(length, g) && applicable(iterate, g) && length(g) == m
+        rhs = collect(g)
+    end
+    if rhs isa AbstractMatrix && size(rhs) == (m, 1)
+        rhs = vec(rhs)
+    end
+    rhs isa AbstractVector && length(rhs) == m || throw(
+        DimensionMismatch("g is a $(summary(g)), expected a length-$m vector or tuple, or a ($m, 1) matrix")
+    )
+    return isconcretetype(eltype(rhs)) ? rhs : collect(promote(rhs...))
 end
 
 """

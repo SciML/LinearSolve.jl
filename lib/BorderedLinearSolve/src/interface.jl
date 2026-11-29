@@ -16,10 +16,9 @@ SciMLBase.solve(prob::BorderedLinearProblem; kwargs...) =
 Replace the given parts of the cached problem and keep the rest, as `LinearSolve`'s
 `reinit!` does for its own cache.
 
-Passing `J` marks the factorization stale, also when it is the same array changed in
-place, so the next `solve!` refactors. For [`BorderingBLS`](@ref), pass `J` after each
-in-place change. Updating only the border or the right-hand side reuses its
-factorization.
+Passing `J` prepares a fresh factorization for the next `solve!`, including when `J`
+is the same array changed in place. For [`BorderingBLS`](@ref), pass `J` after each
+in-place change. Updating only the border or the right-hand side reuses its factorization.
 
 [`DirectBLS`](@ref) refactors on every solve by default. With `reuse_factorization = true`,
 pass any updated `J`, `b`, `c`, or `d` to invalidate the factorization. Passing only `f`
@@ -29,12 +28,12 @@ Assigning `cache.prob = prob` replaces the whole problem. `DirectBLS` refactors 
 replacement. `BorderingBLS` keeps its factors when the replacement has the identical
 `J` and state shape. After changing `J` in place, call `reinit!(cache; J)` explicitly.
 
-The new parts may change the state's size or shape. A new size builds the cache's buffers
-anew, as `init` does, and a new shape refactors.
+The new parts may change the state's size or shape. Coefficient changes that require a
+refactor build a fresh inner cache before replacing the current one.
 
-An update that throws, also one rejected before it starts, leaves the cache with its old
-problem. If the update would have refactored, or it began to refresh the cache, the next
-`solve!` or update refactors from the problem's arrays as they are then.
+An update that throws leaves the previous problem and its cached factors intact. If you
+edited a caller-owned array in place before a rejected update, restore its contents or
+retry the update successfully before solving against the changed coefficients.
 
 Neither way of updating may change the type of a part, since the cache is typed for its
 problem. A tuple border of another length, a wide border for a single one, or an `Int` for
@@ -47,16 +46,12 @@ function SciMLBase.reinit!(
         cache::Union{BorderedCache, DirectCache};
         J = nothing, b = nothing, c = nothing, d = nothing, f = nothing, g = nothing
     )
-    refactor = _refactors(cache, J, b, c, d)
-    # A part passed in may have changed in place, so the factors are stale from here on,
-    # also if the new problem is rejected below.
-    refactor && setfield!(cache, :stale, true)
     old = getfield(cache, :prob)
     prob = BorderedLinearProblem(
         something(J, old.J), something(b, old.b), something(c, old.c),
         something(d, old.d), something(f, old.f), something(g, old.g)
     )
-    _install!(cache, prob, refactor)
+    _install!(cache, prob, _refactors(cache, J, b, c, d))
     return nothing
 end
 
@@ -73,41 +68,19 @@ function Base.setproperty!(cache::Union{BorderedCache, DirectCache}, name::Symbo
 end
 
 function _replace_problem!(cache::BorderedCache, prob::BorderedLinearProblem)
-    _check_problem_sizes(prob)
     # An aliased Jacobian may already hold its factors. Reuse them for the same J.
     return _install!(cache, prob, prob.J !== cache.prob.J)
 end
 
-function _replace_problem!(cache::DirectCache, prob::BorderedLinearProblem)
-    # A replacement may carry the same coefficients changed in place.
-    setfield!(cache, :stale, true)
-    return _install!(cache, prob, true)
-end
+_replace_problem!(cache::DirectCache, prob::BorderedLinearProblem) = _install!(cache, prob, true)
 
-# Store `prob` in `cache` and refresh the cache for it. If the refresh throws, the old problem
-# goes back in, and the cache stays stale until a `solve!` or update refreshes it in full.
+# Validate the new problem and any replacement inner cache before publishing `prob`.
 function _install!(cache, prob::BorderedLinearProblem, refactor::Bool)
     _check_types(cache, prob)
-    old = getfield(cache, :prob)
+    g = _check_problem_sizes(prob)
+    # A matrix-free J acts on states of one shape, so a new shape refactors too.
+    _refresh!(cache, prob, g, refactor || size(prob.f) != size(cache.prob.f))
     setfield!(cache, :prob, prob)
-    try
-        # A matrix-free `J` acts on states of one shape, so a new shape refactors too.
-        _sync!(cache, refactor || size(prob.f) != size(old.f))
-    catch
-        setfield!(cache, :prob, old)
-        rethrow()
-    end
-    return nothing
-end
-
-# Refresh `cache` for its stored problem. A refresh that throws may leave factors of a `J`
-# that has since changed in place, so the cache is stale from the start of a refresh until
-# one finishes, and a stale cache refactors from `J` as it is at its next refresh.
-function _sync!(cache, refactor::Bool)
-    stale = getfield(cache, :stale)
-    setfield!(cache, :stale, true)
-    _refresh!(cache, refactor || stale)
-    setfield!(cache, :stale, false)
     return nothing
 end
 

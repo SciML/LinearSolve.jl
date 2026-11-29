@@ -142,7 +142,6 @@ function _can_reuse_cache_factorization(alg::AbstractFactorization, cacheval)
     return _can_reuse_cache_factorization(reuse, alg, cacheval)
 end
 _can_reuse_cache_factorization(::SciMLLinearSolveAlgorithm, cacheval) = false
-_can_reuse_cache_factorization(::QRFactorization{ColumnNorm}, ::HalfPrecisionPivotedQR) = true
 _can_reuse_cache_factorization(::_DirectAdjointFactorizationReuse, alg, cacheval) =
     _standard_cache_factorization(cacheval) !== nothing
 _can_reuse_cache_factorization(::_ExtractedAdjointFactorizationReuse, alg, cacheval) =
@@ -170,12 +169,6 @@ function _adjoint_factorization_solve(
     return _adjoint_factorization_solve(reuse, alg, cacheval, A, b)
 end
 _adjoint_factorization_solve(::SciMLLinearSolveAlgorithm, cacheval, A, b) = nothing
-
-function _adjoint_factorization_solve(
-        ::QRFactorization{ColumnNorm}, F::HalfPrecisionPivotedQR, A, b
-    )
-    return _pivoted_qr_adjoint(F, b)
-end
 
 function _adjoint_factorization_solve(
         ::Union{_DirectAdjointFactorizationReuse, _ExtractedAdjointFactorizationReuse},
@@ -307,6 +300,10 @@ This is the one place that decides how an adjoint solve is carried out, so the p
 """
 function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
+    if alg isa QRFactorization{ColumnNorm} &&
+            _uses_pivoted_qr_rank(cache.A, cache.cacheval, cache.b, cache.u)
+        return _pivoted_qr_adjoint(cache.cacheval, b)
+    end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached
 

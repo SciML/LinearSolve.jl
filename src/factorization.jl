@@ -106,12 +106,18 @@ function _check_residual_safety(
     return nothing
 end
 
-struct HalfPrecisionPivotedQR{F}
-    qr::F
-end
+_ldiv!(x, A, b) = ldiv!(x, A, b)
 
-_uses_pivoted_qr_rank(F) = F isa HalfPrecisionPivotedQR ||
-    (F isa LinearAlgebra.QRPivoted && !(eltype(F) <: LinearAlgebra.BlasFloat))
+# Only plain dense BigFloat and complex BigFloat problems with matching dense
+# RHS and output buffers use rank truncation. A wrapper can produce dense QR
+# factors too, so check the matrix being factored as well as the factor storage.
+_uses_pivoted_qr_rank(A, F, b, u) = false
+function _uses_pivoted_qr_rank(
+        ::Matrix{T}, ::LinearAlgebra.QRPivoted{T, Matrix{T}},
+        ::VecOrMat{T}, ::VecOrMat{T}
+    ) where {T <: Union{BigFloat, Complex{BigFloat}}}
+    return true
+end
 
 function _pivoted_qr_rank(F)
     # Use the leading-diagonal cutoff in LinearAlgebra.rank(::QRPivoted),
@@ -128,49 +134,38 @@ end
 
 _pivoted_qr_rowspace(F, r) = qr(adjoint(view(F.R, 1:r, :)))
 
-function _ldiv!(x, F, b)
-    _uses_pivoted_qr_rank(F) || return ldiv!(x, F, b)
-    return _pivoted_qr_ldiv!(x, F, b)
-end
-
-_pivoted_qr_ldiv!(x, F::HalfPrecisionPivotedQR, b) = _pivoted_qr_ldiv!(x, F.qr, b)
-
-function Base.:(\)(F::HalfPrecisionPivotedQR, b::AbstractVecOrMat)
-    x = similar(b, size(F.qr, 2), Base.tail(size(b))...)
-    return _pivoted_qr_ldiv!(x, F.qr, b)
-end
-
 function _pivoted_qr_ldiv!(x, F, b)
+    m, n = size(F)
+    size(b, 1) == m || throw(DimensionMismatch("pivoted QR requires a right-hand side with $m rows"))
+    size(x) == (n, Base.tail(size(b))...) ||
+        throw(DimensionMismatch("pivoted QR output must match the matrix columns and right-hand side batch size"))
     r = _pivoted_qr_rank(F)
     r == 0 && return fill!(x, zero(eltype(x)))
+    r == min(m, n) && return ldiv!(x, F, b)
 
+    # Factor R[1:r, :]' = Z T so zero-padding the triangular solution
+    # before applying Z puts the result in the retained row space.
+    G = _pivoted_qr_rowspace(F, r)
     c = selectdim(adjoint(F.Q) * b, 1, 1:r)
-    z = if r == size(F, 2)
-        ldiv!(UpperTriangular(view(F.factors, 1:r, 1:r)), c)
-    else
-        # Factor R[1:r, :]' = Z T so zero-padding the triangular solution
-        # before applying Z puts the result in the retained row space.
-        G = _pivoted_qr_rowspace(F, r)
-        work = fill!(similar(x, eltype(c)), zero(eltype(c)))
-        ldiv!(adjoint(UpperTriangular(G.R)), copyto!(selectdim(work, 1, 1:r), c))
-        LinearAlgebra.lmul!(G.Q, work)
-    end
+    z = fill!(similar(x), zero(eltype(x)))
+    ldiv!(adjoint(UpperTriangular(G.R)), copyto!(selectdim(z, 1, 1:r), c))
+    LinearAlgebra.lmul!(G.Q, z)
     copyto!(selectdim(x, 1, F.p), z)
     return x
 end
 
-_pivoted_qr_adjoint(F::HalfPrecisionPivotedQR, b) = _pivoted_qr_adjoint(F.qr, b)
-
 function _pivoted_qr_adjoint(F, b)
+    m, n = size(F)
+    size(b, 1) == n || throw(DimensionMismatch("adjoint pivoted QR requires a right-hand side with $n rows"))
     r = _pivoted_qr_rank(F)
     T = promote_type(eltype(F), eltype(b))
-    y = fill!(similar(b, T, size(F, 1), Base.tail(size(b))...), zero(T))
+    y = fill!(similar(b, T, m, Base.tail(size(b))...), zero(T))
     r == 0 && return y
 
     # Apply the adjoint of the forward solve with the same retained rows of R.
     yr = selectdim(y, 1, 1:r)
     g = selectdim(b, 1, F.p)
-    if r < size(F, 2)
+    if r < n
         G = _pivoted_qr_rowspace(F, r)
         c = adjoint(G.Q) * g
         ldiv!(UpperTriangular(G.R), copyto!(yr, selectdim(c, 1, 1:r)))
@@ -1069,9 +1064,6 @@ Julia's built in `qr`. Equivalent to calling `qr!(A, pivot)` (or `qr(A, pivot)` 
     GPU arrays and immutable matrices always use the out-of-place `qr`. Defaults to
     `true`.
 
-For `Matrix{Float16}` and `Matrix{ComplexF16}`, column-pivoted QR uses a separate
-single-precision working matrix for factorization and rank estimation.
-
 The struct also carries a `blocksize` field (set to `16` by both constructors) that is
 not read by any solver path; it is kept for structural compatibility only.
 
@@ -1094,12 +1086,6 @@ QRFactorization(inplace = true) = QRFactorization(NoPivot(), 16, inplace)
 
 function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = true)
     return QRFactorization(pivot, 16, inplace)
-end
-
-function do_factorization(
-        ::QRFactorization{ColumnNorm}, A::Matrix{T}, b, u
-    ) where {T <: Union{Float16, ComplexF16}}
-    return HalfPrecisionPivotedQR(qr!(Matrix{promote_type(T, Float32)}(A), ColumnNorm()))
 end
 
 function do_factorization(alg::QRFactorization, A, b, u)
@@ -1169,13 +1155,6 @@ function init_cacheval(
 end
 
 const PREALLOCATED_QR_ColumnNorm = ArrayInterface.qr_instance(rand(1, 1), ColumnNorm())
-
-function init_cacheval(
-        alg::QRFactorization{ColumnNorm}, A::Matrix{T}, b, u, Pl, Pr,
-        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
-    ) where {T <: Union{Float16, ComplexF16}}
-    return do_factorization(alg, similar(A, 0, 0), b, u)
-end
 
 function init_cacheval(
         alg::QRFactorization{ColumnNorm}, A::Matrix{Float64}, b, u, Pl, Pr,
@@ -2837,10 +2816,13 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
             cache.isfresh = false
         end
 
-        y = _ldiv!(
-            cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
-            cache.b
-        )
+        F = @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg))))
+        y = if alg isa QRFactorization{ColumnNorm} &&
+                _uses_pivoted_qr_rank(cache.A, F, cache.b, cache.u)
+            _pivoted_qr_ldiv!(cache.u, F, cache.b)
+        else
+            _ldiv!(cache.u, F, cache.b)
+        end
 
         if check_safety
             failed = _check_residual_safety(cache, alg, A_original, y)

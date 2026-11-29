@@ -6,6 +6,7 @@ using SparseArrays
 using BandedMatrices
 using ComponentArrays
 using Sparspak
+using StaticArrays: SVector
 using SpecializingFactorizations
 using RecursiveFactorization
 
@@ -453,6 +454,65 @@ prob = LinearProblem(sparse(A), b)
         u = solve!(cache).u
         @test ForwardDiff.value.(u) ≈ ForwardDiff.value.(expected)
         @test ForwardDiff.partials.(u, 1) ≈ ForwardDiff.partials.(expected, 1)
+    end
+end
+
+@testset "SparspakFactorization ForwardDiff cache and solve behavior" begin
+    As = sparse([4.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 5.0])
+    rhs = [1.0, 2.0, 3.0]
+    alg = SparspakFactorization()
+    dual_A() = ForwardDiff.Dual(2.0, 1.0) .* As
+    problem(A, b) = LinearProblem(A, b; u0 = zeros(eltype(A), length(b)))
+
+    @testset "Exposed RHS with alias_b = false and $T storage" for T in (Float64, Float32)
+        A = dual_A()
+        b = T.(rhs)
+        cache = init(problem(A, b), alg; alias = LinearAliasSpecifier(alias_b = false))
+        @test cache.b !== b
+        cache.b .*= 2
+        @test b == rhs
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ (2 .* rhs); rtol = 1.0e-9)
+    end
+
+    @testset "Replace RHS with $T storage" for T in (Float64, Float32)
+        A = dual_A()
+        b = T.(rhs)
+        cache = init(problem(A, b), alg)
+        solve!(cache)
+        newb = T[4, -1, 2]
+        cache.b = newb
+        @test b == rhs
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ newb; rtol = 1.0e-9)
+        newb .*= 2
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ newb; rtol = 1.0e-9)
+    end
+
+    @testset "Mixed derivative with nested Duals" begin
+        f(p, q) = sum(solve(problem((p + zero(q)) .* As, q .* rhs), alg).u)
+        mixed = ForwardDiff.derivative(q -> ForwardDiff.derivative(p -> f(p, q), 2.0), 3.0)
+        @test mixed ≈ -sum(Matrix(As) \ rhs) / 4
+    end
+
+    @testset "Immutable RHS" begin
+        A = dual_A()
+        b = SVector{3}(rhs)
+        @test dual_isapprox(solve(problem(A, b), alg).u, Matrix(A) \ rhs; rtol = 1.0e-9)
+    end
+
+    @testset "Reinitialize the Dual solution" begin
+        A = dual_A()
+        cache = init(problem(A, copy(rhs)), alg)
+        reinit!(cache; u = fill(ForwardDiff.Dual(0.5, 1.0), length(rhs)))
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ rhs; rtol = 1.0e-9)
+    end
+
+    @testset "Refactor an aliased Dual matrix" begin
+        A = dual_A()
+        cache = init(problem(A, copy(rhs)), alg)
+        solve!(cache)
+        nonzeros(A)[1] += ForwardDiff.Dual(2.0, 3.0)
+        cache.isfresh = true
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ rhs; rtol = 1.0e-9)
     end
 end
 

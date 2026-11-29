@@ -219,17 +219,50 @@ const UMFPACKELTYPES = Union{Float64, ComplexF64}
         Symmetric{T, <:SparseMatrixCSC{T, <:Union{Int32, Int64}}},
     } where {T <: UMFPACKELTYPES}
 
-    LinearSolve.lu_operand(A::UMFPACKHermOrSym) = SparseMatrixCSC(A)
+    # Whether `LUFactorization` takes the UMFPACK path for the wrapper `A`. It decides on
+    # types alone, so `init_cacheval` and `solve!` pick the same factorization type.
+    # UMFPACK always pivots and back-solves only with arrays of the factor's element
+    # type, so other pivot policies and right-hand side or output types keep the
+    # generic `lu` path.
+    _umfpack_wrapper_lu(alg, A, b, u) = false
+    function _umfpack_wrapper_lu(
+            alg::LUFactorization, A::UMFPACKHermOrSym{T},
+            b::StridedVecOrMat{T}, u::StridedVecOrMat{T}
+        ) where {T}
+        return LinearSolve._normalize_pivot(alg.pivot) isa LinearAlgebra.RowMaximum
+    end
+
+    function LinearSolve.lu_operand(alg::LUFactorization, A::UMFPACKHermOrSym, b, u)
+        return _umfpack_wrapper_lu(alg, A, b, u) ? SparseMatrixCSC(A) : A
+    end
 
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::UMFPACKHermOrSym, b, u, Pl, Pr,
             maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
             assumptions::OperatorAssumptions
         )
+        _umfpack_wrapper_lu(alg, A, b, u) ||
+            return ArrayInterface.lu_instance(convert(AbstractMatrix, A))
         return LinearSolve.init_cacheval(
             alg, SparseMatrixCSC(A), b, u, Pl, Pr, maxiters, abstol, reltol, verbose,
             assumptions
         )
+    end
+
+    function LinearSolve.is_shared_lu_placeholder(F::SparseArrays.UMFPACK.UmfpackLU)
+        return F === PREALLOCATED_UMFPACK
+    end
+
+    # UMFPACK back-solves only between distinct unit-stride arrays (Julia 1.10 also
+    # rejects an output that aliases the right-hand side), so stage any other layout
+    # through contiguous copies.
+    function LinearSolve._ldiv!(
+            x::StridedVecOrMat{T}, F::SparseArrays.UMFPACK.UmfpackLU{T},
+            b::StridedVecOrMat{T}
+        ) where {T <: UMFPACKELTYPES}
+        stride(x, 1) == 1 && stride(b, 1) == 1 && !Base.mightalias(x, b) &&
+            return ldiv!(x, F, b)
+        return copyto!(x, ldiv!(similar(x), F, copy(b)))
     end
 end
 

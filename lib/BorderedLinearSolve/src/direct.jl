@@ -26,6 +26,7 @@ Base.@kwdef struct DirectBLS{S}
 end
 
 DirectBLS(inner) = DirectBLS(inner, false)
+DirectBLS{S}(inner) where {S} = DirectBLS{S}(inner, false)
 
 """
     DirectCache

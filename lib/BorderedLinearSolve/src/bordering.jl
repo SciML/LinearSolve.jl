@@ -36,6 +36,7 @@ end
 
 BorderingBLS(inner) = BorderingBLS(; inner)
 BorderingBLS(inner, k::Int, tol::Real) = BorderingBLS(inner, k, tol, false)
+BorderingBLS{S, T}(inner, k, tol) where {S, T <: Real} = BorderingBLS{S, T}(inner, k, tol, false)
 
 """
     BorderedCache

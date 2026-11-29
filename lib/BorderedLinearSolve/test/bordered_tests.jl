@@ -118,6 +118,7 @@ Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
     @testset "unsigned compatibility" begin
         J, b, f = [2.0 0.0; 0.0 3.0], [1.0, 0.0], [9.0, 9.0]
         prob = BorderedLinearProblem(J, b, b, 1.0, f, 3.0)
+        inner = LUFactorization()
         constructors = (
             ("BorderingBLS(inner)", () -> BorderingBLS(nothing), () -> BorderingBLS(; inner = nothing)),
             (
@@ -126,10 +127,33 @@ Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
                 () -> BorderingBLS(; inner = nothing, k = 2, tol = 1.0e-12),
             ),
             ("DirectBLS(inner)", () -> DirectBLS(nothing), () -> DirectBLS(; inner = nothing)),
+            (
+                "BorderingBLS{Nothing, Float64}(inner, k, tol)",
+                () -> BorderingBLS{Nothing, Float64}(nothing, 0, 1.0e-12),
+                () -> BorderingBLS{Nothing, Float64}(; inner = nothing, k = 0, tol = 1.0e-12),
+            ),
+            (
+                "BorderingBLS{AbstractFactorization, Float32}(inner, k, tol)",
+                () -> BorderingBLS{AbstractFactorization, Float32}(inner, Int32(2), 1.0e-12),
+                () -> BorderingBLS{AbstractFactorization, Float32}(; inner, k = 2, tol = 1.0f-12),
+            ),
+            (
+                "DirectBLS{Nothing}(inner)",
+                () -> DirectBLS{Nothing}(nothing),
+                () -> DirectBLS{Nothing}(; inner = nothing),
+            ),
+            (
+                "DirectBLS{AbstractFactorization}(inner)",
+                () -> DirectBLS{AbstractFactorization}(inner),
+                () -> DirectBLS{AbstractFactorization}(; inner),
+            ),
         )
         @testset "$name" for (name, positional, keyword) in constructors
-            expected = solve(prob, keyword())
-            sol = solve(prob, positional())
+            expected_alg = keyword()
+            alg = positional()
+            @test alg === expected_alg
+            expected = solve(prob, expected_alg)
+            sol = solve(prob, alg)
             @test successful_retcode(sol)
             @test sol.retcode == expected.retcode
             @test sol.v == expected.v

@@ -175,8 +175,8 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
 end
 
 _ldiv!(x, A, b::SVector) = (x .= A \ b)
-_ldiv!(::SVector, A, b::SVector) = SVector{length(b)}(A \ b)
-_ldiv!(::SVector, A, b) = SVector{length(b)}(A \ b)
+_ldiv!(::SVector{N}, A, b::SVector) where {N} = SVector{N}(A \ b)
+_ldiv!(::SVector{N}, A, b) where {N} = SVector{N}(A \ b)
 
 # `ArrayInterface.lu_instance` returns `StaticArrays.LU` for mutable static
 # arrays (`MMatrix`, `SizedMatrix`), while in-place `lu!` and `generic_lufact!`

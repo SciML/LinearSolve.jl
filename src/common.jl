@@ -1045,6 +1045,19 @@ function SciMLBase.solve(prob::StaticLinearProblem, args...; kwargs...)
     return SciMLBase.solve(prob, nothing, args...; kwargs...)
 end
 
+@inline function __static_small_ldiv(A, b)
+    u = A \ b
+    all(isfinite, u) && return u, true
+
+    F = lu(A, check = false)
+    ok = LinearAlgebra.issuccess(F)
+    # The small direct formulas can overflow or underflow intermediate products.
+    if ok && all(isfinite, A) && all(isfinite, b)
+        u = F \ b
+    end
+    return u, ok
+end
+
 """
     __static_default_ldiv(A, b)
 
@@ -1055,23 +1068,11 @@ QR because `qr(::SMatrix) \\ b` least-squares is not defined in StaticArrays
 (see `defaultalg(::SMatrix)`).
 """
 function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
-    # StaticArrays' square `\` uses direct inverse formulas for N <= 3 (never
-    # throws; singular input silently yields Inf/NaN) and `lu(A) \ b` with
-    # `check = true` (throws SingularException) for larger sizes. Keep `A \ b`
-    # for N <= 3 so nonsingular results stay bit-identical to `\`; for larger
-    # sizes `lu(A, check = false) \ b` is the same computation as `A \ b`
-    # without the throw.
+    # Small StaticArrays solves use direct formulas. Larger solves use LU
+    # directly so a singular factorization can fall through to SVD.
     if N <= 3
-        # Fully inlined: StaticArrays' small-size formulas have
-        # inlining-context-dependent FMA contraction, so results may differ
-        # from a bare `A \ b` in the last bit.
-        u = A \ b
-        # Only rescue on factorization failure: a nonsingular `A` with
-        # non-finite `u` (e.g. non-finite `b`) returns `u` as-is, matching the
-        # dense LU behavior.
-        if all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
-            return u
-        end
+        u, ok = __static_small_ldiv(A, b)
+        ok && return u
     else
         F = lu(A, check = false)
         if LinearAlgebra.issuccess(F)
@@ -1084,9 +1085,7 @@ __static_default_ldiv(A, b) = A \ b
 
 function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     if N <= 3
-        u = A \ b
-        ok = all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
-        return u, ok
+        return __static_small_ldiv(A, b)
     else
         F = lu(A, check = false)
         ok = LinearAlgebra.issuccess(F)

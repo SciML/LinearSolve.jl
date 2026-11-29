@@ -324,3 +324,46 @@ end
     @test sg.u isa SVector{4, Float64}
     @test sg.u ≈ SA \ sb_s
 end
+
+@testset "Scaled static one-shot solves" begin
+    x = SA[1.0, 2.0]
+    X = SA[1.0 4.0; 2.0 5.0; 3.0 6.0]
+    for scale in (1.0e200, 1.0e-200)
+        A = scale * SA[1.0 0.0; 0.0 1.0]
+        b = scale * x
+        A3 = scale * SA[0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 1.0]
+        for (mat, rhs, expected) in (
+                (MMatrix(A), MVector(b), x),
+                (A, b, x),
+                (MMatrix(A3), A3 * X, X),
+            )
+            prob = LinearProblem(mat, rhs)
+            for sol in (solve(prob), solve(prob, GESVFactorization()))
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u isa typeof(rhs)
+                @test all(isfinite, sol.u)
+                @test sol.u ≈ expected
+            end
+        end
+    end
+end
+
+@testset "Rectangular pivoted QR with static output" begin
+    alg = QRFactorization(ColumnNorm())
+    for (A, b, expected) in (
+            ([1.0 0; 0 2; 0 0], SA[3.0, 8.0, 5.0], SA[3.0, 4.0]),
+            ([1.0 0 0; 0 2 0], SA[3.0, 8.0], SA[3.0, 4.0, 0.0]),
+        )
+        for rhs in (b, Vector(b))
+            @testset "$(size(A)) with $(typeof(rhs)) RHS" begin
+                prob = LinearProblem(A, rhs; u0 = zero(expected))
+                for sol in (solve!(init(prob, alg)), solve(prob, alg))
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u isa SVector
+                    @test length(sol.u) == length(expected)
+                    @test sol.u ≈ expected
+                end
+            end
+        end
+    end
+end

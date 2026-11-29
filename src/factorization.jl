@@ -107,6 +107,7 @@ function _check_residual_safety(
 end
 
 _ldiv!(x, A, b) = ldiv!(x, A, b)
+_ldiv!(x, F, b, A, alg) = _ldiv!(x, F, b)
 
 @static if VERSION < v"1.11"
     # Julia 1.10 solves with these through `reshape(x, n, 1)` or `view(x, 1:n, :)`, which
@@ -1043,8 +1044,10 @@ function do_factorization(alg::QRFactorization, A, b, u)
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
         elseif _is_wrapped_sparse(A)
-            # materialized, as Julia 1.10's `qr` of the wrapper is a dense QR, not SPQR
-            fact = qr(SparseMatrixCSC(A))
+            # Materialize the CSC for SPQR. For wide systems factor Aᴴ to get
+            # an orthogonal basis of the row space.
+            W = Base.USE_GPL_LIBS && is_underdetermined(A) ? adjoint(A) : A
+            fact = qr(SparseMatrixCSC(W))
         elseif alg.inplace
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
@@ -2746,7 +2749,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
         y = _ldiv!(
             cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
-            cache.b
+            cache.b, A, alg
         )
 
         if check_safety

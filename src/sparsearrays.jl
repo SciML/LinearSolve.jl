@@ -1289,6 +1289,36 @@ end
         x .= A \ b
     end
 
+    function LinearSolve._ldiv!(
+            x, F::SparseArrays.SPQR.QRSparse, b,
+            A::_WrappedSparseMatrixCSC, ::QRFactorization
+        )
+        is_underdetermined(A) || return _ldiv!(x, F, b)
+        size(b, 1) == size(F, 2) && size(x, 1) == size(F, 1) && size(x, 2) == size(b, 2) ||
+            throw(DimensionMismatch("incompatible QR solve dimensions"))
+
+        x = x isa SVector ? Vector{eltype(x)}(undef, length(x)) : x
+        rnk = LinearAlgebra.rank(F)
+        iszero(rnk) && return fill!(x, zero(eltype(x)))
+
+        # SPQR factors Aᴴ[prow, pcol] = Q*R. Keep only the first rnk
+        # coordinates of Qᴴ*x[prow] to minimize the norm.
+        rhs = isempty(F.pcol) ? Array(b) : Array(selectdim(b, 1, F.pcol))
+        R = F.R
+        z = if rnk == size(F, 2)
+            adjoint(UpperTriangular(R)) \ rhs
+        else
+            # The leading rows of R give a full-column-rank least-squares
+            # problem for those coordinates when A is rank deficient.
+            qr(SparseMatrixCSC(adjoint(R[1:rnk, :])); tol = 0.0) \ rhs
+        end
+        work = zeros(eltype(z), size(x))
+        copyto!(selectdim(work, 1, 1:rnk), z)
+        LinearAlgebra.lmul!(F.Q, work)
+        selectdim(x, 1, F.prow) .= work
+        return x
+    end
+
     # Disambiguate the CHOLMOD `_ldiv!(::AbstractVecOrMat, ::Factor,
     # ::AbstractVecOrMat)` above against LinearSolve's generic `SVector`
     # methods (src/factorization.jl), mirroring the SPQR trio. These must be

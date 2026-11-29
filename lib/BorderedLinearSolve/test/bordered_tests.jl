@@ -105,8 +105,48 @@ mutable struct Sentinel <: Exception end
 struct RowScaling end
 Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
 
+# The scalar Schur complement only needs subtraction and division for an unsigned solve.
+struct DivisionOnlySchur <: Number
+    value::Float64
+end
+Base.:-(d::DivisionOnlySchur, x::Float64) = DivisionOnlySchur(d.value - x)
+Base.:/(x::Float64, s::DivisionOnlySchur) = x / s.value
+
 @testset "BorderedLinearSolve" begin
     Random.seed!(560)
+
+    @testset "unsigned compatibility" begin
+        J, b, f = [2.0 0.0; 0.0 3.0], [1.0, 0.0], [9.0, 9.0]
+        prob = BorderedLinearProblem(J, b, b, 1.0, f, 3.0)
+        constructors = (
+            ("BorderingBLS(inner)", () -> BorderingBLS(nothing), () -> BorderingBLS(; inner = nothing)),
+            (
+                "BorderingBLS(inner, k, tol)",
+                () -> BorderingBLS(nothing, 2, 1.0e-12),
+                () -> BorderingBLS(; inner = nothing, k = 2, tol = 1.0e-12),
+            ),
+            ("DirectBLS(inner)", () -> DirectBLS(nothing), () -> DirectBLS(; inner = nothing)),
+        )
+        @testset "$name" for (name, positional, keyword) in constructors
+            expected = solve(prob, keyword())
+            sol = solve(prob, positional())
+            @test successful_retcode(sol)
+            @test sol.retcode == expected.retcode
+            @test sol.v == expected.v
+            @test sol.σ == expected.σ
+        end
+
+        @testset "$name" for (name, c, d) in (
+                ("Any-typed border", Any[1.0, 0.0], 1.0),
+                ("Schur complement without sign", b, DivisionOnlySchur(1.0)),
+            )
+            cache = init(BorderedLinearProblem(J, b, c, d, f, 3.0), BorderingBLS())
+            sol = solve!(cache)
+            @test successful_retcode(sol)
+            @test sol.v == [6.0, 3.0]
+            @test sol.σ == -3.0
+        end
+    end
 
     @testset "every algorithm matches the assembled system" begin
         for n in (5, 50), (inner, rtol) in INNERS, alg in bordered_algorithms(inner)

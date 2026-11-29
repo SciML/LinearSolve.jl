@@ -25,6 +25,8 @@ Base.@kwdef struct DirectBLS{S}
     det_sign::Bool = false
 end
 
+DirectBLS(inner) = DirectBLS(inner, false)
+
 """
     DirectCache
 
@@ -50,7 +52,8 @@ end
 function SciMLBase.init(prob::BorderedLinearProblem, alg::DirectBLS; kwargs...)
     _check_signing(alg)
     matrix, rhs, inner = _direct_parts(prob, alg, kwargs)
-    return DirectCache{typeof.((alg, matrix, rhs, inner, prob, kwargs))..., float(eltype(matrix))}(
+    T = alg.det_sign ? float(eltype(matrix)) : Nothing
+    return DirectCache{typeof.((alg, matrix, rhs, inner, prob, kwargs))..., T}(
         alg, matrix, rhs, inner, prob, kwargs, false, nothing
     )
 end

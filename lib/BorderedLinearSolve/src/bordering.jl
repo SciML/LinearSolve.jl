@@ -35,6 +35,7 @@ Base.@kwdef struct BorderingBLS{S, T <: Real}
 end
 
 BorderingBLS(inner) = BorderingBLS(; inner)
+BorderingBLS(inner, k::Int, tol::Real) = BorderingBLS(inner, k, tol, false)
 
 """
     BorderedCache
@@ -60,7 +61,11 @@ function SciMLBase.init(prob::BorderedLinearProblem, alg::BorderingBLS; kwargs..
     _check_signing(alg)
     inner = _inner_cache(prob, alg, kwargs)
     # The sign of `det J` takes the type of `J`, and the Schur complement also that of `c` and `d`.
-    T = float(promote_type(eltype(inner.A), eltype(inner.u), eltype(prob.d), map(eltype, _border_parts(prob.c))...))
+    T = if alg.det_sign
+        float(promote_type(eltype(inner.A), eltype(inner.u), eltype(prob.d), map(eltype, _border_parts(prob.c))...))
+    else
+        Nothing
+    end
     return BorderedCache{typeof(alg), typeof(inner), typeof(prob), typeof(kwargs), T}(alg, inner, prob, kwargs, false, nothing)
 end
 
@@ -125,7 +130,7 @@ function _border_solve(prob, x1, Δ, g, signing::Bool)
     if _border_width(prob.b) == 1
         # Scalar division, which stays on whatever device the state lives on.
         S = prob.d - _cdot(only(cs), only(Δ))
-        return (g - _cdot(only(cs), x1)) / S, sign(S)
+        return (g - _cdot(only(cs), x1)) / S, signing ? sign(S) : nothing
     end
     # A dense m x m solve. `m` is small by assumption, and doing it on the host keeps
     # it off a GPU `\`, whose pivoting would scalar-index at these sizes.

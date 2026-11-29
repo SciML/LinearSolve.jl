@@ -17,7 +17,7 @@ state as a matrix, and nothing here requires it to be flattened into a vector.
 same shape as `f`, and `d` and `g` are scalars.
 
 For a border of width `m > 1`, pass `b` and `c` as a tuple (or vector) of `m` states,
-`d` as an `m x m` matrix and `g` as a length-`m` vector. The width is taken from that
+`d` as an `m x m` matrix and `g` as a length-`m` vector or tuple. The width is taken from that
 structure and never inferred from an array's shape, since a state can itself be a
 matrix and the two cannot be told apart otherwise.
 
@@ -83,7 +83,7 @@ _border_parts(b) = (b,)
 _border_parts(b::Tuple) = b
 _border_parts(b::AbstractVector{<:AbstractArray}) = b
 
-# `d` and `g` are scalars for a width-1 border, else an `m x m` matrix and a length-`m` vector.
+# `d` and `g` are scalars for a width-1 border, else an `m x m` matrix and a length-`m` vector or tuple.
 function _check_border_block(d, g, m)
     if m == 1
         d isa Number || throw(
@@ -96,8 +96,8 @@ function _check_border_block(d, g, m)
         d isa AbstractMatrix && size(d) == (m, m) || throw(
             DimensionMismatch("d is a $(summary(d)), expected a matrix of size ($m, $m) to match the border width")
         )
-        g isa AbstractVector && length(g) == m || throw(
-            DimensionMismatch("g is a $(summary(g)), expected a vector of length $m to match the border width")
+        g isa Union{AbstractVector, Tuple} && length(g) == m || throw(
+            DimensionMismatch("g is a $(summary(g)), expected a vector or tuple of length $m to match the border width")
         )
     end
     return nothing

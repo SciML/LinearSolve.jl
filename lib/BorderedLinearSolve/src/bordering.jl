@@ -132,11 +132,12 @@ _combine(Δ, σ::AbstractVector) = sum(Δ[i] * σ[i] for i in eachindex(Δ))
 function SciMLBase.solve!(cache::BorderedCache{<:BorderingBLS})
     cache.stale && _sync!(cache, true)
     alg, prob = cache.alg, cache.prob
-    v, σ, rc = _bec(cache, prob.f, prob.g)
+    g = prob.g isa Tuple ? collect(prob.g) : prob.g
+    v, σ, rc = _bec(cache, prob.f, g)
 
     for _ in 1:(alg.k)
         rf = prob.f - _apply(prob.J, v) - _combine(_border_parts(prob.b), σ)
-        rg = prob.g - _cdot_all(prob.c, v) - _dmul(prob.d, σ)
+        rg = g - _cdot_all(prob.c, v) - _dmul(prob.d, σ)
         if max(norm(rf), norm(rg)) <= alg.tol
             break
         end

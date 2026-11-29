@@ -113,6 +113,57 @@ Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
 @testset "BorderedLinearSolve" begin
     Random.seed!(560)
 
+    @testset "replacement and tuple RHS compatibility" begin
+        @testset "same Jacobian reuses aliased LU" begin
+            A = [2.0 1.0; 1.0 3.0]
+            J = copy(A)
+            b, c, d, f, g = zeros(2), zeros(2), 1.0, [1.0, 0.0], 0.7
+            alg = BorderingBLS(LUFactorization())
+            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg; alias = LinearAliasSpecifier(alias_A = true))
+            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+            @test J != A
+            factors = copy(J)
+
+            f = [0.0, 1.0]
+            cache.prob = BorderedLinearProblem(J, b, c, d, f, g)
+            @test !cache.inner.isfresh
+            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+            @test J == factors
+        end
+
+        @testset "wide tuple RHS with $(typeof(alg))" for alg in (
+                DirectBLS(), DirectBLS(; reuse_factorization = true),
+                BorderingBLS(; inner = LUFactorization(), k = 2, tol = 0.0),
+            )
+            J = [2.0 1.0; 1.0 3.0]
+            b = ([0.4, 0.2], [0.1, 0.5]); c = ([0.1, 0.3], [0.2, 0.1])
+            d, f, g = [1.4 0.2; 0.1 1.6], [1.0, 2.0], (4.0, 5.0)
+            prob = BorderedLinearProblem(J, b, c, d, f, g)
+            @test prob.g === g
+            cache = init(prob, alg)
+            test_reference(solve!(cache), J, b, c, d, f, collect(g); rtol = 1.0e-9)
+            g = (2.0, 3.0)
+            reinit!(cache; g)
+            test_reference(solve!(cache), J, b, c, d, f, collect(g); rtol = 1.0e-9)
+        end
+
+        @testset "BorderingBLS rejects an invalid replacement before refreshing" begin
+            A = [2.0 1.0; 1.0 3.0]
+            J = copy(A)
+            b, c = (zeros(2), zeros(2)), (zeros(2), zeros(2))
+            d, f, g = [1.0 0.0; 0.0 1.0], [0.0, 1.0], [4.0, 5.0]
+            prob = BorderedLinearProblem(J, b, c, d, f, g)
+            alg = BorderingBLS(LUFactorization())
+            cache = init(prob, alg; alias = LinearAliasSpecifier(alias_A = true))
+            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+            replacement = BorderedLinearProblem(J, b, c, d, f, copy(g))
+            resize!(replacement.g, 1)
+            @test_throws DimensionMismatch cache.prob = replacement
+            @test cache.prob === prob
+            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+        end
+    end
+
     @testset "every algorithm matches the assembled system" begin
         for n in (5, 50), (inner, rtol) in INNERS, alg in bordered_algorithms(inner)
             J = rand(n, n) + n * I
@@ -133,7 +184,7 @@ Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
         n = 6
         algs = (
             BorderingBLS(; inner = OVERWRITING), BorderingBLS(; inner = OVERWRITING, k = 2, tol = 0.0),
-            DirectBLS(; inner = OVERWRITING),
+            DirectBLS(; inner = OVERWRITING), DirectBLS(; inner = OVERWRITING, reuse_factorization = true),
         )
         for alg in algs, m in (1, 2)
             parts = random_parts(n, m)
@@ -442,8 +493,10 @@ Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
             solve!(cache)
             view(J.data, diagind(J.data)) .+= 1
             J.broken = true
+            # Bordering refreshes on replacement with a different J or on explicit reinit!.
+            replacement = alg isa BorderingBLS ? BreakableMatrix(J.data, true) : J
             @test_throws ErrorException update === :reinit ? reinit!(cache; J) :
-                (cache.prob = BorderedLinearProblem(J, b, c, d, f, g))
+                (cache.prob = BorderedLinearProblem(replacement, b, c, d, f, g))
             # Until `J` can be read again, a solve throws, and so does an update that keeps the factorization.
             @test_throws ErrorException solve!(cache)
             @test_throws ErrorException reinit!(cache; g = -0.3)
@@ -461,6 +514,7 @@ Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
         # the factors of `J` from before the change: a wrong answer with a Success retcode.
         n = 6
         for (inner, rtol) in INNERS, alg in bordered_algorithms(inner), rejected in (:type, :size, :prob)
+            alg isa BorderingBLS && rejected === :prob && continue
             J = rand(n, n) + n * I
             b = rand(n); c = rand(n); d = 1.5; f = rand(n); g = 0.7
             cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
@@ -646,13 +700,11 @@ Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
                 (J, wide, wide, rand(3, 3), x, rand(2)),
                 (J, wide, wide, 1.0, x, rand(2)),
                 (J, wide, wide, rand(2, 2), x, rand(3)),
+                (J, wide, wide, rand(2, 2), x, (1.0,)),
                 (J, wide, wide, rand(2, 2), x, 1.0),
             )
             @test_throws DimensionMismatch BorderedLinearProblem(parts...)
         end
-        # A tuple `g` has the right length but is not the vector bordering subtracts from.
-        @test_throws "expected a vector of length 2" BorderedLinearProblem(J, wide, wide, rand(2, 2), x, (1.0, 2.0))
-
         # On a state that is not a vector, `J` acts on the state's own shape and is left to the
         # algorithm. Bordering applies this 2 x 2 `J` to each column of the 2 x 2 state, while
         # DirectBLS needs the 4 x 4 matrix of the whole map.

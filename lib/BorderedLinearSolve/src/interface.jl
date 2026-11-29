@@ -25,7 +25,9 @@ factorization.
 pass any updated `J`, `b`, `c`, or `d` to invalidate the factorization. Passing only `f`
 or `g` reuses it.
 
-Assigning `cache.prob = prob` replaces the whole problem and always refactors.
+Assigning `cache.prob = prob` replaces the whole problem. `DirectBLS` refactors after a
+replacement. `BorderingBLS` keeps its factors when the replacement has the identical
+`J` and state shape. After changing `J` in place, call `reinit!(cache; J)` explicitly.
 
 The new parts may change the state's size or shape. A new size builds the cache's buffers
 anew, as `init` does, and a new shape refactors.
@@ -63,14 +65,23 @@ _refactors(cache, J, b, c, d) = !isnothing(J)
 
 function Base.setproperty!(cache::Union{BorderedCache, DirectCache}, name::Symbol, x)
     if name === :prob
-        # A new problem may carry a new `J`, or the same one changed in place, so the factors
-        # are stale from here on, also if `x` is rejected.
-        setfield!(cache, :stale, true)
-        _install!(cache, x, true)
+        _replace_problem!(cache, x)
     else
         setfield!(cache, name, convert(fieldtype(typeof(cache), name), x))
     end
     return x
+end
+
+function _replace_problem!(cache::BorderedCache, prob::BorderedLinearProblem)
+    _check_problem_sizes(prob)
+    # An aliased Jacobian may already hold its factors. Reuse them for the same J.
+    return _install!(cache, prob, prob.J !== cache.prob.J)
+end
+
+function _replace_problem!(cache::DirectCache, prob::BorderedLinearProblem)
+    # A replacement may carry the same coefficients changed in place.
+    setfield!(cache, :stale, true)
+    return _install!(cache, prob, true)
 end
 
 # Store `prob` in `cache` and refresh the cache for it. If the refresh throws, the old problem

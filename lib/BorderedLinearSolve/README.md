@@ -51,7 +51,7 @@ be `n x n`. On a state of another shape, `J` acts on that shape. A part that doe
 the state or the border width throws a `DimensionMismatch`.
 
 A border wider than 1 is given explicitly as a tuple of states, with `d` an `m x m`
-matrix and `g` a vector of length `m`:
+matrix and `g` a vector or tuple of length `m`:
 
 ```julia
 prob = BorderedLinearProblem(J, (b1, b2), (c1, c2), d, f, g)
@@ -59,8 +59,6 @@ prob = BorderedLinearProblem(J, (b1, b2), (c1, c2), d, f, g)
 
 The width is taken from that structure rather than inferred from an array's shape,
 because a state can itself be a matrix and the two cannot otherwise be told apart.
-If a previous `DirectBLS` call used a tuple for a wide border's `g`, pass `collect(g)`
-to meet the vector requirement.
 
 Pick the inner algorithm the way you would for any `LinearSolve` problem:
 
@@ -88,7 +86,9 @@ For `BorderingBLS`, pass `J` to `reinit!` after each in-place change. `DirectBLS
 the current `J` and border on every solve by default. With
 `DirectBLS(; reuse_factorization = true)`, pass changed coefficients (`J`, `b`, `c`,
 or `d`) to `reinit!`, including after in-place changes. Assigning `cache.prob = prob`
-replaces the whole problem and always refactors.
+replaces the whole problem. `BorderingBLS` keeps its factors when the replacement has
+the identical `J` and state shape. Use `reinit!(cache; J)` to signal in-place changes
+to `J` explicitly.
 
 An update may change the size or shape of the state, but not the type of any part: the
 cache is typed for its problem. A tuple border of another length, or a wide border for a

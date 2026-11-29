@@ -121,6 +121,36 @@ reduction(cache) = cache.cacheval.sparse_reduction
         end
     end
 
+    # https://github.com/SciML/LinearSolve.jl/issues/1455
+    @testset "reduced-operand swap is restored when the sub-solve throws" begin
+        cache = init(
+            LinearProblem(copy(mats[1]), copy(b));
+            assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+        )
+        @test solve!(cache).u ≈ refs[1] rtol = 1.0e-8
+        @test reduction(cache).active
+        origA = cache.A
+        # a successful reduced solve hands back the caller's matrix, not the reduced one
+        @test origA !== reduction(cache).reduced
+
+        # wrong-length rhs: factorization succeeds, the triangular solve throws
+        cache.A = copy(mats[2])
+        origA = cache.A
+        cache.b = ones(n + 1)
+        @test_throws Exception solve!(cache)
+        @test cache.A === origA                         # original restored, not the reduced copy
+        @test cache.A !== reduction(cache).reduced
+        @test nnz(cache.A) == nnz(mats[2])              # full stored pattern, zeros included
+
+        # the cache is still usable and matches a fresh solve
+        cache.A = copy(mats[3])
+        cache.b = copy(b)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ refs[3] rtol = 1.0e-8
+        @test sol.u ≈ solve(LinearProblem(copy(mats[3]), copy(b))).u rtol = 1.0e-8
+    end
+
     @testset "Present forces per-solve dropzeros from the start" begin
         cache = init(
             LinearProblem(copy(mats[1]), copy(b));

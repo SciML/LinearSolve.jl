@@ -550,6 +550,10 @@ end
     return (verbose_spec, verbose)
 end
 
+@inline _unscaled_operator(A) = A
+@inline _unscaled_operator(A::SciMLOperators.ScaledOperator) =
+    _unscaled_operator(last(SciMLOperators.getops(A)))
+
 """
     __init_u0_from_Ab(A, b)
 
@@ -573,9 +577,10 @@ shaped right-hand side, uses the operator's input prototype shape.
 - For regular matrices: Returns a similar vector to `b` with appropriate size
 """
 function __init_u0_from_Ab(A, b)
-    dims = if A isa SciMLOperators.FunctionOperator && !A.traits.batch &&
-            b isa AbstractArray && size(b) == A.traits.sizes[2]
-        A.traits.sizes[1]
+    op = _unscaled_operator(A)
+    dims = if op isa SciMLOperators.FunctionOperator && !op.traits.batch &&
+            b isa AbstractArray && size(b) == op.traits.sizes[2]
+        op.traits.sizes[1]
     elseif b isa AbstractMatrix
         (size(A, 2), size(b, 2))
     else
@@ -748,9 +753,44 @@ Validate that the operator `A`, right-hand side `b`, and solution container `u`
     return nothing
 end
 
+@inline function _check_problem_dimensions(A::AbstractSciMLOperator, b, u)
+    # The flattened size of an operator with an unknown layout cannot describe
+    # shaped buffers. Leave those checks to the operator's action.
+    if !(A isa Union{MatrixOperator, IdentityOperator, SciMLOperators.NullOperator}) &&
+            (
+            (b isa AbstractArray && !(b isa AbstractVector)) ||
+                (u isa AbstractArray && !(u isa AbstractVector))
+        )
+        return nothing
+    end
+    return invoke(_check_problem_dimensions, Tuple{Any, Any, Any}, A, b, u)
+end
+
+@inline _check_problem_dimensions(A::SciMLOperators.ScaledOperator, b, u) =
+    _check_problem_dimensions(_unscaled_operator(A), b, u)
+
+@inline function _check_batched_operator_dimensions(A, b, u)
+    m, n = size(A)
+    if b isa AbstractVecOrMat
+        size(b, 1) == m || _throw_b_rows_mismatch(m, n, size(b, 1))
+    elseif b isa AbstractArray
+        _throw_b_ndims_mismatch(b)
+    end
+    if u isa AbstractVecOrMat
+        size(u, 1) == n || _throw_u_rows_mismatch(m, n, size(u, 1))
+        # Julia reports a second dimension of one for vectors.
+        if b isa AbstractVecOrMat && size(u, 2) != size(b, 2)
+            _throw_u_matrix_mismatch(m, n, b, u)
+        end
+    elseif u isa AbstractArray
+        _throw_u_ndims_mismatch(u)
+    end
+    return nothing
+end
+
 @inline function _check_problem_dimensions(A::SciMLOperators.FunctionOperator, b, u)
     if A.traits.batch
-        return invoke(_check_problem_dimensions, Tuple{Any, Any, Any}, A, b, u)
+        return _check_batched_operator_dimensions(A, b, u)
     end
 
     # Solving maps the operator's output (b) back to its input (u).

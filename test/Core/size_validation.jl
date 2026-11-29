@@ -1,6 +1,6 @@
 using LinearSolve, LinearAlgebra, SparseArrays, StaticArrays, ForwardDiff, Test
 using RecursiveFactorization
-using SciMLOperators: MatrixOperator, FunctionOperator
+using SciMLOperators: MatrixOperator, FunctionOperator, InvertedOperator
 
 @testset "Problem and cache size validation (#1377)" begin
     A10 = rand(10, 10) + 10I
@@ -90,6 +90,8 @@ using SciMLOperators: MatrixOperator, FunctionOperator
         op_inverse = (w, v, u, p, t) -> (w .= v ./ 2)
         nonbatched = FunctionOperator(op, state; op_inverse, batch = false)
         batched = FunctionOperator(op, state; op_inverse, batch = true)
+        scaled = 2 * nonbatched
+        inverted = InvertedOperator(nonbatched)
         b = fill(6, 2, 2)
         expected = fill(3, 2, 2)
 
@@ -102,7 +104,18 @@ using SciMLOperators: MatrixOperator, FunctionOperator
 
             @test solve(LinearProblem(batched, b), alg).u == expected
             @test_throws DimensionMismatch init(LinearProblem(batched, b; u0 = zeros(2, 1)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(batched, [4.0, 6.0]; u0 = zeros(2, 2)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(batched, [4.0]; u0 = zeros(2, 1)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(batched, [4.0, 6.0]; u0 = zeros(3, 1)), alg)
+
+            @test solve(LinearProblem(scaled, 2b; u0 = copy(state)), alg).u == expected
+            @test solve(LinearProblem(scaled, 2b), alg).u == expected
+            @test_throws DimensionMismatch init(LinearProblem(scaled, reshape(2b, 4, 1)), alg)
+            @test solve(LinearProblem(inverted, b; u0 = copy(state)), alg).u == fill(12, 2, 2)
         end
+
+        mixed = LinearProblem(batched, [4.0, 6.0]; u0 = zeros(2, 1))
+        @test solve(mixed, DirectLdiv!()).u == reshape([2.0, 3.0], 2, 1)
     end
 
     @testset "cache.b / cache.A / cache.u / reinit! validation" begin
@@ -171,7 +184,8 @@ using SciMLOperators: MatrixOperator, FunctionOperator
             @test_throws DimensionMismatch (dc.b = [bd; p])
             @test_throws DimensionMismatch (dc.A = fill(0.1 + p, 5, 5) + 5I)
             @test_throws DimensionMismatch (dc.u = zeros(typeof(p), 3))
-            @test_throws DimensionMismatch reinit!(dc; A = copy(Ad), b = bd[1:3])
+            @test_throws DimensionMismatch reinit!(dc; A = 2Ad, b = bd[1:3])
+            @test dc.A == Ad
 
             # Failed assignments must not corrupt the inner primal buffer
             sol = solve!(dc)

@@ -1014,6 +1014,82 @@ function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = 
     return QRFactorization(pivot, 16, inplace)
 end
 
+# Keep the factors and numerical rank used by the wide forward solve for the adjoint.
+mutable struct _PivotedQRCache{F, G}
+    factorization::F
+    effective::G
+    rank::Int
+end
+
+_factorization_cache(alg, F, b, u) = F
+function _factorization_cache(
+        ::QRFactorization, F::LinearAlgebra.QRPivoted{T, <:StridedMatrix}, b, u
+    ) where {T <: BLASELTYPES}
+    # Static vector solves use `F \ b`, which promotes the factors. Julia solves
+    # a same-precision complex RHS against real factors in real arithmetic.
+    S = eltype(b)
+    effective = if (b isa SVector || u isa SVector) && !(T <: Real && S === Complex{T})
+        Factorization{typeof(oneunit(S) / oneunit(T))}(F)
+    else
+        F
+    end
+    return _PivotedQRCache(F, effective, size(F, 1))
+end
+
+_factorization_ldiv!(x, F, b) = _ldiv!(x, F, b)
+
+function _factorization_ldiv!(x, c::_PivotedQRCache, b)
+    F = c.factorization
+    m, n = size(F)
+    m < n || return _ldiv!(x, F, b)
+
+    if b isa SVector || x isa SVector
+        y = _wide_qr_solve(c, b)
+        return x isa SVector ? y : (x .= y)
+    end
+    eltype(x) === eltype(F) || return _ldiv!(x, F, b)
+    if x isa AbstractVector
+        copyto!(x, b)
+    else
+        copyto!(view(x, 1:m, :), view(b, 1:m, :))
+    end
+    _wide_qr_ldiv!(c, x)
+    return x
+end
+
+function _wide_qr_solve(c::_PivotedQRCache, b)
+    F = c.effective
+    m, n = size(F)
+    size(b, 1) == m || throw(DimensionMismatch("arguments must have the same number of rows"))
+    T = eltype(F)
+    T <: BLASELTYPES || return F \ b
+    if T <: Real && eltype(b) === Complex{T}
+        k = size(b, 2)
+        work = zeros(T, n, 2k)
+        view(work, 1:m, 1:k) .= real.(b)
+        view(work, 1:m, (k + 1):2k) .= imag.(b)
+        _wide_qr_ldiv!(c, work)
+        y = complex.(view(work, :, 1:k), view(work, :, (k + 1):2k))
+        return b isa AbstractVector ? vec(y) : y
+    end
+    work = zeros(T, n, size(b)[2:end]...)
+    copyto!(selectdim(work, 1, 1:m), b)
+    _wide_qr_ldiv!(c, work)
+    return work
+end
+
+function _wide_qr_ldiv!(c::_PivotedQRCache, x)
+    # View before reshaping so a subsequent resize! of the vector works on Julia 1.10.
+    work = x isa AbstractVector ? reshape(view(x, :), length(x), 1) : x
+    F = c.effective
+    m = size(F, 1)
+    if iszero(m)
+        fill!(work, zero(eltype(work)))
+    end
+    _, c.rank = ldiv!(F, work, m * eps(real(eltype(F))))
+    return x
+end
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
     if ArrayInterface.can_setindex(typeof(A))
@@ -2714,7 +2790,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
         if cache.isfresh
             fact = do_factorization(alg, cache.A, cache.b, cache.u)
-            cache.cacheval = fact
+            cache.cacheval = _factorization_cache(alg, fact, cache.b, cache.u)
 
             # If factorization was not successful, return failure. Don't reset `isfresh`
             if _notsuccessful(fact)
@@ -2730,7 +2806,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
             cache.isfresh = false
         end
 
-        y = _ldiv!(
+        y = _factorization_ldiv!(
             cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
             cache.b
         )

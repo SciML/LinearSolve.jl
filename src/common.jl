@@ -899,10 +899,11 @@ function __init(
             assumptions, A_original
         )
     else
-        init_cacheval(
+        fact = init_cacheval(
             alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
             assumptions
         )
+        _factorization_cache(alg, fact, b, u0_)
     end
     isfresh = true
     precsisfresh = false
@@ -994,14 +995,14 @@ end
 """
     solve!(cache::LinearCache, args...; adjoint = false, kwargs...)
 
-`adjoint = true` solves `adjoint(A) x = b` instead of `A x = b`, reusing the
-factorization the cache already holds rather than factorizing the adjoint afresh:
+`adjoint = true` requests an adjoint solve for the current matrix and right-hand
+side, reusing the cached factorization when available.
 
 ```julia
 cache = init(LinearProblem(A, b))
 x = solve!(cache).u
 cache.b = c
-lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factorization
+lambda = solve!(cache; adjoint = true).u
 ```
 
 Algorithms that have not opted into reusing their factorization for an adjoint solve
@@ -1010,8 +1011,12 @@ fall back to factorizing `adjoint(A)`. For square systems, the solution is writt
 the adjoint right-hand side. The adjoint result has `size(A, 1)` rows and uses
 separate storage from the forward workspace.
 
-When wide sparse QR chooses a basic forward solution, the adjoint applies the adjoint
-of that basic-solution map, including for inconsistent adjoint right-hand sides.
+For dense wide pivoted QR, this applies the adjoint of the forward minimum-norm
+solution map at the numerical rank selected by the forward solve. Directions
+discarded by that solve can leave a residual in `adjoint(A) x = b`, even for a
+consistent adjoint right-hand side. When wide sparse QR chooses a basic forward
+solution, this applies the adjoint of that basic-solution map, including for
+inconsistent adjoint right-hand sides.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...

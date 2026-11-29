@@ -84,7 +84,7 @@ end
 # Handle special case of Column-pivoted QR fallback for LU
 function __setfield!(
         cache::DefaultLinearSolverInit,
-        alg::DefaultLinearSolver, v::LinearAlgebra.QRPivoted
+        alg::DefaultLinearSolver, v::Union{LinearAlgebra.QRPivoted, _PivotedQRCache}
     )
     return setfield!(cache, :QRFactorizationPivoted, v)
 end
@@ -685,12 +685,14 @@ end
             end
         else
             quote
-                init_cacheval(
-                    $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                subalg = $(algchoice_to_alg(alg))
+                fact = init_cacheval(
+                    subalg, A, b, u, Pl, Pr, maxiters, abstol,
                     reltol,
                     verbose,
                     assump
                 )
+                _factorization_cache(subalg, fact, b, u)
             end
         end
     end
@@ -1296,6 +1298,10 @@ forward solve is already the minimum-norm least-squares one).
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if cache.A isa DenseMatrix
+        F = cv.QRFactorizationPivoted
+        if F isa _PivotedQRCache && is_underdetermined(cache.A)
+            return _qr_adjoint_solve(F, dy)
+        end
         A = cv.A_backup
         Aq = adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)

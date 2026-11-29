@@ -1,4 +1,4 @@
-using LinearSolve, LinearAlgebra, SparseArrays, Zygote, Random, Test
+using LinearSolve, LinearAlgebra, SparseArrays, StaticArrays, Zygote, Random, Test
 
 @testset "QR adjoints for sparse and wide matrices" begin
     rng = MersenneTwister(1362)
@@ -58,6 +58,8 @@ end
         b = [1.0, 2.0]
         forward_map = hcat((solve(LinearProblem(A, e), alg).u for e in eachcol(basis))...)
         expected = forward_map' * seeds
+        retained = δ > 2eps(Float64)
+        @test expected[:, 1] ≈ [0.0, retained ? inv(δ) : 0.0]
 
         cache = init(LinearProblem(A, b), alg)
         solve!(cache)
@@ -66,7 +68,32 @@ end
         @test LinearSolve._adjoint_solve(cache, seeds) ≈ expected
         db, = Zygote.gradient(y -> dot(seed, solve(LinearProblem(A, y), alg).u), b)
         @test db ≈ expected[:, 1]
+
+        cache.b = seed
+        @test solve!(cache; adjoint = true).u ≈ expected[:, 1]
     end
+end
+
+@testset "Wide QR adjoint uses the precision of the forward solve" begin
+    δ = 3.5f-8
+    A = Float32[1 0 0; 0 δ δ]
+    b = SVector(0.0, 1.0)
+    seed = [0.0, 1.0, 1.0]
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        loss(y) = dot(seed, solve(LinearProblem(A, y), alg).u)
+        expected = inv(Float64(δ))
+        @test loss(b) ≈ expected
+        db, = Zygote.gradient(loss, b)
+        @test db ≈ SVector(0.0, expected)
+    end
+end
+
+@testset "Wide QR adjoint with zero rows" begin
+    cache = init(LinearProblem(zeros(0, 3), Float64[]), QRFactorization(ColumnNorm()))
+    @test solve!(cache).u == zeros(3)
+    cache.b = ones(3)
+    @test solve!(cache; adjoint = true).u == Float64[]
+    @test LinearSolve._adjoint_solve(cache, ones(3, 2)) == zeros(0, 2)
 end
 
 @testset "Rectangular cached QR adjoint output and forward workspace" begin

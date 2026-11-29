@@ -41,7 +41,7 @@ mutable struct DirectCache{A, M, R, C, P, K, T}
     prob::P
     # The `init` keywords, kept to build the cache anew for a new state size or border width.
     kwargs::K
-    # Whether a refresh threw since the last one that finished; see `_sync!`.
+    # A failed refresh or inner solve leaves the matrix needing reassembly.
     stale::Bool
     # What `det_sign` returns: the sign from the last `solve!`, or `nothing` if none is held.
     determinant_sign::Union{Nothing, T}
@@ -125,8 +125,12 @@ function SciMLBase.solve!(cache::DirectCache)
     prob = cache.prob
     # Some backends solve in place and overwrite `b`, so it is restacked for every solve.
     cache.inner.b = _stack_rhs!(cache.rhs, prob)
+    # The inner solve may overwrite the assembled matrix before failing or throwing.
+    cache.stale = true
     sol = solve!(cache.inner)
-    if cache.alg.det_sign && SciMLBase.successful_retcode(sol.retcode)
+    success = SciMLBase.successful_retcode(sol.retcode)
+    cache.stale = !success
+    if cache.alg.det_sign && success
         cache.determinant_sign = _lu_sign(cache.inner)
     end
     n, m = length(prob.f), _border_width(prob.b)

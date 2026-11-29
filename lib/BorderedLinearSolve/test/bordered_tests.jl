@@ -3,7 +3,7 @@ using LinearAlgebra, SparseArrays, Random, Test
 using LinearSolve: AbstractFactorization, LUFactorization, GenericLUFactorization, QRFactorization,
     KrylovJL_GMRES, LinearAliasSpecifier, LinearSolveFunction, NormalCholeskyFactorization
 using SciMLOperators: FunctionOperator, MatrixOperator
-using SciMLBase: successful_retcode
+using SciMLBase: ReturnCode, successful_retcode
 
 # The assembled bordered matrix. A wide border is a tuple of states, with `d` an m x m matrix.
 function assembled(J, b, c, d)
@@ -634,6 +634,25 @@ Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
                     @test_throws "successful solve!" det_sign(cache)
                 end
             end
+        end
+    end
+
+    @testset "DirectBLS retries a singular aliased matrix" begin
+        prob = BorderedLinearProblem(fill(1.0, 1, 1), [1.0], [2.0], 2.0, [1.0], 1.0)
+        alias = LinearAliasSpecifier(alias_A = true)
+        cache = init(prob, DirectBLS(; inner = LUFactorization(), det_sign = true); alias)
+        for _ in 1:2
+            @test solve!(cache).retcode == ReturnCode.Failure
+            @test_throws "successful solve!" det_sign(cache)
+        end
+
+        # A throwing backend can also overwrite the matrix before reporting a zero pivot.
+        throwing_lu = LinearSolveFunction(
+            (A, b, u, p, isfresh, Pl, Pr, cacheval; kwargs...) -> ldiv!(u, lu!(A), b)
+        )
+        cache = init(prob, DirectBLS(; inner = throwing_lu); alias)
+        for _ in 1:2
+            @test_throws SingularException solve!(cache)
         end
     end
 

@@ -95,6 +95,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::CudaOffloadLUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :CudaOffloadLUFactorization)
         fact = lu(CUDACore.CuArray(cache.A))
@@ -129,6 +130,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::CudaOffloadQRFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         fact = qr(CUDACore.CuArray(cache.A))
         cache.cacheval = fact
@@ -157,6 +159,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::CudaOffloadFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         fact = qr(CUDACore.CuArray(cache.A))
         cache.cacheval = fact
@@ -184,6 +187,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache{<:cuSPARSE.CuSparseMatrixCSR{T, Int32}},
         alg::LinearSolve.QRFactorization; kwargs...
     ) where {T}
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     # `csrlsvqr!` factorizes and solves in one call, so there is nothing to cache between
     # solves; `cache.isfresh` is cleared only to keep the flag honest.
@@ -230,6 +234,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::CUDAOffload32MixedLUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     T32 = eltype(cache.A) <: Complex ? ComplexF32 : Float32
     if cache.isfresh
         fact, A_gpu_f32, b_gpu_f32, u_gpu_f32 = LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)

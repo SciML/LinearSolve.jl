@@ -252,11 +252,14 @@ using LinearSolve, LinearAlgebra, Test
         resize!(cache, 3)
         pending = getfield(cache, :resize_state)
         @test_throws DimensionMismatch solve!(cache)
+        @test_throws DimensionMismatch solve!(cache, cache.alg)
         @test getfield(cache, :resize_state) == pending
 
         A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
         expected = [1.0, 2.0, 3.0]
         cache.A = A_new
+        @test_throws DimensionMismatch solve!(cache)
+        @test_throws DimensionMismatch solve!(cache, cache.alg)
         resize!(cache.b, 3)
         resize!(cache.u, 3)
         cache.b .= A_new * expected

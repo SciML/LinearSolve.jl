@@ -612,6 +612,7 @@ function SciMLBase.solve!(
         args...; assump::OperatorAssumptions = OperatorAssumptions(),
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     (; A, b) = cache
     return SciMLBase.solve!(cache, defaultalg(A, b, assump), args...; kwargs...)
 end
@@ -1260,6 +1261,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
+        _check_cache_solve_sizes!(cache, false)
         if cache.cacheval isa DefaultLinearSolverInit &&
                 cache.cacheval.fell_back_to_qr && !cache.isfresh
             if cache.A isa DenseMatrix

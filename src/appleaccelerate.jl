@@ -334,6 +334,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::AppleAccelerateLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     __appleaccelerate_isavailable() ||
         error("Error, AppleAccelerate binary is missing but solve is being called. Report this issue")
     A_work = convert(AbstractMatrix, cache.A)
@@ -460,6 +461,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::AppleAccelerate32MixedLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     __appleaccelerate_isavailable() ||
         error("Error, AppleAccelerate binary is missing but solve is being called. Report this issue")
     A = cache.A

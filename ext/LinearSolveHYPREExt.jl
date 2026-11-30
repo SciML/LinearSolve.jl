@@ -1,7 +1,8 @@
 module LinearSolveHYPREExt
 
 using LinearAlgebra
-using HYPRE.LibHYPRE: HYPRE_Complex, HYPREError, HYPRE_ERROR_CONV
+using HYPRE.LibHYPRE: HYPRE_BigInt, HYPRE_Complex, HYPREError, HYPRE_ERROR_CONV,
+    HYPRE_IJMatrixGetGlobalInfo
 using HYPRE: HYPRE, HYPREMatrix, HYPRESolver, HYPREVector
 using LinearSolve: HYPREAlgorithm, LinearCache, LinearProblem, LinearSolve,
     OperatorAssumptions, default_tol, init_cacheval, __issquare,
@@ -56,7 +57,88 @@ end
 is_distributed_comm(comm) = !(comm === nothing) && comm != MPI.COMM_NULL && MPI.Comm_size(comm) > 1
 
 auto_hypre_matrix(::HYPREAlgorithm, A::HYPREMatrix) = A
+auto_hypre_matrix(::HYPREAlgorithm, A::HYPREMatrix, comm) = A
+auto_hypre_matrix(::HYPREAlgorithm, A::HYPREMatrix, comm, row_range) = A
 auto_hypre_vector(::HYPREAlgorithm, b::HYPREVector) = b
+auto_hypre_vector(::HYPREAlgorithm, b::HYPREVector, comm) = b
+auto_hypre_vector(::HYPREAlgorithm, b::HYPREVector, comm, row_range) = b
+
+function _hypre_global_problem_size(A::HYPREMatrix)
+    nrows = Ref{HYPRE_BigInt}(0)
+    ncols = Ref{HYPRE_BigInt}(0)
+    nnz = Ref{HYPRE_BigInt}(0)
+    ierr = HYPRE_IJMatrixGetGlobalInfo(A.ijmatrix, nrows, ncols, nnz)
+    ierr == 0 || throw(HYPREError(:HYPRE_IJMatrixGetGlobalInfo, ierr))
+    return Int(nrows[]), Int(ncols[])
+end
+
+function _distributed_input_comm(args...)
+    for x in args
+        if (x isa HYPREMatrix || x isa HYPREVector) && is_distributed_comm(x.comm)
+            return x.comm
+        end
+    end
+    return nothing
+end
+
+function _hypre_assignment_comm(alg, args...)
+    is_distributed_comm(alg.comm) && return alg.comm
+    input_comm = _distributed_input_comm(args...)
+    return input_comm === nothing ? alg.comm : input_comm
+end
+
+function _hypre_cache_comm(cache)
+    return _hypre_assignment_comm(cache.alg, cache.A, cache.b, cache.u)
+end
+
+function _hypre_input_row_range(args...)
+    for x in args
+        if x isa HYPREMatrix || x isa HYPREVector
+            return x.ilower, x.iupper
+        end
+    end
+    return nothing
+end
+
+function _check_matching_hypre_rows(A::HYPREMatrix, b::HYPREVector)
+    A.comm == b.comm && A.ilower == b.ilower && A.iupper == b.iupper || throw(
+        DimensionMismatch("`b` must have the same HYPRE row ownership as `A`.")
+    )
+    return nothing
+end
+
+function _check_hypre_initial_problem_sizes(alg::HYPREAlgorithm, A, b)
+    if A isa HYPREMatrix
+        problem_size = _hypre_global_problem_size(A)
+        if b isa HYPREVector
+            _check_matching_hypre_rows(A, b)
+        else
+            expected = first(problem_size)
+            actual = LinearSolve._problem_rows(b)
+            actual == expected || throw(
+                DimensionMismatch("`b` must have $expected global rows, got $actual.")
+            )
+        end
+        return problem_size
+    end
+
+    problem_size = LinearSolve._problem_size(A)
+    if b isa HYPREVector
+        comm = _hypre_assignment_comm(alg, A, b)
+        if is_distributed_comm(comm)
+            m = first(problem_size)
+            b.comm == comm && b.ilower >= 1 && b.iupper <= m &&
+                b.ilower <= b.iupper + 1 || throw(
+                DimensionMismatch("`b` does not have HYPRE row ownership inside the rows of `A` on the selected communicator.")
+            )
+        else
+            LinearSolve._check_linear_problem_sizes(A, b)
+        end
+    else
+        LinearSolve._check_linear_problem_sizes(A, b)
+    end
+    return problem_size
+end
 
 function ensure_hypre_initialized(A, b, u0)
     if A isa HYPREMatrix && b isa HYPREVector && (u0 === nothing || u0 isa HYPREVector)
@@ -66,28 +148,30 @@ function ensure_hypre_initialized(A, b, u0)
     return nothing
 end
 
-function auto_hypre_matrix(alg::HYPREAlgorithm, A)
-    if !is_distributed_comm(alg.comm)
+function auto_hypre_matrix(alg::HYPREAlgorithm, A, comm = alg.comm, row_range = nothing)
+    if !is_distributed_comm(comm)
         return A isa HYPREMatrix ? A : HYPREMatrix(A)
     end
     if !(A isa AbstractMatrix)
         throw(ArgumentError("distributed HYPRE auto-construction requires an AbstractMatrix input"))
     end
-    ilower, iupper = local_row_partition(size(A, 1), alg.comm)
+    ilower, iupper = row_range === nothing ?
+        local_row_partition(size(A, 1), comm) : row_range
     Alocal = A[ilower:iupper, :]
-    return HYPREMatrix(alg.comm, Alocal, ilower, iupper)
+    return HYPREMatrix(comm, Alocal, ilower, iupper)
 end
 
-function auto_hypre_vector(alg::HYPREAlgorithm, b)
-    if !is_distributed_comm(alg.comm)
+function auto_hypre_vector(alg::HYPREAlgorithm, b, comm = alg.comm, row_range = nothing)
+    if !is_distributed_comm(comm)
         return b isa HYPREVector ? b : HYPREVector(b)
     end
     if !(b isa AbstractVector)
         throw(ArgumentError("distributed HYPRE auto-construction requires an AbstractVector input"))
     end
-    ilower, iupper = local_row_partition(length(b), alg.comm)
+    ilower, iupper = row_range === nothing ?
+        local_row_partition(length(b), comm) : row_range
     blocal = b[ilower:iupper]
-    return HYPREVector(alg.comm, blocal, ilower, iupper)
+    return HYPREVector(comm, blocal, ilower, iupper)
 end
 
 # HYPRE's array-like wrappers expose index ranges rather than `size`.
@@ -163,10 +247,12 @@ LinearSolve._check_reinit_b_size(cache::LinearCacheHYPRE, b) =
 function LinearSolve._prepare_cache_assignment(
         cache::LinearCacheHYPRE, name::Symbol, x
     )
+    row_range = getfield(cache, :resize_state) == 0 ?
+        _hypre_input_row_range(cache.A, cache.b, cache.u) : nothing
     if name === :A
-        return auto_hypre_matrix(cache.alg, x)
+        return auto_hypre_matrix(cache.alg, x, _hypre_cache_comm(cache), row_range)
     elseif name === :b || name === :u
-        return auto_hypre_vector(cache.alg, x)
+        return auto_hypre_vector(cache.alg, x, _hypre_cache_comm(cache), row_range)
     end
     return LinearSolve._convert_cache_field(cache, name, x)
 end
@@ -232,8 +318,7 @@ function SciMLBase.init(
         kwargs...
     )
     (; A, b, u0, p) = prob
-    LinearSolve._check_linear_problem_sizes(A, b)
-    problem_size = LinearSolve._problem_size(A)
+    problem_size = _check_hypre_initial_problem_sizes(alg, A, b)
 
     if haskey(kwargs, :alias_A) || haskey(kwargs, :alias_b)
         aliases = LinearAliasSpecifier()
@@ -294,9 +379,11 @@ function SciMLBase.init(
 
     # Auto-construction of HYPREMatrix/HYPREVector touches MPI inside HYPRE.jl.
     ensure_hypre_initialized(A, b, u0)
-    A = auto_hypre_matrix(alg, A)
-    b = auto_hypre_vector(alg, b)
-    u0 = u0 === nothing ? nothing : auto_hypre_vector(alg, u0)
+    comm = _hypre_assignment_comm(alg, A, b, u0)
+    row_range = _hypre_input_row_range(A, b, u0)
+    A = auto_hypre_matrix(alg, A, comm, row_range)
+    b = auto_hypre_vector(alg, b, comm, row_range)
+    u0 = u0 === nothing ? nothing : auto_hypre_vector(alg, u0, comm, row_range)
 
     # Create solution vector/initial guess
     if u0 === nothing
@@ -407,6 +494,7 @@ end
 
 # TODO: How are args... and kwargs... supposed to be used here?
 function SciMLBase.solve!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     # It is possible to reach here without HYPRE.Init() being called if HYPRE structures are
     # only to be created here internally (i.e. when cache.A::SparseMatrixCSC and not a
     # ::HYPREMatrix created externally by the user). Be nice to the user and call it :)

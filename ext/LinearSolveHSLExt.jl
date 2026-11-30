@@ -94,6 +94,7 @@ function SciMLBase.solve!(
         alg::LinearSolve.HSLMA57Factorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     A_sparse = _sparse_csc_matrix(A)
     A_sparse isa AbstractSparseMatrixCSC ||
@@ -156,6 +157,7 @@ function SciMLBase.solve!(
         alg::LinearSolve.HSLMA97Factorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     A_sparse = _sparse_csc_matrix(A)
     A_sparse isa AbstractSparseMatrixCSC ||

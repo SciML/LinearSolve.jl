@@ -11,6 +11,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::AMDGPUOffloadLUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         fact = AMDGPU.rocSOLVER.getrf!(AMDGPU.ROCArray(cache.A))
         cache.cacheval = fact
@@ -40,6 +41,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::AMDGPUOffloadQRFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         A_gpu = AMDGPU.ROCArray(cache.A)
         tau = AMDGPU.ROCVector{eltype(A_gpu)}(undef, min(size(A_gpu)...))

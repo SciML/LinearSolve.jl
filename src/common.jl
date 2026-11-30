@@ -1096,6 +1096,7 @@ function SciMLBase.reinit!(
     # `reinit!` is an explicit problem replacement, so it may change dimensions.
     # Validate and prepare every value before mutating anything: a failed b/u
     # conversion or extension wrapping must not leave a replacement A installed.
+    new_rows = 0
     if A_changed
         _check_reinit_problem_sizes(cache, A, b)
         new_rows = _reinit_problem_rows(cache, A)

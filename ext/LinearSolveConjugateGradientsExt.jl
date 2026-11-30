@@ -68,6 +68,7 @@ function _retcode(exit_code::Integer)
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::ConjugateGradientsJL; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.precsisfresh && !isnothing(alg.precs)
         cache.Pl, cache.Pr = alg.precs(cache.A, cache.p)
         cache.precsisfresh = false

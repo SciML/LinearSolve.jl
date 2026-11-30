@@ -16,6 +16,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::RFLUFactorization{P, T};
         kwargs...
     ) where {P, T}
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     fact, ipiv = LinearSolve.@get_cacheval(cache, :RFLUFactorization)
@@ -154,6 +155,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::RF32MixedLUFactorization{P, T};
         kwargs...
     ) where {P, T}
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
 
@@ -206,6 +208,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::ButterflyFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     cache_A = cache.A
     cache_A = convert(AbstractMatrix, cache_A)
     cache_b = cache.b

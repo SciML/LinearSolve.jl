@@ -166,6 +166,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::LinearSolve.ParUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     # METIS allocates heavily inside ParU's symbolic analysis. SuiteSparse routes those
     # allocations through Julia's counted allocator, which charges them to the GC
     # heuristic even though the collector can never free them: they belong to METIS. Once

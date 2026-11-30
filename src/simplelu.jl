@@ -206,6 +206,7 @@ default_alias_A(::SimpleLUFactorization, ::Any, ::Any) = true
 default_alias_b(::SimpleLUFactorization, ::Any, ::Any) = true
 
 function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         cache.cacheval.A .= cache.A
         simplelu_factorize!(cache.cacheval, alg.pivot)

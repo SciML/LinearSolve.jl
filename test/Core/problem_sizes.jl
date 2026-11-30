@@ -8,6 +8,7 @@ function check_bad_b_rejection(alg, A, b, n)
     solve!(cache)
     cache.b = rand(n)
     @test_throws DimensionMismatch solve!(cache)
+    @test_throws DimensionMismatch solve!(cache, cache.alg)
     @test !cache.isfresh
     return nothing
 end

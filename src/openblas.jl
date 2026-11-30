@@ -363,6 +363,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::OpenBLASLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     __openblas_isavailable() ||
         error("Error, OpenBLAS binary is missing but solve is being called. Report this issue")
     A_work = convert(AbstractMatrix, cache.A)
@@ -488,6 +489,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::OpenBLAS32MixedLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     __openblas_isavailable() ||
         error("Error, OpenBLAS binary is missing but solve is being called. Report this issue")
     A = cache.A

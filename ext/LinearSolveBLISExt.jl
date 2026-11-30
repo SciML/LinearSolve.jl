@@ -312,6 +312,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::BLISLUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A_work = convert(AbstractMatrix, cache.A)
     verbose = cache.verbose
     if cache.isfresh

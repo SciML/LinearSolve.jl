@@ -31,6 +31,7 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::FastLUFactorization; kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     ws_and_fact = LinearSolve.@get_cacheval(cache, :FastLUFactorization)
@@ -89,6 +90,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::FastQRFactorization{P};
         kwargs...
     ) where {P}
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     ws_and_fact = LinearSolve.@get_cacheval(cache, :FastQRFactorization)

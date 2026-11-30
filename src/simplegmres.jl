@@ -373,6 +373,7 @@ function _gmres_add_correction!(l::BatchedLayout, xr, V, y, i::Int)
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::SimpleGMRES; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         solver = init_cacheval(
             alg, cache.A, cache.b, cache.u, cache.Pl, cache.Pr,

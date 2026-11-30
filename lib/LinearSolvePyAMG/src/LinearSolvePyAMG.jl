@@ -211,6 +211,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::PyAMG; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     # Rebuild the AMG hierarchy if A has changed since the last solve
     if cache.isfresh
         cache.cacheval = LinearSolve.init_cacheval(

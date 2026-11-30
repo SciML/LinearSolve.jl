@@ -25,6 +25,7 @@ end
 
 
 function SciMLBase.solve!(cache::LinearCache, alg::KrylovKitJL; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     # KrylovKit doesn't use Pl/Pr, so warn if the user set one
     if !LinearSolve._isidentity_struct(cache.Pl) ||
             !LinearSolve._isidentity_struct(cache.Pr)

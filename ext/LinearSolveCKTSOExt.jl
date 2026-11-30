@@ -28,6 +28,7 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::CKTSOFactorization; kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     size(A, 1) == size(A, 2) || error("CKTSOFactorization requires a square matrix")
 

@@ -698,6 +698,7 @@ _krylov_rebind_solution!(cacheval::Krylov.BlockKrylovWorkspace, u) = nothing
 _krylov_pending_warm_start(cacheval) = hasfield(typeof(cacheval), :warm_start) && cacheval.warm_start
 
 function SciMLBase.solve!(cache::LinearCache, alg::KrylovJL; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     if cache.precsisfresh && !isnothing(alg.precs)
         Pl, Pr = alg.precs(cache.A, cache.p)
         cache.Pl = Pl

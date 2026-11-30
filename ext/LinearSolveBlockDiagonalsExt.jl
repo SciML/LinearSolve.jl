@@ -135,6 +135,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache{<:BlockDiagonal}, alg::LUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     _bd_blockwise(alg, cache.A) || return invoke(
         SciMLBase.solve!,
         Tuple{LinearSolve.LinearCache, LUFactorization}, cache, alg; kwargs...

@@ -104,6 +104,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::GinkgoJL; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     exec = cache.cacheval.exec
     n = length(cache.b)
 

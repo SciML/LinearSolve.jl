@@ -10,7 +10,8 @@ run_qa(
         all_qualified_accesses_are_public = (;
             ignore = (
                 :SciMLLinearSolveAlgorithm, :Success, :build_linear_solution,
-                :default_alias_A, :default_alias_b, :init_cacheval,
+                Symbol("_check_cache_solve_sizes!"), :default_alias_A, :default_alias_b,
+                :init_cacheval,
                 :needs_concrete_A, :update_tolerances_internal!,
             ),
         ),

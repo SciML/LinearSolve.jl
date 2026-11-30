@@ -130,28 +130,23 @@ function _certified_qr!(cv, A)
     for j in 1:r, i in j:n
         C.factors[i, j] = conj(F.factors[j, i])
     end
-    # The stdlib unblocked QR kernel, with cache-owned reflector coefficients.
-    for k in 1:min(r, n - 1 + !(eltype(A) <: Real))
-        v = view(C.factors, k:n, k)
-        C.τ[k] = LinearAlgebra.reflector!(v)
-        LinearAlgebra.reflectorApply!(v, C.τ[k], view(C.factors, k:n, (k + 1):r))
-    end
+    # Select unblocked QR through the public API, preserving the reflector order.
+    # Only refactorization allocates; RHS-only solves reuse C's stored coefficients.
+    cod = invoke(qr!, Tuple{AbstractMatrix, NoPivot}, view(C.factors, :, 1:r), NoPivot())
+    copyto!(C.τ, 1, cod.τ, 1, r)
     cv.use_qr = true
     return nothing
 end
 
 # Select stdlib's generic reflector application to avoid the temporary LAPACK
 # work arrays allocated by its strided-vector specialization.
-const _CertifiedAdjointPackedQ = LinearAlgebra.AdjointQ{<:Any, <:LinearAlgebra.QRPackedQ}
-
 function _certified_qmul!(F, x, ::Val{false})
-    return invoke(LinearAlgebra.lmul!, Tuple{LinearAlgebra.QRPackedQ, AbstractVecOrMat}, F.Q, x)
+    Q = F.Q
+    return invoke(lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
 end
 function _certified_qmul!(F, x, ::Val{true})
-    return invoke(
-        LinearAlgebra.lmul!, Tuple{_CertifiedAdjointPackedQ, AbstractVecOrMat},
-        adjoint(F.Q), x
-    )
+    Q = adjoint(F.Q)
+    return invoke(lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
 end
 
 function _certified_qr_solve!(cv, A, b, u)

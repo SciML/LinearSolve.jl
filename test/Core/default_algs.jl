@@ -1015,3 +1015,64 @@ end
         end
     end
 end
+
+@testset "Wrapped generic QR rejects unsupported rank-deficient solves" begin
+    A = transpose(sparse(BigFloat[1 1 0; 2 2 0]))
+    b = BigFloat[1, -1, 0]
+    @test adjoint(A) * b == zeros(BigFloat, 2)
+    @test norm(A * zeros(BigFloat, 2) - b) ≈ sqrt(big(2.0))
+    solvers = VERSION < v"1.11" ? (nothing,) : (nothing, QRFactorization(ColumnNorm(), false))
+    for alg in solvers
+        cache = init(LinearProblem(A, b; u0 = fill(big(99.0), 2)), alg)
+        @test_throws ArgumentError solve!(cache)
+        @test cache.u == fill(big(99.0), 2)
+    end
+end
+
+@testset "Public adjoint of tall rank-deficient wrapped SPQR" begin
+    A = transpose(sparse([1.0 0 0; 1 0 0]))
+    b = [1.0, -1]
+    for alg in (nothing, QRFactorization(false))
+        cache = init(LinearProblem(A, [1.0, 0, 0]), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        cache.b = b
+        cache.u = zeros(3)
+        sol = solve!(cache; adjoint = true)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ zeros(3) atol = 1.0e-12
+        @test norm(adjoint(A) * sol.u - b) ≈ sqrt(2.0)
+        @test abs.(LinearSolve._adjoint_solve(cache, b)) ≈ [1.0, 0, 0]
+    end
+end
+
+@testset "Complex rank-deficient wrapped SPQR adjoint with a real RHS" begin
+    A = adjoint(sparse(ComplexF64[1 + im 2 + 2im; 0 0; 1 2]))
+    b = [1.0, 2, 3]
+    expected = pinv(Matrix(adjoint(A))) * b
+    for alg in (nothing, QRFactorization(false))
+        cache = init(LinearProblem(A, [1.0, 2]; u0 = zeros(ComplexF64, 3)), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        cache.b = b
+        cache.u = zeros(ComplexF64, 2)
+        sol = solve!(cache; adjoint = true)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ expected
+        @test norm(A * (adjoint(A) * sol.u - b)) < 1.0e-12
+    end
+end
+
+@testset "Wrapped SPQR checks solution shape before writing" begin
+    A = transpose(sparse([1.0 0 2; 0 1 2]))
+    b = Float32[13 / 9, 10 / 9, 46 / 9]
+    for alg in (nothing, QRFactorization(false))
+        @test solve(LinearProblem(A, b), alg).u ≈ Float32[13 / 9, 10 / 9]
+        for (rhs, u0) in (
+                (b, fill(99.0f0, 3)),
+                (hcat(b, b), fill(99.0f0, 2, 3)),
+            )
+            cache = init(LinearProblem(A, rhs; u0), alg)
+            @test_throws DimensionMismatch solve!(cache)
+            @test all(==(99.0f0), cache.u)
+        end
+    end
+end

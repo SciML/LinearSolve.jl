@@ -304,7 +304,7 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test sol.u ≈ Matrix(filled) \ b rtol = 1.0e-8
         @test !reduction(cache).pending
         @test reduction(cache).active && reduction(cache).cache_union
-        @test reduction(cache).reduced_nnz < nnz(filled)
+        @test nnz(reduction(cache).reduced) < nnz(filled)
 
         # filled with a matrix that has no droppable zeros: stay inactive
         dense_valued = copy(mats[1])
@@ -436,6 +436,49 @@ reduction(cache) = cache.cacheval.sparse_reduction
                     @test sol.retcode == ReturnCode.Success
                     @test norm(A * sol.u - b) < 1.0e-10
                 end
+            end
+        end
+    end
+
+    @testset "dropping stored zeros keeps the symbolic factorization" begin
+        full16(diag_value, zero_positions) = sparse(
+            [i for j in 1:4 for i in 1:4], [j for j in 1:4 for i in 1:4],
+            [
+                (i, j) in zero_positions ? 0.0 : (i == j ? diag_value : 1.0)
+                    for j in 1:4 for i in 1:4
+            ], 4, 4
+        )
+        stored(diag_value, skipped) = sparse(
+            [i for j in 1:4 for i in 1:4 if !((i, j) in skipped)],
+            [j for j in 1:4 for i in 1:4 if !((i, j) in skipped)],
+            [
+                i == j ? diag_value : 1.0
+                    for j in 1:4 for i in 1:4 if !((i, j) in skipped)
+            ], 4, 4
+        )
+        dead = [(2, 1), (3, 4), (4, 3)]
+        seq = [
+            full16(4.0, vcat([(1, 2)], dead)),   # four stored zeros: the reduction activates
+            full16(4.0, dead),                   # one fills in: the union grows, still cached
+            stored(5.0, dead),                   # the dead three go away, same effective pattern
+        ]
+        x = [1.0, -2.0, 3.0, -0.5]
+        algs = Any[
+            KLUFactorization, PureKLUFactorization, SupernodalLUFactorization,
+        ]
+        Base.USE_GPL_LIBS && push!(algs, UMFPACKFactorization)
+        for Alg in algs
+            @testset "$(nameof(Alg))" begin
+                cache = init(LinearProblem(copy(seq[1]), seq[1] * x), Alg(check_pattern = false))
+                for A in seq
+                    cache.A = copy(A)
+                    cache.b = A * x
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ x rtol = 1.0e-8
+                end
+                @test !cache.sparse_reduction.cache_union
+                @test !cache.sparse_reduction.structure_changed
             end
         end
     end

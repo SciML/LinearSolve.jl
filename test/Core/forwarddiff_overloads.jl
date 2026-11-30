@@ -516,6 +516,127 @@ end
     end
 end
 
+@testset "SparspakFactorization split cache replacements" begin
+    alg = SparspakFactorization()
+    D = typeof(ForwardDiff.Dual(2.0, 1.0))
+    A_dual = sparse([ForwardDiff.Dual(2.0, 1.0) ForwardDiff.Dual(1.0, 0.0); ForwardDiff.Dual(0.0, 0.0) ForwardDiff.Dual(3.0, 0.0)])
+    rhs = [1.0, 2.0]
+    b_dual = ForwardDiff.Dual.(rhs, (1.0, -1.0))
+
+    @testset "Promoted RHS replacement" begin
+        @testset "Reinitialize = $reinitialize" for reinitialize in (false, true)
+            cache = init(LinearProblem(A_dual, [3, 2]; u0 = zeros(D, 2)), alg)
+            solve!(cache)
+            b = [0.5, 2.0]
+            if reinitialize
+                reinit!(cache; b)
+            else
+                cache.b = b
+            end
+            @test !cache.isfresh
+            @test dual_isapprox(solve!(cache).u, Matrix(A_dual) \ b; rtol = 1.0e-9)
+        end
+
+        cache = init(LinearProblem(A_dual, copy(rhs); u0 = zeros(D, 2)), alg)
+        cache.b = [2, 4]
+        @test dual_isapprox(solve!(cache).u, Matrix(A_dual) \ [2, 4]; rtol = 1.0e-9)
+        b = [0.5, 3.0]
+        cache.b = b
+        @test cache.b === b
+        b[1] = 1.5
+        @test dual_isapprox(solve!(cache).u, Matrix(A_dual) \ b; rtol = 1.0e-9)
+    end
+
+    @testset "Primal matrix replacement" begin
+        for alias_A in (true, false)
+            A = sparse([2.0 1.0; 0.0 3.0])
+            replacement = sparse([4.0 1.0; 0.0 3.0])
+            cache = init(LinearProblem(A, b_dual), alg; alias = LinearAliasSpecifier(; alias_A))
+            @test cache.alias_A == alias_A
+            old = cache.A
+            cache.A = replacement
+            @test cache.A === replacement
+            @test old == sparse([2.0 1.0; 0.0 3.0])
+            @test A == old
+        end
+
+        @testset "Integer matrix, reinitialize = $reinitialize" for reinitialize in (false, true)
+            cache = init(LinearProblem(sparse([2 1; 0 3]), b_dual), alg)
+            replacement = sparse([4 1; 0 3])
+            if reinitialize
+                reinit!(cache; A = replacement)
+            else
+                cache.A = replacement
+            end
+            @test cache.A == replacement
+            @test dual_isapprox(solve!(cache).u, Matrix(replacement) \ b_dual; rtol = 1.0e-9)
+        end
+    end
+
+    @testset "Solution and parameter replacement" begin
+        u0 = fill(ForwardDiff.Dual(0.5, 1.0), 2)
+        p = ForwardDiff.Dual(3.0, 0.5)
+        cache = init(LinearProblem(A_dual, copy(rhs), p; u0), alg)
+        @test cache.u === u0
+        @test cache.p === p
+        old_u = fill(ForwardDiff.Dual(1.0, 2.0), 2)
+        cache.u = old_u
+        @test cache.u === old_u
+        cache.u = [0.5, -0.5]
+        @test ForwardDiff.value.(old_u) == [1.0, 1.0]
+        @test ForwardDiff.value.(cache.u) == [0.5, -0.5]
+        @test iszero(ForwardDiff.partials.(cache.u, 1))
+        p = ForwardDiff.Dual(7.0, -1.0)
+        cache.p = p
+        @test cache.p === p
+        @test dual_isapprox(
+            solve!(cache; adjoint = false, abstol = 1.0e-10).u,
+            Matrix(A_dual) \ rhs; rtol = 1.0e-9
+        )
+
+        p = ForwardDiff.Dual(8.0, 1.0)
+        cache.precsisfresh = false
+        reinit!(cache; p, reuse_precs = true)
+        @test cache.p === p
+        @test !cache.isfresh
+        @test !cache.precsisfresh
+
+        A = sparse([4.0 1.0; 0.0 3.0])
+        b = [2, 4]
+        u = fill(ForwardDiff.Dual(2.0, 1.0), 2)
+        p = ForwardDiff.Dual(9.0, 2.0)
+        cache.precsisfresh = false
+        reinit!(cache; A, b, u, p, reuse_precs = true)
+        @test cache.isfresh
+        @test !cache.precsisfresh
+        @test cache.u === u
+        @test cache.p === p
+        @test dual_isapprox(solve!(cache).u, D.(Matrix(A)) \ b; rtol = 1.0e-9)
+    end
+
+    @testset "Immutable Dual RHS with integer matrix" begin
+        A = sparse([2 1; 0 3])
+        b = SVector{2}(b_dual)
+        @test dual_isapprox(solve(LinearProblem(A, b), alg).u, Matrix(A) \ b_dual; rtol = 1.0e-9)
+    end
+
+    @testset "Unsupported adjoint on a nonsymmetric matrix" begin
+        cache = init(LinearProblem(A_dual, copy(rhs); u0 = zeros(D, 2)), alg)
+        forward = Matrix(A_dual) \ rhs
+        transposed = adjoint(Matrix(A_dual)) \ rhs
+        @test !dual_isapprox(forward, transposed; rtol = 1.0e-9)
+        @test_throws ArgumentError solve!(cache; adjoint = true)
+        @test dual_isapprox(solve!(cache; adjoint = false).u, forward; rtol = 1.0e-9)
+    end
+
+    @testset "Float32 matrix and Float64 Dual RHS" begin
+        A = sparse(Float32[2 1; 0 3])
+        @test dual_isapprox(
+            solve(LinearProblem(A, b_dual), alg).u, Matrix{Float64}(A) \ b_dual; rtol = 1.0e-9
+        )
+    end
+end
+
 # Test that solve still works correctly with GenericLUFactorization
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
 prob = LinearProblem(A, b)

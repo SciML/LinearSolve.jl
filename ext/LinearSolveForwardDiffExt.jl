@@ -98,6 +98,7 @@ end
 
 function linearsolve_forwarddiff_solve!(cache::DualLinearCache, alg, args...; kwargs...)
     if alg isa SparspakFactorization
+        check_sparspak_dimensions(cache)
         get(kwargs, :adjoint, false) &&
             throw(ArgumentError("adjoint = true is unsupported for the Sparspak ForwardDiff split cache"))
         lc = cache.linear_cache
@@ -525,6 +526,7 @@ function __dual_init(
 
     if alg isa SparspakFactorization
         rhs_type = promote_type(eltype(new_A), eltype(new_b))
+        rhs_type <: Integer && (rhs_type = float(rhs_type))
         rhs_type <: Real || throw(ArgumentError("the Sparspak ForwardDiff split cache requires a real working scalar type"))
         new_A = convert(AbstractArray{rhs_type}, new_A)
         new_u0 = isnothing(new_u0) ? nothing : convert(AbstractArray{rhs_type}, new_u0)
@@ -785,17 +787,20 @@ function setA!(dc::DualLinearCache, A)
 
     return setfield!(dc, :A_partials_valid, false)
 end
-function check_sparspak_rhs_length(cache::DualLinearCache, b)
-    expected = length(cache.primal_b_cache)
-    actual = length(b)
-    actual == expected || throw(DimensionMismatch("Sparspak cache expects an RHS of length $expected, got $actual"))
+function check_sparspak_dimensions(cache::DualLinearCache; A = cache.A, b = cache.b, u = cache.u)
+    rows, cols = size(A)
+    length(b) == rows || throw(DimensionMismatch("Sparspak matrix has $rows rows but RHS has length $(length(b))"))
+    length(u) == cols || throw(DimensionMismatch("Sparspak matrix has $cols columns but solution has length $(length(u))"))
+    work_size = (length(cache.primal_b_cache), length(cache.primal_u_cache))
+    (rows, cols) == work_size || throw(DimensionMismatch("Sparspak cache expects a matrix of size $work_size, got $((rows, cols))"))
+    work_u = cache.linear_cache.u
+    length(work_u) == cols || throw(DimensionMismatch("Sparspak working solution has length $(length(work_u)), expected $cols"))
     return nothing
 end
 
 function setb!(dc::DualLinearCache, b)
     lc = dc.linear_cache
     if lc.alg isa SparspakFactorization
-        check_sparspak_rhs_length(dc, b)
         if !(b isa fieldtype(typeof(dc), :dual_b))
             rhs_type = dc.partials_b === nothing ? typeof(lc.b) : typeof(dc.b)
             b = convert(rhs_type, b)
@@ -859,7 +864,9 @@ function SciMLBase.reinit!(
     )
     lc = cache.linear_cache
     sparspak = lc.alg isa SparspakFactorization
-    sparspak && !isnothing(b) && check_sparspak_rhs_length(cache, b)
+    if sparspak
+        check_sparspak_dimensions(cache; A = something(A, cache.A), b = something(b, cache.b), u = something(u, cache.u))
+    end
     was_fresh = lc.isfresh
     precs_were_fresh = lc.precsisfresh
 
@@ -890,10 +897,13 @@ end
 function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
     # If the property is A or b, also update it in the LinearCache
     if sym === :A
+        dc.linear_cache.alg isa SparspakFactorization && check_sparspak_dimensions(dc; A = val)
         setA!(dc, val)
     elseif sym === :b
+        dc.linear_cache.alg isa SparspakFactorization && check_sparspak_dimensions(dc; b = val)
         setb!(dc, val)
     elseif sym === :u
+        dc.linear_cache.alg isa SparspakFactorization && check_sparspak_dimensions(dc; u = val)
         setu!(dc, val)
     elseif sym === :p
         lc = dc.linear_cache

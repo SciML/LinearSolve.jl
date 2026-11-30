@@ -677,7 +677,9 @@ end
     alg = SparspakFactorization()
     A = sparse([2.0 1.0; 0.0 3.0])
     b = [1.0, 2.0]
-    A_dual32 = ForwardDiff.Dual(2.0f0, 1.0f0) .* Float32.(A)
+    dual_scale = ForwardDiff.Dual(2.0f0, 1.0f0)
+    A_dual32 = similar(A, typeof(dual_scale))
+    nonzeros(A_dual32) .= dual_scale .* Float32.(nonzeros(A))
     b_dual32 = ForwardDiff.Dual.(Float32.(b), (1.0f0, -1.0f0))
     D64 = typeof(ForwardDiff.Dual(0.0, 0.0))
 
@@ -841,6 +843,78 @@ end
         expected = Matrix(A) \ b
         @test dual_isapprox(solve!(cache).u, expected; rtol = 1.0e-9)
         @test cache.linear_cache.u == ForwardDiff.value.(expected)
+    end
+end
+
+@testset "SparspakFactorization split dimensions and integer promotion" begin
+    alg = SparspakFactorization()
+    d = ForwardDiff.Dual
+
+    @testset "Resized aliased RHS" begin
+        A = sparse(Diagonal([d(2.0, 1.0), d(3.0, 0.0)]))
+        b = [2.0, 6.0]
+        cache = init(LinearProblem(A, b), alg; alias = LinearAliasSpecifier(alias_A = true, alias_b = true))
+        initial = copy(solve!(cache).u)
+        work_A = copy(cache.linear_cache.A)
+        work_b = copy(cache.linear_cache.b)
+        A[1, 1] = d(4.0, 1.0)
+        cache.isfresh = true
+        resize!(b, 1)
+        b[1] = 8.0
+
+        @test_throws DimensionMismatch solve!(cache)
+        @test cache.isfresh
+        @test cache.linear_cache.A == work_A
+        @test cache.linear_cache.b == work_b
+        @test dual_isapprox(cache.u, initial; rtol = 1.0e-9)
+
+        push!(b, 6.0)
+        cache.isfresh = true
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ b; rtol = 1.0e-9)
+    end
+
+    @testset "Reject inconsistent dimensions in $operation" for operation in (:A, :u, :reinit)
+        A = sparse(Diagonal([2.0, 3.0]))
+        b = [d(2.0, 1.0), d(6.0, 3.0)]
+        cache = init(LinearProblem(A, b, 0.0), alg)
+        u = solve!(cache).u
+        initial = Matrix(A) \ b
+        factorization = cache.cacheval
+        short_u = [d(1.0, 1.0)]
+        if operation === :A
+            @test_throws DimensionMismatch (cache.A = sparse([4.0;;]))
+        elseif operation === :u
+            @test_throws DimensionMismatch (cache.u = short_u)
+        else
+            new_A = sparse(Diagonal([4.0, 5.0]))
+            @test_throws DimensionMismatch reinit!(cache; A = new_A, b = 2 .* b, u = short_u, p = 1.0)
+        end
+        @test cache.A === A && cache.b === b && cache.u === u && cache.p === 0.0
+        @test dual_isapprox(u, initial; rtol = 1.0e-9)
+        @test cache.cacheval === factorization && !cache.isfresh
+    end
+
+    @testset "Integer Dual payload" begin
+        u = only(solve(LinearProblem(sparse([2;;]), [d(1, 1)]; u0 = [0.0]), alg).u)
+        @test ForwardDiff.value(u) === 0.5
+        @test only(ForwardDiff.partials(u)) === 0.5
+    end
+
+    @testset "Disable symbolic reuse for an in-place pattern change" begin
+        A = sparse(Diagonal([1.0, 1.0, 1.0]))
+        b = d.([1.0, 2.0, 2.0], [1.0, 2.0, 2.0])
+        cache = init(LinearProblem(A, b), SparspakFactorization(reuse_symbolic = false); alias = LinearAliasSpecifier(alias_A = true))
+        @test cache.A === A
+        solve!(cache)
+        A[1, 2] = 0.5
+        cache.isfresh = true
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ b; rtol = 1.0e-9)
+    end
+
+    @testset "Mixed derivative with Duals only in A" begin
+        f(p, q) = sum(solve(LinearProblem(sparse(Diagonal([2 * (p + q), 4 * (p + q)])), [2.0, 8.0]), alg).u)
+        mixed = ForwardDiff.derivative(q -> ForwardDiff.derivative(p -> f(p, q), 2.0), 3.0)
+        @test mixed ≈ 6 / 125 # The sum of the solution is 3 / (p + q).
     end
 end
 

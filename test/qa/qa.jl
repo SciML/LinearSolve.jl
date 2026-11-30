@@ -123,8 +123,8 @@ umfpack_control_imports = (
 linearsolve_internal_imports = (
     Symbol("@get_cacheval"), :AbstractFactorization, :AbstractKrylovSubspaceMethod,
     :BLISLUFactorization, :DEFAULT_PRECS, :DefaultAlgorithmChoice, :DefaultLinearSolver,
-    :LinearCache, :SciMLLinearSolveAlgorithm, :__init, :blas_info_msg, :default_alias_A,
-    :defaultalg, :do_factorization, :get_blas_operation_info, :init_cacheval,
+    :LinearCache, :SciMLLinearSolveAlgorithm, :__init, :_typed_copy, :blas_info_msg,
+    :default_alias_A, :defaultalg, :do_factorization, :get_blas_operation_info, :init_cacheval,
 )
 
 # LinearSolve's own non-public names reached as `LinearSolve.x` (or
@@ -154,7 +154,7 @@ linearsolve_internal_accesses = (
     :is_cusparse_csc, :is_cusparse_csr, :is_underdetermined, :issparsematrix,
     :issparsematrixcsc, :make_SparseMatrixCSC, :makeempty_SparseMatrixCSC,
     :pattern_changed, Symbol("reduce_operand!"), :sparse_colpivqr_factorize,
-    :_typed_copy, Symbol("update_tolerances_internal!"), :use_klulike_sparse_structure, :useblis,
+    Symbol("update_tolerances_internal!"), :use_klulike_sparse_structure, :useblis,
     :usecuda, :usemetal, :userecursivefactorization,
     # LinearSolve.SupernodalLU
     :PANEL_BLAS_MIN_NP, :SupernodalLUFactor, :_costabs, Symbol("_panel_ldiv!"),

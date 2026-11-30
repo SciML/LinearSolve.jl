@@ -1,9 +1,10 @@
 module LinearSolveForwardDiffExt
 
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, __init, LinearVerbosity,
-    DefaultLinearSolver, GenericLUFactorization, LinearSolveAdjoint,
+    AbstractFactorization, AbstractKrylovSubspaceMethod, DefaultLinearSolver,
+    GenericLUFactorization, LinearSolveAdjoint,
     OperatorAssumptions, PureKLUFactorization, SparspakFactorization, defaultalg,
-    _typed_copy
+    default_alias_A, _typed_copy
 using ConcreteStructs: @concrete
 using LinearAlgebra: LinearAlgebra, ColumnNorm, Diagonal, Hermitian, QRPivoted,
     Symmetric, Tridiagonal, lmul!, mul!, qr
@@ -482,6 +483,10 @@ function __dual_init(
     )
     (; A, b, u0, p) = prob
     new_A = nodual_value(A)
+    if A isa SMatrix && alg isa Union{AbstractFactorization, DefaultLinearSolver}
+        # The cache uses the vector back-solve and may factor its workspace in place.
+        new_A = Matrix(new_A)
+    end
     new_b = nodual_value(b)
     new_u0 = nodual_value(u0)
 
@@ -551,8 +556,15 @@ function __dual_init(
     # assignments in _solve_direct_dual! (b may be plain Float64 when only A is Dual).
     if _use_direct_dual_solve(alg)
         dual_b_init = eltype(b) <: ForwardDiff.Dual ? b : dual_type.(b)
+        direct_A = if A isa SMatrix
+            Matrix(A)
+        elseif non_partial_cache.alias_A && !default_alias_A(alg, A, b)
+            _typed_copy(A)
+        else
+            A
+        end
         dual_linear_cache_init = __init(
-            LinearProblem(A, dual_b_init), alg;
+            LinearProblem(direct_A, dual_b_init), alg;
             alias, abstol, reltol, maxiters, verbose, Pl, Pr, assumptions, sensealg, kwargs...
         )
     else
@@ -698,11 +710,13 @@ function setA!(dc::DualLinearCache, A)
 end
 
 function sync_A!(dc::DualLinearCache, A)
-    sync_primal_A!(getfield(dc, :linear_cache), A)
+    linear_cache = getfield(dc, :linear_cache)
+    sync_primal_A!(linear_cache, A)
     refresh_A_partials!(dc, A)
     dual_cache = getfield(dc, :dual_linear_cache)
-    if dual_cache !== nothing && get_dual_type(A) !== nothing
-        dual_cache.A = dual_cache.alias_A ? A : _typed_copy(A)
+    if linear_cache.isfresh && dual_cache !== nothing && get_dual_type(A) !== nothing
+        alias_A = dual_cache.alias_A && default_alias_A(dual_cache.alg, A, getfield(dc, :dual_b))
+        dual_cache.A = alias_A ? A : _typed_copy(A)
     end
     setfield!(dc, :A_needs_sync, false)
     return nothing
@@ -710,14 +724,23 @@ end
 
 function sync_primal_A!(linear_cache, A)
     isfresh = linear_cache.isfresh
-    # Reused factors can share the primal matrix's storage. A nested cache
-    # still needs updated Dual coefficients for its own derivative solves.
-    if !isfresh && !(linear_cache isa DualLinearCache)
+    primal_A = linear_cache.A
+    krylov = linear_cache.alg isa AbstractKrylovSubspaceMethod
+    share_A = linear_cache.alias_A && krylov &&
+        A isa typeof(primal_A) && get_dual_type(A) === nothing
+    reuse = !isfresh && !(linear_cache isa DualLinearCache)
+    prop = if reuse && !krylov
+        # Keep the old matrix storage alive for factors that share it.
+        new_A = nodual_value(A)
+        new_A === A ? _typed_copy(new_A) : new_A
+    else
+        share_A || primal_A === A ? A : sync_primal_matrix!(primal_A, A)
+    end
+    if reuse
+        # Changing the operand does not invalidate reusable factors or workspace.
+        setfield!(linear_cache, :A, convert(typeof(primal_A), prop))
         return nothing
     end
-    primal_A = linear_cache.A
-    # Shared primal storage is already current, including immutable matrices.
-    prop = primal_A === A ? primal_A : sync_primal_matrix!(primal_A, A)
     setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
     # The outer solve can take the direct path without solving the nested cache.
     if linear_cache isa DualLinearCache
@@ -737,6 +760,12 @@ function refresh_A_partials!(dc::DualLinearCache, A)
     # Update partials only when A actually carries Duals; otherwise there is
     # nothing to extract and the partials slot may be unallocated.
     if get_dual_type(A) !== nothing
+        if getfield(dc, :partials_A) isa Union{SMatrix, Symmetric, Hermitian, Diagonal, Tridiagonal}
+            partials = partial_vals(A)
+            setfield!(dc, :partials_A, partials)
+            setfield!(dc, :partials_A_list, partials_to_list(partials))
+            return setfield!(dc, :A_partials_valid, true)
+        end
         if scatter_partials!(getfield(dc, :partials_A_list), A)
             # The list is now current, so `partials_A` is never read back; keep
             # its structure valid anyway, since the index arrays are shared.
@@ -798,6 +827,9 @@ function SciMLBase.reinit!(
         p = nothing,
         reuse_precs = false
     )
+    precsisfresh = cache.linear_cache.precsisfresh ||
+        (!reuse_precs && (!isnothing(A) || !isnothing(p)))
+
     if !isnothing(A)
         setA!(cache, A)
     end
@@ -814,8 +846,6 @@ function SciMLBase.reinit!(
         cache.linear_cache.p = nodual_value(p)
     end
 
-    precsisfresh = !reuse_precs && (!isnothing(A) || !isnothing(p))
-    precsisfresh |= cache.linear_cache.precsisfresh
     cache.linear_cache.precsisfresh = precsisfresh
 
     return nothing
@@ -880,6 +910,11 @@ function nodual_value(x::AbstractArray{<:Dual})
     # both the AbstractFloat and the nested-Dual case above, without the scalar
     # read of `first(x)`, which a GPU array disallows.
     return nodual_value!(similar(x, ForwardDiff.valtype(eltype(x))), x)
+end
+function nodual_value(x::Union{Symmetric{<:Dual}, Hermitian{<:Dual}})
+    # With explicit dimensions, similar allocates ordinary backing storage.
+    # The wrapper's indexing still reads the authoritative triangle of x.
+    return nodual_value!(similar(x, ForwardDiff.valtype(eltype(x)), size(x)), x)
 end
 nodual_value!(out, x) = map!(nodual_value, out, x) # Update in-place
 

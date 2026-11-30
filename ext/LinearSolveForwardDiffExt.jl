@@ -71,7 +71,7 @@ const DualAbstractLinearProblem = Union{
     # Cache validity flags for when partials of A or b changes
     A_partials_valid
     b_partials_valid
-    A_needs_sync::Bool # An explicit cache.isfresh = true can follow an in-place edit.
+    A_needs_sync::Bool # Replacing A or setting isfresh = true schedules a refresh.
 
     dual_A
     dual_b
@@ -689,8 +689,11 @@ end
 
 function setA!(dc::DualLinearCache, A)
     A = convert(fieldtype(typeof(dc), :dual_A), A)
-    sync_A!(dc, A)
     setfield!(dc, :dual_A, A)
+    setfield!(dc, :A_partials_valid, false)
+    # Writes through cache.A before the next solve belong to this replacement.
+    dc.isfresh = true
+    dc.precsisfresh = true
     return nothing
 end
 
@@ -709,7 +712,12 @@ function sync_primal_A!(linear_cache, A)
     primal_A = linear_cache.A
     # Shared primal storage is already current, including immutable matrices.
     prop = primal_A === A ? primal_A : sync_primal_matrix!(primal_A, A)
-    return setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
+    setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
+    # The outer solve can take the direct path without solving the nested cache.
+    if linear_cache isa DualLinearCache
+        sync_A!(linear_cache, getfield(linear_cache, :dual_A))
+    end
+    return nothing
 end
 
 sync_primal_matrix!(out, A) = nodual_value!(out, A)

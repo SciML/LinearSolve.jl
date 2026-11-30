@@ -1225,6 +1225,54 @@ end
     end
 end
 
+@testset "Refresh matrix partials while reusing the primal factorization" begin
+    M = [2.0 1.0; 1.0 3.0]
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    @testset "alias_A = $alias_A" for alias_A in (false, true)
+        A = ForwardDiff.Dual.(M, [1.0 0.0; 0.0 0.0])
+        cache = init(LinearProblem(A, b), LUFactorization(); alias = LinearAliasSpecifier(; alias_A))
+        u = solve!(cache).u
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [12 / 25, -4 / 25]
+        factor = cache.cacheval
+
+        cache.A = ForwardDiff.Dual.(M, 0.0)
+        cache.isfresh = false
+        u = solve!(cache).u
+        # With zero matrix partials, dx = [3 -1; -1 2] * [1, 0] / 5.
+        @test ForwardDiff.value.(u) ≈ [1 / 5, 3 / 5]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [3 / 5, -1 / 5]
+        @test cache.cacheval === factor
+    end
+end
+
+@testset "Matrix replacement respects alias_A before solve" begin
+    A = ForwardDiff.Dual.([2.0 1.0; 1.0 3.0], 0.0)
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    @testset "$(nameof(typeof(alg))), alias_A = $alias_A" for alg in (LUFactorization(), KrylovJL_GMRES()), alias_A in (false, true)
+        cache = init(LinearProblem(copy(A), b), alg; alias = LinearAliasSpecifier(; alias_A))
+        solve!(cache)
+        replacement = ForwardDiff.Dual.([5.0 1.0; 1.0 4.0], 0.0)
+        cache.A = replacement
+        @test (cache.A === replacement) == alias_A
+        replacement[1, 1] = 88.0
+        u = solve!(cache).u
+        # The determinants are 19 for the assigned matrix and 351 for the edited one.
+        expected = alias_A ? [2 / 351, 175 / 351] : [2 / 19, 9 / 19]
+        derivative = alias_A ? [4 / 351, -1 / 351] : [4 / 19, -1 / 19]
+        @test ForwardDiff.value.(u) ≈ expected
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ derivative
+
+        replacement[1, 1] = 5.0
+        cache.A = replacement
+        cache.A[1, 1] = ForwardDiff.Dual(6.0, 1.0)
+        u = solve!(cache).u
+        @test ForwardDiff.value(replacement[1, 1]) == (alias_A ? 6.0 : 5.0)
+        # For this edit, det(A) = 23 and db - dA*x = [21/23, 0].
+        @test ForwardDiff.value.(u) ≈ [2 / 23, 11 / 23]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [84 / 529, -21 / 529]
+    end
+end
+
 # https://github.com/SciML/LinearSolve.jl/issues/1315
 @testset "in-place A update plus isfresh refreshes the primal and partials" begin
     Tg = ForwardDiff.Tag{typeof(identity), Float64}

@@ -17,6 +17,12 @@ using Test
     prob_csr = LinearProblem(A_gpu_csr, b_gpu)
     prob_csc = LinearProblem(A_gpu_csc, b_gpu)
 
+    @testset "SuiteSparse KLU rejects CUDA sparse matrices" begin
+        for prob in (prob_csr, prob_csc)
+            @test_throws ArgumentError init(prob, KLUFactorization())
+        end
+    end
+
     A_sym = Float64[
         1 1 0 0
         1 0 0 2

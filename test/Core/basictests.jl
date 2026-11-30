@@ -191,11 +191,13 @@ end
             index_types = Sys.WORD_SIZE == 64 ? (Int32, Int64) : (Int32,)
             for T in (Float32, ComplexF32, Float16, ComplexF16), Ti in index_types
                 As = SparseMatrixCSC{T, Ti}(sparse(T.(sprand(rng, 20, 20, 0.2) + 10I)))
-                bs = rand(rng, T, 20)
+                expected = rand(rng, T, 20)
+                bs = As * expected
                 sol = solve(LinearProblem(As, bs), KLUFactorization())
                 @test SciMLBase.successful_retcode(sol.retcode)
                 @test eltype(sol.u) === T
                 @test norm(As * sol.u - bs) / norm(bs) < sqrt(eps(real(T))) * 10
+                @test sol.u ≈ expected rtol = 4eps(real(T))
 
                 cache_t = init(LinearProblem(As, bs), KLUFactorization())
                 sol1 = solve!(cache_t)
@@ -206,6 +208,7 @@ end
                 sol2 = solve!(cache_t)
                 @test SciMLBase.successful_retcode(sol2.retcode)
                 @test norm(As2 * sol2.u - bs) / norm(bs) < sqrt(eps(real(T))) * 10
+                @test sol2.u ≈ expected / 2 rtol = 4eps(real(T))
             end
 
             A32 = sparse(Float32.(sprand(rng, 20, 20, 0.2) + 10I))
@@ -215,18 +218,20 @@ end
             @test eltype(sol_batch.u) === Float32
             @test norm(A32 * sol_batch.u - B32) / norm(B32) < 1.0f-4
 
-            b32 = rand(rng, Float32, 20)
+            expected32 = rand(rng, Float32, 20)
+            b32 = A32 * expected32
             sol_noreuse = solve(
                 LinearProblem(A32, b32), KLUFactorization(; reuse_symbolic = false)
             )
             @test SciMLBase.successful_retcode(sol_noreuse.retcode)
             @test eltype(sol_noreuse.u) === Float32
             @test norm(A32 * sol_noreuse.u - b32) / norm(b32) < 1.0f-4
+            @test sol_noreuse.u ≈ expected32 rtol = 4eps(Float32)
 
             sol_op = solve(LinearProblem(MatrixOperator(A32), b32), KLUFactorization())
             @test SciMLBase.successful_retcode(sol_op.retcode)
             @test eltype(sol_op.u) === Float32
-            @test sol_op.u ≈ sol_noreuse.u
+            @test sol_op.u ≈ expected32 rtol = 4eps(Float32)
 
             A64 = Float64.(A32)
             sol_mixed = solve(LinearProblem(A64, b32), KLUFactorization())

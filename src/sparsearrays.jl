@@ -462,24 +462,6 @@ else
     end
 end # @static if Base.USE_GPL_LIBS
 
-function LinearSolve.init_cacheval(
-        alg::KLUFactorization, A::AbstractArray, b, u, Pl,
-        Pr,
-        maxiters::Int, abstol, reltol,
-        verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
-    )
-    return nothing
-end
-
-function LinearSolve.init_cacheval(
-        alg::KLUFactorization, A::LinearSolve.GPUArraysCore.AnyGPUArray, b, u,
-        Pl, Pr,
-        maxiters::Int, abstol, reltol,
-        verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
-    )
-    return nothing
-end
-
 const PREALLOCATED_KLU = KLU.KLUFactorization(
     SparseMatrixCSC(
         0, 0, [1], Int[],
@@ -493,14 +475,12 @@ const _KLU_REAL_ELTYPES = Union{Float16, Float32, Float64}
 const _KLU_COMPLEX_ELTYPES = Union{ComplexF16, ComplexF32, ComplexF64}
 
 function LinearSolve.init_cacheval(
-        alg::KLUFactorization, A::AbstractSparseArray{T, Ti}, b, u, Pl, Pr,
+        alg::KLUFactorization, A::AbstractSparseMatrixCSC{T, Ti}, b, u, Pl, Pr,
         maxiters::Int, abstol,
         reltol,
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     ) where {T <: _KLU_REAL_ELTYPES, Ti <: KLU.KLUITypes}
-    if A isa LinearSolve.GPUArraysCore.AnyGPUArray
-        return nothing
-    elseif Ti === Int
+    if Ti === Int
         return PREALLOCATED_KLU
     else
         return KLU.KLUFactorization(
@@ -512,12 +492,11 @@ function LinearSolve.init_cacheval(
 end
 
 function LinearSolve.init_cacheval(
-        alg::KLUFactorization, A::AbstractSparseArray{T, Ti}, b, u, Pl, Pr,
+        alg::KLUFactorization, A::AbstractSparseMatrixCSC{T, Ti}, b, u, Pl, Pr,
         maxiters::Int, abstol,
         reltol,
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     ) where {T <: _KLU_COMPLEX_ELTYPES, Ti <: KLU.KLUITypes}
-    A isa LinearSolve.GPUArraysCore.AnyGPUArray && return nothing
     return KLU.KLUFactorization(
         SparseMatrixCSC{ComplexF64, Ti}(
             0, 0, [one(Ti)], Ti[], ComplexF64[]
@@ -528,13 +507,22 @@ end
 function LinearSolve._check_cacheval_support(alg::KLUFactorization, ::Nothing, A)
     throw(
         ArgumentError(
-            "KLUFactorization only supports sparse CSC matrices with Float16, Float32, " *
+            "KLUFactorization only supports CPU sparse CSC matrices with Float16, Float32, " *
                 "Float64, ComplexF16, ComplexF32, or ComplexF64 elements and Int32 or " *
                 "Int64 indices, got $(typeof(A)). Use `PureKLUFactorization()` for " *
                 "generic element or index types on sparse matrices, or `solve(prob)` to " *
                 "select a compatible algorithm automatically."
         )
     )
+end
+
+function LinearSolve.__init_u0_from_Ab(::KLUFactorization, A, b)
+    if eltype(A) <: Complex && eltype(b) <: Real
+        u0 = similar(b, Complex{eltype(b)}, size(A, 2), size(b)[2:end]...)
+        fill!(u0, false)
+        return u0
+    end
+    return LinearSolve.__init_u0_from_Ab(A, b)
 end
 
 # AbstractSciMLOperator handling for sparse factorizations
@@ -600,12 +588,14 @@ function LinearSolve.init_cacheval(
 end
 
 function _klu_ldiv!(u, F::KLU.AbstractKLUFactorization{Tv}, b) where {Tv}
+    # KLU uses the row count as the leading dimension.
     if (u isa StridedVecOrMat{Tv} || (Tv <: Real && u isa StridedVecOrMat{ComplexF64})) &&
-            b isa StridedVecOrMat
+            b isa StridedVecOrMat && stride(u, 1) == 1 &&
+            (u isa AbstractVector || stride(u, 2) == size(u, 1))
         return ldiv!(u, F, b)
     end
     Tbuf = (Tv <: Complex || eltype(b) <: Complex) ? ComplexF64 : Tv
-    buf = similar(b, Tbuf)
+    buf = Array{Tbuf}(undef, size(b))
     copyto!(buf, b)
     ldiv!(F, buf)
     copyto!(u, buf)

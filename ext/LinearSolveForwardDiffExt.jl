@@ -3,10 +3,12 @@ module LinearSolveForwardDiffExt
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, __init, LinearVerbosity,
     DefaultLinearSolver, GenericLUFactorization, LinearSolveAdjoint,
     OperatorAssumptions, PureKLUFactorization, SparspakFactorization, defaultalg,
-    default_alias_A
+    _typed_copy
 using ConcreteStructs: @concrete
-using LinearAlgebra: LinearAlgebra, ColumnNorm, QRPivoted, lmul!, mul!, qr
+using LinearAlgebra: LinearAlgebra, ColumnNorm, Diagonal, Hermitian, QRPivoted,
+    Symmetric, Tridiagonal, lmul!, mul!, qr
 using SparseArrays: SparseArrays, SparseMatrixCSC, nonzeros
+using StaticArraysCore: SMatrix
 using ForwardDiff: ForwardDiff, Dual, Partials
 using SciMLBase: SciMLBase, LinearAliasSpecifier, LinearProblem, init, solve, solve!
 using SciMLOperators: issquare
@@ -69,6 +71,7 @@ const DualAbstractLinearProblem = Union{
     # Cache validity flags for when partials of A or b changes
     A_partials_valid
     b_partials_valid
+    A_needs_sync::Bool # An explicit cache.isfresh = true can follow an in-place edit.
 
     dual_A
     dual_b
@@ -571,7 +574,8 @@ function __dual_init(
         similar(new_b),                # primal_b_cache
         true,  # Cache is initially valid
         true,
-        A,
+        false,
+        non_partial_cache.alias_A ? A : _typed_copy(A),
         b,
         dual_u_init,
         dual_linear_cache_init
@@ -602,15 +606,13 @@ function SciMLBase.solve!(
         DT <:
         ForwardDiff.Dual,
     }
-    # An in-place write through cache.A can leave the primal and partials stale.
     linear_cache = getfield(cache, :linear_cache)
-    if linear_cache.isfresh
-        A = getfield(cache, :dual_A)
+    # The inner cache also starts fresh at init, when its matrix is already current.
+    if getfield(cache, :A_needs_sync)
         # The matrix setter also invalidates the preconditioners.
         precsisfresh = linear_cache.precsisfresh
-        sync_primal_A!(linear_cache, A)
+        sync_A!(cache, getfield(cache, :dual_A))
         linear_cache.precsisfresh = precsisfresh
-        refresh_A_partials!(cache, A)
     end
 
     # Check if this algorithm can work directly with Duals (e.g., GenericLUFactorization)
@@ -648,8 +650,6 @@ end
 function _solve_direct_dual!(
         cache::DualLinearCache{DT}, alg, args...; kwargs...
     ) where {DT <: ForwardDiff.Dual}
-    # Get the dual A and b
-    dual_A = getfield(cache, :dual_A)
     dual_b = getfield(cache, :dual_b)
 
     # When only A carries duals, b is a plain array — promote it so the
@@ -662,11 +662,6 @@ function _solve_direct_dual!(
     linear_cache = getfield(cache, :linear_cache)
     dual_cache = getfield(cache, :dual_linear_cache)
 
-    # Update A (and trigger re-factorisation) when the outer primal cache signals
-    # that A has changed via its isfresh flag, which is set by setA!.
-    if linear_cache.isfresh
-        dual_cache.A = default_alias_A(alg, dual_A, dual_b) ? dual_A : copy(dual_A)
-    end
     dual_cache.b .= dual_b
 
     # solve! on the regular LinearCache directly with the dual values (bypasses ForwardDiff extension)
@@ -693,16 +688,34 @@ function _solve_direct_dual!(
 end
 
 function setA!(dc::DualLinearCache, A)
-    sync_primal_A!(getfield(dc, :linear_cache), A)
+    A = convert(fieldtype(typeof(dc), :dual_A), A)
+    sync_A!(dc, A)
     setfield!(dc, :dual_A, A)
-    return refresh_A_partials!(dc, A)
+    return nothing
+end
+
+function sync_A!(dc::DualLinearCache, A)
+    sync_primal_A!(getfield(dc, :linear_cache), A)
+    refresh_A_partials!(dc, A)
+    dual_cache = getfield(dc, :dual_linear_cache)
+    if dual_cache !== nothing && get_dual_type(A) !== nothing
+        dual_cache.A = dual_cache.alias_A ? A : _typed_copy(A)
+    end
+    setfield!(dc, :A_needs_sync, false)
+    return nothing
 end
 
 function sync_primal_A!(linear_cache, A)
     primal_A = linear_cache.A
     # Shared primal storage is already current, including immutable matrices.
-    prop = primal_A === A ? primal_A : nodual_value!(primal_A, A)
+    prop = primal_A === A ? primal_A : sync_primal_matrix!(primal_A, A)
     return setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
+end
+
+sync_primal_matrix!(out, A) = nodual_value!(out, A)
+sync_primal_matrix!(::SMatrix, A) = nodual_value(A)
+function sync_primal_matrix!(out::Union{Symmetric, Hermitian, Diagonal, Tridiagonal}, A)
+    return copyto!(out, nodual_value(A))
 end
 
 function refresh_A_partials!(dc::DualLinearCache, A)
@@ -786,11 +799,8 @@ function SciMLBase.reinit!(
         cache.linear_cache.p = nodual_value(p)
     end
 
-    isfresh = !isnothing(A)
-    precsisfresh = !reuse_precs && (isfresh || !isnothing(p))
-    isfresh |= cache.linear_cache.isfresh
+    precsisfresh = !reuse_precs && (!isnothing(A) || !isnothing(p))
     precsisfresh |= cache.linear_cache.precsisfresh
-    cache.linear_cache.isfresh = true
     cache.linear_cache.precsisfresh = precsisfresh
 
     return nothing
@@ -806,6 +816,9 @@ function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
         setu!(dc, val)
     elseif sym === :p
         setproperty!(dc.linear_cache, :p, nodual_value(val))
+    elseif sym === :isfresh
+        setproperty!(dc.linear_cache, :isfresh, val)
+        setfield!(dc, :A_needs_sync, dc.linear_cache.isfresh)
     elseif hasfield(DualLinearCache, sym)
         setfield!(dc, sym, val)
     elseif hasfield(LinearSolve.LinearCache, sym)

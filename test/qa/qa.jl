@@ -154,7 +154,7 @@ linearsolve_internal_accesses = (
     :is_cusparse_csc, :is_cusparse_csr, :is_underdetermined, :issparsematrix,
     :issparsematrixcsc, :make_SparseMatrixCSC, :makeempty_SparseMatrixCSC,
     :pattern_changed, Symbol("reduce_operand!"), :sparse_colpivqr_factorize,
-    Symbol("update_tolerances_internal!"), :use_klulike_sparse_structure, :useblis,
+    :_typed_copy, Symbol("update_tolerances_internal!"), :use_klulike_sparse_structure, :useblis,
     :usecuda, :usemetal, :userecursivefactorization,
     # LinearSolve.SupernodalLU
     :PANEL_BLAS_MIN_NP, :SupernodalLUFactor, :_costabs, Symbol("_panel_ldiv!"),

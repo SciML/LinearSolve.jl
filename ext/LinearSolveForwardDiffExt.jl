@@ -689,7 +689,7 @@ end
 
 function setA!(dc::DualLinearCache, A)
     A = convert(fieldtype(typeof(dc), :dual_A), A)
-    setfield!(dc, :dual_A, A)
+    setfield!(dc, :dual_A, dc.linear_cache.alias_A ? A : _typed_copy(A))
     setfield!(dc, :A_partials_valid, false)
     # Writes through cache.A before the next solve belong to this replacement.
     dc.isfresh = true
@@ -709,12 +709,19 @@ function sync_A!(dc::DualLinearCache, A)
 end
 
 function sync_primal_A!(linear_cache, A)
+    isfresh = linear_cache.isfresh
+    # Reused factors can share the primal matrix's storage. A nested cache
+    # still needs updated Dual coefficients for its own derivative solves.
+    if !isfresh && !(linear_cache isa DualLinearCache)
+        return nothing
+    end
     primal_A = linear_cache.A
     # Shared primal storage is already current, including immutable matrices.
     prop = primal_A === A ? primal_A : sync_primal_matrix!(primal_A, A)
     setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
     # The outer solve can take the direct path without solving the nested cache.
     if linear_cache isa DualLinearCache
+        linear_cache.isfresh = isfresh
         sync_A!(linear_cache, getfield(linear_cache, :dual_A))
     end
     return nothing
@@ -826,7 +833,7 @@ function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
         setproperty!(dc.linear_cache, :p, nodual_value(val))
     elseif sym === :isfresh
         setproperty!(dc.linear_cache, :isfresh, val)
-        setfield!(dc, :A_needs_sync, dc.linear_cache.isfresh)
+        dc.linear_cache.isfresh && setfield!(dc, :A_needs_sync, true)
     elseif hasfield(DualLinearCache, sym)
         setfield!(dc, sym, val)
     elseif hasfield(LinearSolve.LinearCache, sym)

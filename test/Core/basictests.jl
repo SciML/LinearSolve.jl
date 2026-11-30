@@ -499,10 +499,17 @@ end
     end
 
     @testset "FastQRFactorization refactor with column pivoting ($T)" for T in (Float64, ComplexF64)
-        A1 = T[1 4; 0 1; 0 0]
-        b1 = T[9, 2, 0]
-        A2 = T[0 1; 0 0; 0 0]
-        b2 = T[1, 0, 0]
+        if T === ComplexF64
+            A1 = T[1 - im 4 + im; 0 1 + im; 0 0]
+            b1 = T[10 + 2im, 2 + 2im, 0]
+            A2 = T[0 1 + im; 0 0; 0 0]
+            b2 = T[3 - im, 0, 0]
+        else
+            A1 = T[1 4; 0 1; 0 0]
+            b1 = T[9, 2, 0]
+            A2 = T[0 1; 0 0; 0 0]
+            b2 = T[1, 0, 0]
+        end
 
         cache = init(LinearProblem(A1, b1), FastQRFactorization(ColumnNorm()))
         solve!(cache)
@@ -510,8 +517,12 @@ end
         cache.b = b2
         x = solve!(cache).u
 
-        expected = qr(A2, ColumnNorm()) \ b2
+        expected = qr(copy(A2), ColumnNorm()) \ b2
         @test x ≈ expected
+        if T === ComplexF64
+            # The minimum-norm solution sets x₁ = 0 and solves (1 + im) * x₂ = 3 - im.
+            @test x ≈ T[0, 1 - 2im]
+        end
         @test norm(A2 * x - b2) ≈ norm(A2 * expected - b2) atol = eps(real(T))
     end
 
@@ -530,12 +541,48 @@ end
             @test sol.u ≈ expected
         end
 
+        @testset "Noncontiguous rows on refactor" begin
+            P = [1.0 4; 0 1; 0 0]
+            Q = [1.0 4; 2 5; 3 6; 4 7; 5 8]
+            Q_original = copy(Q)
+            A_initial = @view P[1:1:3, 1:2]
+            cache = init(
+                LinearProblem(A_initial, [9.0, 2, 0]), alg;
+                alias = LinearAliasSpecifier(alias_A = true),
+            )
+            solve!(cache)
+
+            cache.A = @view Q[1:2:5, 1:2]
+            @test_throws ArgumentError solve!(cache)
+            @test Q == Q_original
+        end
+
+        @testset "Noncontiguous rows at init" begin
+            parent = ones(5, 2)
+            A_view = @view parent[1:2:5, :]
+            prob = LinearProblem(A_view, ones(3))
+            alias = LinearAliasSpecifier(alias_A = true)
+            @test_throws ArgumentError init(prob, alg; alias)
+            @test_throws ArgumentError init(prob, FastQRFactorization(); alias)
+        end
+
         @testset "Zero-row system" begin
             A_empty = zeros(0, 2)
             rhs = Float64[]
             expected = qr(A_empty, ColumnNorm()) \ rhs
             sol = solve(LinearProblem(A_empty, rhs; u0 = ones(2)), alg)
             @test sol.u == expected
+            @test_throws DimensionMismatch solve(LinearProblem(A_empty, [1.0]), alg)
+            @test_throws DimensionMismatch solve(LinearProblem(A_empty, rhs; u0 = ones(3)), alg)
+        end
+
+        @testset "Mismatched dimensions" begin
+            A_wide = [1.0 0 2; 0 1 0]
+            @test_throws DimensionMismatch solve(LinearProblem(A_wide, [1.0]), alg)
+            A_tall = [1.0 0; 0 1; 0 0]
+            @test_throws DimensionMismatch solve(
+                LinearProblem(A_tall, [1.0, 2, 0]; u0 = ones(3)), alg
+            )
         end
 
         @testset "Workspace resizing" begin

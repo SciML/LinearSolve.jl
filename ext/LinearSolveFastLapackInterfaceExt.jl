@@ -50,11 +50,21 @@ function SciMLBase.solve!(
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
 end
 
+function _check_fastqr_layout(A)
+    if !(A isa StridedMatrix) || stride(A, 1) != 1 ||
+            (!isempty(A) && stride(A, 2) < size(A, 1))
+        throw(ArgumentError("FastQRFactorization requires column-major storage with contiguous columns"))
+    end
+    Base.require_one_based_indexing(A)
+    return nothing
+end
+
 function LinearSolve.init_cacheval(
         alg::FastQRFactorization{NoPivot}, A::AbstractMatrix, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    _check_fastqr_layout(A)
     ws = QRWYWs(A; blocksize = alg.blocksize)
     return WorkspaceAndFactors(
         ws,
@@ -67,6 +77,7 @@ function LinearSolve.init_cacheval(
         assumptions::OperatorAssumptions
     )
     A = convert(AbstractMatrix, A)
+    _check_fastqr_layout(A)
     ws = QRPivotedWs(A)
     return WorkspaceAndFactors(ws, LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt))
 end
@@ -87,11 +98,20 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::FastQRFactorization{P};
         kwargs...
     ) where {P}
-    A = cache.A
-    A = convert(AbstractMatrix, A)
-    zero_rows = P === ColumnNorm && iszero(size(A, 1))
+    A = convert(AbstractMatrix, cache.A)
+    m, n = size(A)
+    b, u = cache.b, cache.u
+    if P === ColumnNorm
+        size(b, 1) == m ||
+            throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $m"))
+        expected_size = (n, Base.tail(size(b))...)
+        size(u) == expected_size ||
+            throw(DimensionMismatch("solution has size $(size(u)), expected $expected_size"))
+    end
+    zero_rows = P === ColumnNorm && iszero(m)
     ws_and_fact = LinearSolve.@get_cacheval(cache, :FastQRFactorization)
     if cache.isfresh
+        _check_fastqr_layout(A)
         if P === NoPivot
             @set! ws_and_fact.factors = LinearAlgebra.QRCompactWY(
                 LAPACK.geqrt!(
@@ -101,7 +121,6 @@ function SciMLBase.solve!(
             )
         else
             ws = ws_and_fact.workspace
-            m, n = size(A)
             if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
                 resize!(ws, A)
             end
@@ -118,9 +137,9 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
     y = if zero_rows
-        fill!(cache.u, zero(eltype(cache.u)))
+        fill!(u, zero(eltype(u)))
     else
-        ldiv!(cache.u, cache.cacheval.factors, cache.b)
+        ldiv!(u, cache.cacheval.factors, b)
     end
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
 end

@@ -48,7 +48,7 @@ end
             for adj in (false, true)
                 x = T[1, 2, 3]
                 expected = (adj ? F.Q' : F.Q) * x
-                LinearSolve._certified_qmul!(F, x, Val(adj))
+                LinearSolve._certified_qmul!(F.Q, x, Val(adj))
                 @test x ≈ expected
             end
 
@@ -60,6 +60,7 @@ end
                 end
                 b = B * T[1, 2, 3]
                 cache = init(LinearProblem(B, b), CertifiedLUQR())
+                qr_q, cod_q = cache.cacheval.qr_q, cache.cacheval.cod_q
                 sol = solve!(cache)
                 @test sol.retcode == ReturnCode.Success
                 @test sol.stats.numerical_rank == rank
@@ -70,6 +71,14 @@ end
                 sol = solve!(cache)
                 @test sol.retcode == ReturnCode.Success
                 @test sol.u ≈ 2 .* (pinv(B) * b)
+                @test certified_warm_solve_allocations(cache) == 0
+
+                cache.A = 2 .* B
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ pinv(B) * b
+                @test cache.cacheval.qr_q === qr_q
+                @test cache.cacheval.cod_q === cod_q
                 @test certified_warm_solve_allocations(cache) == 0
             end
         end

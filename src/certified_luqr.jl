@@ -48,10 +48,12 @@ end
 needs_concrete_A(::CertifiedLUQR) = true
 update_tolerances_internal!(cache, ::CertifiedLUQR, abstol, reltol) = nothing
 
-mutable struct CertifiedLUQRCache{L, Q, C, V, T}
+mutable struct CertifiedLUQRCache{L, Q, C, PQ, CQ, V, T}
     lu::L
     qr::Q
     cod::C
+    qr_q::PQ
+    cod_q::CQ
     reference::V
     rhs::V
     correction::V
@@ -95,7 +97,8 @@ function init_cacheval(
     cod = LinearAlgebra.QR(zeros(T, n, n), zeros(T, n))
     reference = alg.reference === :u0 ? Vector(u) : zeros(T, n)
     return CertifiedLUQRCache(
-        lu_cache, qr_cache, cod, reference, zeros(T, n), zeros(T, n), zeros(T, n),
+        lu_cache, qr_cache, cod, qr_cache.Q, cod.Q, reference,
+        zeros(T, n), zeros(T, n), zeros(T, n),
         pivot_tol, rank_tol, zero(RT), 0, RT(Inf), false
     )
 end
@@ -140,19 +143,20 @@ end
 
 # Select stdlib's generic reflector application to avoid the temporary LAPACK
 # work arrays allocated by its strided-vector specialization.
-function _certified_qmul!(F, x, ::Val{false})
-    Q = F.Q
+# Cache the Q wrappers at initialization: constructing F.Q allocates on Julia 1.10.
+# They share the factor and coefficient arrays updated during refactorization.
+function _certified_qmul!(Q, x, ::Val{false})
     return invoke(LinearAlgebra.lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
 end
-function _certified_qmul!(F, x, ::Val{true})
-    Q = adjoint(F.Q)
+function _certified_qmul!(Q, x, ::Val{true})
+    Q = adjoint(Q)
     return invoke(LinearAlgebra.lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
 end
 
 function _certified_qr_solve!(cv, A, b, u)
     mul!(cv.rhs, A, cv.reference)
     @. cv.rhs = b - cv.rhs
-    _certified_qmul!(cv.qr, cv.rhs, Val(true))
+    _certified_qmul!(cv.qr_q, cv.rhs, Val(true))
     r = cv.numerical_rank
     fill!(cv.correction, 0)
     copyto!(cv.correction, 1, cv.rhs, 1, r)
@@ -160,7 +164,7 @@ function _certified_qr_solve!(cv, A, b, u)
         adjoint(UpperTriangular(view(cv.cod.factors, 1:r, 1:r))),
         view(cv.correction, 1:r)
     )
-    _certified_qmul!(cv.cod, cv.correction, Val(false))
+    _certified_qmul!(cv.cod_q, cv.correction, Val(false))
     for i in eachindex(u)
         u[cv.qr.jpvt[i]] = cv.reference[cv.qr.jpvt[i]] + cv.correction[i]
     end

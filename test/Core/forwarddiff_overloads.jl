@@ -436,6 +436,27 @@ prob = LinearProblem(sparse(A), b)
         f(p) = solve(LinearProblem(p[1] .* As, b), alg).u
         @test ForwardDiff.jacobian(f, [2.0]) ≈ reshape(-(Matrix(As) \ b) / 4, :, 1)
     end
+
+    Adense = Matrix(As)
+    scale = 2.0
+    Adual = sparse(ForwardDiff.Dual.(scale .* Adense, Adense))
+    updated_rhs = [4.0, -1.0, 2.0]
+    for (alias, expected_rhs) in (
+            (LinearAliasSpecifier(), updated_rhs),
+            (LinearAliasSpecifier(alias_b = true), updated_rhs),
+            (LinearAliasSpecifier(alias_b = false), rhs),
+        )
+        b = copy(rhs)
+        cache = init(LinearProblem(copy(Adual), b), alg; alias)
+        solve!(cache)
+        b .= updated_rhs
+        u = solve!(cache).u
+        Avals = scale .* Adense
+        expected_u = Avals \ expected_rhs
+        expected_tangent = -(Avals \ (Adense * expected_u))
+        @test ForwardDiff.value.(u) ≈ expected_u
+        @test [ForwardDiff.partials(ui, 1) for ui in u] ≈ expected_tangent
+    end
 end
 
 # Test that solve still works correctly with GenericLUFactorization

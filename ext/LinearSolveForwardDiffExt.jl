@@ -422,14 +422,28 @@ end
 # The special handling for GenericLUFactorization is now done in solve! instead.
 # This ensures init always returns DualLinearCache for type stability.
 
-# Keep native Dual arithmetic when both operands carry Duals, even when their
-# tags or nesting differ. One-sided problems use the split cache.
+function sparspak_native_cache(A, b, u0)
+    TA, Tb = eltype(A), eltype(b)
+    TA <: Dual && Tb <: Dual && return true
+    isnothing(u0) || (u0 isa AbstractVector && ArrayInterface.can_setindex(u0)) || return false
+
+    # Sparspak copies b into u and triangularsolve! requires u to have the
+    # factorization's element type. Native init promotes integer arrays first.
+    integer = Union{Integer, Complex{<:Integer}}
+    Tu = isnothing(u0) ? Tb : eltype(u0)
+    factor_type = TA <: integer ? promote_type(TA, Tb) : TA
+    solution_type = Tu <: integer ? promote_type(TA, Tb) : Tu
+    return factor_type === solution_type && factor_type <: Union{Dual, Complex{<:Dual}}
+end
+
 function SciMLBase.init(prob::DualAbstractLinearProblem, alg::SparspakFactorization, args...; kwargs...)
-    if get_dual_type(prob.A) !== nothing && get_dual_type(prob.b) !== nothing
+    if sparspak_native_cache(prob.A, prob.b, prob.u0)
         return __init(prob, alg, args...; kwargs...)
     end
     return __dual_init(prob, alg, args...; kwargs...)
 end
+
+sparspak_dual_type(::Type{Dual{T, V, N}}, ::Type{W}) where {T, V, N, W} = Dual{T, W, N}
 
 # Duals only in b (A is primal): route PureKLU to a plain LinearCache and solve natively.
 # PureKLU's mixed-type `ldiv!` (primal KLU factor against a Dual RHS, from PureKLUForwardDiffExt)
@@ -500,6 +514,7 @@ function __dual_init(
         kwargs...
     )
     (; A, b, u0, p) = prob
+    dual_type = something(get_dual_type(A), get_dual_type(b))
     new_A = nodual_value(A)
     new_b = nodual_value(b)
     new_u0 = nodual_value(u0)
@@ -508,9 +523,10 @@ function __dual_init(
 
     if alg isa SparspakFactorization
         rhs_type = promote_type(eltype(new_A), eltype(new_b))
-        if ∂_A === nothing && eltype(new_A) <: AbstractFloat && rhs_type <: AbstractFloat
-            new_A = convert(AbstractArray{rhs_type}, new_A)
-        end
+        rhs_type <: Real || throw(ArgumentError("the Sparspak ForwardDiff split cache requires a real working scalar type"))
+        new_A = convert(AbstractArray{rhs_type}, new_A)
+        new_u0 = isnothing(new_u0) ? nothing : convert(AbstractArray{rhs_type}, new_u0)
+        dual_type = sparspak_dual_type(dual_type, rhs_type)
         if eltype(new_b) !== rhs_type || !ArrayInterface.can_setindex(new_b)
             new_b = copyto!(similar(new_b, rhs_type), new_b)
         end
@@ -522,12 +538,6 @@ function __dual_init(
     new_p = alg isa SparspakFactorization ? p : nodual_value(p)
     primal_prob = LinearProblem{SciMLBase.isinplace(prob)}(new_A, new_b, new_p; u0 = new_u0)
 
-    if get_dual_type(prob.A) !== nothing
-        dual_type = get_dual_type(prob.A)
-    elseif get_dual_type(prob.b) !== nothing
-        dual_type = get_dual_type(prob.b)
-    end
-
     non_partial_cache = init(
         primal_prob, alg, args...;
         alias = alias, abstol = abstol, reltol = reltol,
@@ -536,7 +546,7 @@ function __dual_init(
     )
 
     if alg isa SparspakFactorization
-        if ∂_A === nothing
+        if ∂_A === nothing && new_A === A
             A = non_partial_cache.A
         elseif !non_partial_cache.alias_A
             A = copy(A)
@@ -592,14 +602,11 @@ function __dual_init(
 
     # Use b for restructuring if sizes match (square system), otherwise use u (non-square)
     # This preserves ComponentArray structure from b when possible
-    dual_u_init = if alg isa SparspakFactorization &&
-            u0 isa AbstractArray{dual_type} && ArrayInterface.can_setindex(u0)
-        u0
-    else
-        dual_u = zeros(dual_type, length(non_partial_cache.u))
-        template = length(dual_u) == length(b) ? b : non_partial_cache.u
-        u = ArrayInterface.restructure(template, dual_u)
-        alg isa SparspakFactorization && !ArrayInterface.can_setindex(u) ? dual_u : u
+    dual_u = zeros(dual_type, length(non_partial_cache.u))
+    template = length(dual_u) == length(b) ? b : non_partial_cache.u
+    dual_u_init = ArrayInterface.restructure(template, dual_u)
+    if alg isa SparspakFactorization && !ArrayInterface.can_setindex(dual_u_init)
+        dual_u_init = dual_u
     end
 
     # For algorithms taking the direct Dual path, use __init to create a regular LinearCache
@@ -669,14 +676,14 @@ function SciMLBase.solve!(
     # Only worthwhile when A itself carries duals: with duals just in b, the split
     # path (one primal factorization + partials back-solves) is strictly cheaper
     # than factorizing in dual arithmetic.
-    if _use_direct_dual_solve(getfield(cache, :linear_cache).alg) &&
+    cache_alg = getfield(cache, :linear_cache).alg
+    if _use_direct_dual_solve(cache_alg) &&
             get_dual_type(getfield(cache, :dual_A)) !== nothing
         return _solve_direct_dual!(cache, alg, args...; kwargs...)
     end
 
-    primal_sol = linearsolve_forwarddiff_solve!(
-        cache::DualLinearCache, getfield(cache, :linear_cache).alg, args...; kwargs...
-    )
+    primal_alg = cache_alg isa SparspakFactorization && alg isa SparspakFactorization ? alg : cache_alg
+    primal_sol = linearsolve_forwarddiff_solve!(cache, primal_alg, args...; kwargs...)
 
     # Construct dual solution from primal solution and partials
     dual_sol = linearsolve_dual_solution(getfield(cache, :linear_cache).u, getfield(cache, :rhs_list), cache)
@@ -745,7 +752,7 @@ end
 
 function setA!(dc::DualLinearCache, A)
     if dc.linear_cache.alg isa SparspakFactorization
-        if dc.partials_A === nothing
+        if dc.partials_A === nothing && typeof(dc.A) === typeof(dc.linear_cache.A)
             dc.linear_cache.A = A
             return setfield!(dc, :dual_A, dc.linear_cache.A)
         end

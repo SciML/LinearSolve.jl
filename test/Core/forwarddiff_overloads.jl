@@ -442,7 +442,7 @@ prob = LinearProblem(sparse(A), b)
     @testset "RHS alias_b = $alias_b" for alias_b in (true, nothing, false)
         b = copy(rhs)
         initial = Matrix(A) \ b
-        prob = LinearProblem(A, b; u0 = zeros(eltype(A), length(b)))
+        prob = LinearProblem(A, b)
         cache = init(prob, alg; alias = LinearAliasSpecifier(; alias_b))
 
         u = solve!(cache).u
@@ -621,7 +621,7 @@ end
     end
 
     @testset "Unsupported adjoint on a nonsymmetric matrix" begin
-        cache = init(LinearProblem(A_dual, copy(rhs); u0 = zeros(D, 2)), alg)
+        cache = init(LinearProblem(A_dual, copy(rhs)), alg)
         forward = Matrix(A_dual) \ rhs
         transposed = adjoint(Matrix(A_dual)) \ rhs
         @test !dual_isapprox(forward, transposed; rtol = 1.0e-9)
@@ -634,6 +634,98 @@ end
         @test dual_isapprox(
             solve(LinearProblem(A, b_dual), alg).u, Matrix{Float64}(A) \ b_dual; rtol = 1.0e-9
         )
+    end
+end
+
+@testset "SparspakFactorization native cache compatibility" begin
+    alg = SparspakFactorization()
+    @testset "Rational Dual payload" begin
+        A = sparse([ForwardDiff.Dual(1 // 2, 1 // 1);;])
+        u0 = zeros(eltype(A), 1)
+        u = only(solve(LinearProblem(A, [1 // 1]; u0), alg).u)
+        @test ForwardDiff.value(u) === 2 // 1
+        @test ForwardDiff.partials(u, 1) === -4 // 1
+    end
+
+    @testset "Native integer promotion" begin
+        A = ForwardDiff.Dual(2.0, 1.0) .* sparse([2.0 1.0; 0.0 3.0])
+        @test init(LinearProblem(A, [typemax(Int), 2]), alg) isa LinearSolve.LinearCache
+        b = ForwardDiff.Dual.([1.0, 2.0], (1.0, -1.0))
+        @test init(LinearProblem(sparse([2 1; 0 3]), b), alg) isa LinearSolve.LinearCache
+    end
+
+    @testset "Supplied options and aliased matrix" begin
+        d = ForwardDiff.Dual
+        A = sparse([d(2.0, 1.0) d(1.0, 0.0); d(0.0, 0.0) d(3.0, 0.0)])
+        b = [1.0, 2.0]
+        u0 = zeros(eltype(A), length(b))
+        cache = init(LinearProblem(A, b; u0), alg; alias = LinearAliasSpecifier(alias_A = true))
+        @test cache isa LinearSolve.LinearCache
+        @test cache.A === A
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ b; rtol = 1.0e-9)
+
+        factorization = cache.cacheval
+        A[1, 1] = ForwardDiff.Dual(4.0, 2.0)
+        cache.isfresh = true
+        u = solve!(cache, SparspakFactorization(reuse_symbolic = false)).u
+        @test cache.cacheval !== factorization
+        @test dual_isapprox(u, Matrix(A) \ b; rtol = 1.0e-9)
+    end
+end
+
+@testset "SparspakFactorization split precision and aliasing" begin
+    alg = SparspakFactorization()
+    A = sparse([2.0 1.0; 0.0 3.0])
+    b = [1.0, 2.0]
+    A_dual32 = ForwardDiff.Dual(2.0f0, 1.0f0) .* Float32.(A)
+    b_dual32 = ForwardDiff.Dual.(Float32.(b), (1.0f0, -1.0f0))
+    D64 = typeof(ForwardDiff.Dual(0.0, 0.0))
+
+    @testset "Mixed Dual matrix, explicit u0 = $supplied" for supplied in (false, true)
+        u0 = supplied ? zeros(eltype(A_dual32), length(b)) : nothing
+        cache = init(LinearProblem(A_dual32, b; u0), alg)
+        u = solve!(cache).u
+        if supplied
+            @test cache isa LinearSolve.LinearCache
+            @test eltype(u) === eltype(A_dual32)
+            @test dual_isapprox(u, Matrix(A_dual32) \ Float32.(b); rtol = 1.0e-6)
+        else
+            @test eltype(u) === D64
+            @test dual_isapprox(u, Matrix{D64}(A_dual32) \ b; rtol = 1.0e-9)
+        end
+    end
+
+    @testset "Mixed Dual RHS, explicit u0 = $supplied" for supplied in (false, true)
+        u0 = supplied ? zeros(eltype(b_dual32), length(b)) : nothing
+        u = solve(LinearProblem(A, b_dual32; u0), alg).u
+        @test eltype(u) === D64
+        @test dual_isapprox(u, Matrix(A) \ convert(Vector{D64}, b_dual32); rtol = 1.0e-9)
+    end
+
+    @testset "Refresh promoted matrix from aliased storage" begin
+        A32 = Float32.(A)
+        b_dual = ForwardDiff.Dual.(b, (1.0, -1.0))
+        cache = init(LinearProblem(A32, b_dual), alg; alias = LinearAliasSpecifier(alias_A = true))
+        @test cache.A === A32
+        solve!(cache)
+        A32[1, 1] = 4.0f0
+        cache.isfresh = true
+        @test dual_isapprox(solve!(cache).u, Matrix{Float64}(A32) \ b_dual; rtol = 1.0e-9)
+    end
+
+    @testset "Reinitialize with a static RHS on the split path" begin
+        A_dual = ForwardDiff.Dual(2.0, 1.0) .* A
+        cache = init(LinearProblem(A_dual, SVector{2}(b)), alg)
+        initial = solve!(cache).u
+        @test dual_isapprox(initial, Matrix(A_dual) \ b; rtol = 1.0e-9)
+        newb = SVector(2.0, 3.0)
+        reinit!(cache; b = newb, u = zeros(D64, 2))
+        @test dual_isapprox(solve!(cache).u, Matrix(A_dual) \ collect(newb); rtol = 1.0e-9)
+        factorization = cache.cacheval
+        cache.isfresh = true
+        u = solve!(cache, SparspakFactorization(reuse_symbolic = false)).u
+        @test cache.cacheval !== factorization
+        @test dual_isapprox(u, Matrix(A_dual) \ collect(newb); rtol = 1.0e-9)
     end
 end
 

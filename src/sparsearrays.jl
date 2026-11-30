@@ -75,8 +75,12 @@ function _wrapped_sparse_uses_spqr(A::_WrappedSparseMatrixCSC)
         eltype(rowvals(parent(A))) <: Union{Int32, Int64}
 end
 
-function _wrapped_sparse_qr(A::_WrappedSparseMatrixCSC, pivot; prototype = false)
+function _wrapped_sparse_qr(A::_WrappedSparseMatrixCSC, alg::QRFactorization; prototype = false)
     use_spqr = _wrapped_sparse_uses_spqr(A)
+    if !use_spqr && !prototype && VERSION < v"1.11" && !alg.inplace
+        # The out-of-place wrapper path on Julia 1.10 already uses generic QR.
+        return qr(A, alg.pivot)
+    end
     W = if prototype
         _wrapped_sparse_prototype(A)
     elseif use_spqr && !isempty(A) && is_underdetermined(A)
@@ -87,7 +91,22 @@ function _wrapped_sparse_qr(A::_WrappedSparseMatrixCSC, pivot; prototype = false
     end
     # The same qr call for the prototype tracks the stdlib's precision promotion.
     # qr! with an explicit pivot uses generic QR on the private CSC copy.
-    return use_spqr && !isempty(W) ? qr(W) : qr!(float(W), pivot)
+    use_spqr && !isempty(W) && return qr(W)
+    F = qr!(float(W), alg.pivot)
+    if !prototype && !isempty(W)
+        n = min(size(F)...)
+        dmin, dmax = extrema(abs(F.factors[i, i]) for i in 1:n)
+        if !(dmax isa AbstractFloat && isfinite(dmax) && dmin > n * eps(typeof(dmax)) * dmax)
+            throw(ArgumentError("generic wrapped sparse QR requires full numerical rank"))
+        end
+    end
+    return F
+end
+
+function _check_wrapped_qr_dimensions(u, b, m, n)
+    size(b, 1) == m && size(u) == (n, size(b)[2:end]...) ||
+        throw(DimensionMismatch("incompatible wrapped sparse QR solve dimensions"))
+    return nothing
 end
 
 LinearSolve.issparsematrix(A::AbstractSparseArray) = true
@@ -1325,9 +1344,10 @@ end
             y = _spqr_solve(F, b)
             return x isa SVector ? y : copyto!(x, y)
         end
-        size(b, 1) == size(F, 2) && size(x, 1) == size(F, 1) && size(x, 2) == size(b, 2) ||
-            throw(DimensionMismatch("incompatible QR solve dimensions"))
+        return _spqr_min_norm_ldiv!(x, F, b)
+    end
 
+    function _spqr_min_norm_ldiv!(x, F::SparseArrays.SPQR.QRSparse, b)
         x = x isa SVector ? Vector{eltype(x)}(undef, length(x)) : x
         rnk = LinearAlgebra.rank(F)
         iszero(rnk) && return fill!(x, zero(eltype(x)))
@@ -1366,7 +1386,8 @@ end
         rnk = LinearAlgebra.rank(F)
         rnk == size(F, 2) && return _spqr_solve(F, b)
         iszero(rnk) && return zeros(eltype(b), size(A, 1), size(b)[2:end]...)
-        w = Array(selectdim(b, 1, F.prow))
+        T = promote_type(eltype(F), eltype(b))
+        w = Array{T}(selectdim(b, 1, F.prow))
         LinearAlgebra.lmul!(adjoint(F.Q), w)
         y = _spqr_adjoint_solve(_spqr_reduced_qr(F, rnk), selectdim(w, 1, 1:rnk))
         return isempty(F.pcol) ? y : selectdim(y, 1, invperm(F.pcol))
@@ -1447,6 +1468,39 @@ end
 
 function _adjoint_factorization_solve(::QRFactorization, F, A::_WrappedSparseMatrixCSC, b)
     return _qr_adjoint_solve(F, A, b)
+end
+
+function _wrapped_qr_cachefactor(cache)
+    alg = cache.alg
+    alg isa QRFactorization && return cache.cacheval
+    if alg isa DefaultLinearSolver
+        if alg.alg === DefaultAlgorithmChoice.QRFactorization
+            return cache.cacheval.QRFactorization
+        elseif alg.alg === DefaultAlgorithmChoice.QRFactorizationPivoted
+            return cache.cacheval.QRFactorizationPivoted
+        end
+    end
+    return nothing
+end
+
+function _check_adjoint_solve_dimensions(cache, A::_WrappedSparseMatrixCSC)
+    if _wrapped_qr_cachefactor(cache) !== nothing
+        _check_wrapped_qr_dimensions(cache.u, cache.b, size(A, 2), size(A, 1))
+    end
+    return nothing
+end
+
+@static if Base.USE_GPL_LIBS
+    function _public_adjoint_solve(cache, A::_WrappedSparseMatrixCSC)
+        F = _wrapped_qr_cachefactor(cache)
+        if F isa SparseArrays.SPQR.QRSparse && 0 < size(A, 2) < size(A, 1) &&
+                LinearAlgebra.rank(F) < size(A, 2)
+            # F factors A. Solve the adjoint system using all columns of the
+            # retained rows of R, as in the forward solve of a wide wrapper.
+            return _spqr_min_norm_ldiv!(similar(cache.u), F, cache.b)
+        end
+        return _adjoint_solve(cache, cache.b)
+    end
 end
 
 function LinearSolve.pattern_changed(
@@ -1585,7 +1639,7 @@ function LinearSolve.init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return _wrapped_sparse_qr(A, alg.pivot; prototype = true)
+    return _wrapped_sparse_qr(A, alg; prototype = true)
 end
 
 # an unfactorized `LU` types the slot, as factorizing a wrapped sparse `A` here is O(n^3)

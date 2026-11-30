@@ -1028,7 +1028,7 @@ _is_wrapped_sparse(A) = false
 
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
-    _is_wrapped_sparse(A) && return _wrapped_sparse_qr(A, alg.pivot)
+    _is_wrapped_sparse(A) && return _wrapped_sparse_qr(A, alg)
     if ArrayInterface.can_setindex(typeof(A))
         # Sparse CSC (SPQR) does not accept a pivoting strategy, and CUDA's
         # `qr` does not accept extra args either. Use the no-arg `qr(A)`
@@ -2717,15 +2717,16 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
     )
     return quote
         A = convert(AbstractMatrix, cache.A)
-        if alg isa QRFactorization && _is_wrapped_sparse(A) && isempty(A)
+        if alg isa QRFactorization && _is_wrapped_sparse(A)
             b, u = cache.b, cache.u
-            size(b, 1) == size(A, 1) && size(u, 1) == size(A, 2) && size(u, 2) == size(b, 2) ||
-                throw(DimensionMismatch("incompatible QR solve dimensions"))
-            y = u isa SVector ? zero(u) : fill!(u, zero(eltype(u)))
-            cache.isfresh = false
-            return SciMLBase.build_linear_solution(
-                alg, y, nothing, nothing; retcode = ReturnCode.Success
-            )
+            _check_wrapped_qr_dimensions(u, b, size(A, 1), size(A, 2))
+            if isempty(A)
+                y = u isa SVector ? zero(u) : fill!(u, zero(eltype(u)))
+                cache.isfresh = false
+                return SciMLBase.build_linear_solution(
+                    alg, y, nothing, nothing; retcode = ReturnCode.Success
+                )
+            end
         end
         check_safety = _get_residualsafety(alg) && cache.isfresh
         # Back up A before in-place LU when:

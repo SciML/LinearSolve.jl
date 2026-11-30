@@ -297,8 +297,9 @@ Solve `adjoint(A) x = b` for the cache's current `A`, reusing the factorization 
 cache already holds when the algorithm has opted into that, and falling back to the
 Krylov, default-solver and generic routes otherwise.
 
-This is the one place that decides how an adjoint solve is carried out, so the public
-`solve!(cache; adjoint = true)` and the reverse-mode rules take the same path.
+Reverse-mode rules use this path to apply the adjoint of the forward solution map.
+The public solve shares this path for most factorizations. Tall rank-deficient
+wrapped SPQR uses a separate public least-squares solve.
 """
 function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     alg = cache.alg

@@ -336,38 +336,24 @@ end
     _convert_cache_field(cache, name, x)
 
 @inline function _check_cache_assignment_size(cache::LinearCache, name::Symbol, x)
-    resize_rows = _resize_rows(getfield(cache, :resize_state))
-    if name === :A
-        if resize_rows === nothing
-            expected_size = _cache_problem_size(cache)
-            _problem_size(x) == expected_size || throw(
-                DimensionMismatch(
-                    "`cache.A` must have size $expected_size to match the problem, got $(_problem_size(x))."
-                )
-            )
-        else
-            expected_rows = resize_rows
-            _problem_rows(x) == expected_rows || throw(
-                DimensionMismatch(
-                    "`cache.A` must have $expected_rows rows after resize!, got $(_problem_rows(x))."
-                )
+    if name === :A || name === :b
+        resize_rows = _resize_rows(getfield(cache, :resize_state))
+        if resize_rows !== nothing
+            rows = _problem_rows(x)
+            rows == resize_rows || throw(
+                DimensionMismatch("`cache.$name` must have $resize_rows rows after resize!, got $rows.")
             )
         end
-    elseif name === :b
-        expected_rows = resize_rows === nothing ?
-            first(_cache_problem_size(cache)) : resize_rows
-        _problem_rows(x) == expected_rows || throw(
-            DimensionMismatch(
-                "`cache.b` must have $expected_rows rows to match `A`, got $(_problem_rows(x))."
-            )
-        )
     end
     return nothing
 end
 
 _check_reinit_problem_sizes(cache::LinearCache, A, b) = _check_linear_problem_sizes(A, b)
 _reinit_problem_rows(cache::LinearCache, A) = _problem_rows(A)
-_check_reinit_b_size(cache::LinearCache, b) = _check_cache_assignment_size(cache, :b, b)
+@inline function _check_reinit_b_size(cache::LinearCache, b)
+    _check_linear_problem_sizes(getfield(cache, :A), b)
+    return _check_cache_assignment_size(cache, :b, b)
+end
 
 @inline function _complete_cache_resize!(cache::LinearCache, name::Symbol, x)
     return _complete_cache_resize!(cache, name, x, _problem_size(x))
@@ -403,8 +389,6 @@ Base.@constprop :aggressive
 @inline function _setproperty!(
         cache::LinearCache, name::Symbol, x, original_x, check_size::Bool
     )
-    # Reject incompatible dimensions before conversion, freshness changes, or
-    # algorithm cache updates so a failed assignment leaves the cache untouched.
     check_size && _check_cache_assignment_size(cache, name, original_x)
     x = _prepare_cache_assignment(cache, name, x)
 
@@ -718,6 +702,19 @@ function _check_linear_problem_sizes(A, b)
     return nothing
 end
 
+@inline function _check_solve_problem_sizes(cache::LinearCache, adjoint::Bool)
+    A, b, u = getfield(cache, :A), getfield(cache, :b), getfield(cache, :u)
+    m, n = size(A, 1), size(A, 2)
+    rhs_rows, solution_rows = adjoint ? (n, m) : (m, n)
+    _problem_rows(b) == rhs_rows || throw(
+        DimensionMismatch("`cache.b` must have $rhs_rows rows for this solve, got $(_problem_rows(b)).")
+    )
+    if _problem_rows(u) != solution_rows || size(u, 2) != size(b, 2)
+        throw(DimensionMismatch("`cache.u` must have $solution_rows rows and $(size(b, 2)) columns for this solve."))
+    end
+    return nothing
+end
+
 """
     _check_batched_rhs_support(alg, b)
 
@@ -831,10 +828,16 @@ end
 function Base.setproperty!(cache::StructureLinearCache, sym::Symbol, v)
     if sym === :b
         buffer, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), v)
+        _check_linear_problem_sizes(cache.cache.A, buffer)
         cache.cache.b = buffer
         setfield!(cache, :repack, repack)
         return setfield!(cache, :b, v)
-    elseif sym in (:A, :Pl, :Pr, :abstol, :reltol, :maxiters)
+    elseif sym === :A
+        expected = _problem_size(cache.cache.A)
+        actual = _problem_size(v)
+        actual == expected || throw(DimensionMismatch("`cache.A` must have size $expected, got $actual."))
+        return setproperty!(cache.cache, sym, v)
+    elseif sym in (:Pl, :Pr, :abstol, :reltol, :maxiters)
         return setproperty!(cache.cache, sym, v)
     end
     return setfield!(cache, sym, v)
@@ -1160,15 +1163,22 @@ solution is written into `cache.u` as usual.
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
+    _check_solve_problem_sizes(cache, adjoint)
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
-    # The reuse is only possible once a factorization exists, and a fresh `A` has not
-    # been factorized yet.
-    cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    m, n = _cache_problem_size(cache)
+    u = if cache.isfresh && m != n
+        needs_square_A(cache.alg) && throw(ArgumentError("The selected algorithm requires a square matrix."))
+        # A rectangular adjoint RHS cannot populate the forward factorization via solve!.
+        _fresh_rectangular_adjoint_solve(cache)
+    else
+        cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
+        _adjoint_solve(cache, cache.b)
+    end
+    copyto!(cache.u, u)
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
     )

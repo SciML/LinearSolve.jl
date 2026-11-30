@@ -89,6 +89,29 @@ function get_julia_system(scale)
     return A, b
 end
 
+@testset "mixed native and replicated inputs" begin
+    native_A, native_b = getAb(2.0)
+    julia_A, julia_b = get_julia_system(1.0)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
+    for (A, b, expected) in (
+            (native_A, julia_b, ilower:iupper),
+            (julia_A, native_b, fill(2.0, local_size)),
+        )
+        @testset "$(typeof(A)) and $(typeof(b))" begin
+            cache = init(LinearProblem{true}(A, b), alg)
+            sol = solve!(cache)
+            @test sol.retcode == SciMLBase.ReturnCode.Success
+            copy!(local_sol, sol.u)
+            @test local_sol ≈ expected
+        end
+    end
+
+    shifted_A = HYPREMatrix(comm, ilower + 1, iupper + 1)
+    shifted_b = HYPREVector(comm, ilower + 1, iupper + 1)
+    @test_throws DimensionMismatch init(LinearProblem{true}(shifted_A, julia_b), alg)
+    @test_throws DimensionMismatch init(LinearProblem{true}(julia_A, shifted_b), alg)
+end
+
 A_julia, b_julia = get_julia_system(1.0)
 alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
 prob = LinearProblem(A_julia, b_julia)

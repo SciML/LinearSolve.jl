@@ -126,7 +126,7 @@ using LinearSolve, LinearAlgebra, Test
         @test cache.isfresh == true
     end
 
-    @testset "resize then setproperty! with same object" begin
+    @testset "staged replacement then setproperty! with same object" begin
         # Reproduces the exact OrdinaryDiffEq crash scenario
         A = rand(3, 3) + 5I
         b = rand(3)
@@ -139,15 +139,15 @@ using LinearSolve, LinearAlgebra, Test
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
 
-        # Announce the new problem size, then set A to a new larger matrix.
-        resize!(cache, 5)
         A_new = rand(5, 5) + 5I
         b_new = rand(5)
+        expected = A_new \ b_new
         cache.A = A_new
         cache.b = b_new
         cache.u = zeros(5)
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
 
         # Set A to the same object again (in-place mutation + re-assignment)
         A_new .= rand(5, 5) + 5I

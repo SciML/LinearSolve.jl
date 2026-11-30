@@ -110,6 +110,22 @@ _hypre_matrix_layout(A::HYPREMatrix) =
     (A.comm, A.ilower, A.iupper, A.jlower, A.jupper)
 _hypre_vector_layout(b::HYPREVector) = (b.comm, b.ilower, b.iupper)
 
+_compatible_hypre_comms(a, b) = a == b || MPI.Comm_compare(a, b) == MPI.CONGRUENT
+
+function _check_hypre_problem_layout(A, b, u; collective::Bool = false)
+    matches = (A.ilower, A.iupper) == (b.ilower, b.iupper) &&
+        (A.jlower, A.jupper) == (u.ilower, u.iupper) &&
+        _compatible_hypre_comms(A.comm, b.comm) && _compatible_hypre_comms(A.comm, u.comm)
+    if collective
+        matches = MPI.Allreduce(matches, &, A.comm)
+    end
+    matches || throw(DimensionMismatch("HYPRE inputs must share a communicator and compatible owned ranges."))
+    return nothing
+end
+
+LinearSolve._check_solve_problem_sizes(cache::LinearCacheHYPRE, ::Bool) =
+    _check_hypre_problem_layout(cache.A, cache.b, cache.u)
+
 function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbol, x)
     # A distributed HYPRE wrapper only knows its local range. Reassigning the
     # existing wrapper (or another with the same local layout) is valid, but it
@@ -126,6 +142,18 @@ function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbo
             DimensionMismatch("`cache.b` must keep the current HYPRE vector layout.")
         )
         getfield(cache, :resize_state) == 0 && return nothing
+    end
+    if getfield(cache, :resize_state) == 0
+        if name === :A
+            expected = LinearSolve._cache_problem_size(cache)
+            actual = LinearSolve._problem_size(x)
+            actual == expected || throw(DimensionMismatch("`cache.A` must have size $expected, got $actual."))
+        elseif name === :b
+            expected = first(LinearSolve._cache_problem_size(cache))
+            actual = LinearSolve._problem_rows(x)
+            actual == expected || throw(DimensionMismatch("`cache.b` must have $expected global rows, got $actual."))
+        end
+        return nothing
     end
     return LinearSolve._check_cache_assignment_size(cache, name, x)
 end
@@ -157,8 +185,14 @@ end
 
 LinearSolve._reinit_problem_rows(cache::LinearCacheHYPRE, A::HYPREMatrix) =
     first(LinearSolve._cache_problem_size(cache))
-LinearSolve._check_reinit_b_size(cache::LinearCacheHYPRE, b) =
-    _check_hypre_cache_assignment_size(cache, :b, b)
+function LinearSolve._check_reinit_b_size(cache::LinearCacheHYPRE, b)
+    resize_rows = LinearSolve._resize_rows(getfield(cache, :resize_state))
+    actual_rows = first(LinearSolve._cache_problem_size(cache))
+    if resize_rows !== nothing && resize_rows != actual_rows
+        throw(DimensionMismatch("`cache.A` has $actual_rows rows, but resize! requires $resize_rows."))
+    end
+    return _check_hypre_cache_assignment_size(cache, :b, b)
+end
 
 function LinearSolve._prepare_cache_assignment(
         cache::LinearCacheHYPRE, name::Symbol, x
@@ -232,8 +266,15 @@ function SciMLBase.init(
         kwargs...
     )
     (; A, b, u0, p) = prob
-    LinearSolve._check_linear_problem_sizes(A, b)
-    problem_size = LinearSolve._problem_size(A)
+    if !(A isa HYPREMatrix || b isa HYPREVector)
+        LinearSolve._check_linear_problem_sizes(A, b)
+    end
+    problem_size = if A isa HYPREMatrix && !(b isa HYPREVector)
+        n = LinearSolve._problem_rows(b)
+        (n, n)
+    else
+        LinearSolve._problem_size(A)
+    end
 
     if haskey(kwargs, :alias_A) || haskey(kwargs, :alias_b)
         aliases = LinearAliasSpecifier()
@@ -297,6 +338,7 @@ function SciMLBase.init(
     A = auto_hypre_matrix(alg, A)
     b = auto_hypre_vector(alg, b)
     u0 = u0 === nothing ? nothing : auto_hypre_vector(alg, u0)
+    _check_hypre_problem_layout(A, b, u0 === nothing ? b : u0; collective = true)
 
     # Create solution vector/initial guess
     if u0 === nothing

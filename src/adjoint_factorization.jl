@@ -318,3 +318,14 @@ function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     invprob = LinearProblem(adjoint(A), b)
     return solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose).u
 end
+
+@noinline function _fresh_rectangular_adjoint_solve(cache::LinearCache)
+    (; A, b, alg, abstol, reltol, verbose) = cache
+    if alg isa AbstractKrylovSubspaceMethod
+        Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
+        return _adjoint_krylov_solve(alg, A, b; abstol, reltol, verbose, Pl, Pr)
+    end
+    A_adj = adjoint(A)
+    invprob = LinearProblem(A isa DenseMatrix ? copy(A_adj) : A_adj, b)
+    return solve(invprob, alg isa DefaultLinearSolver ? nothing : alg; abstol, reltol, verbose).u
+end

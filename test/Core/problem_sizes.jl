@@ -6,12 +6,12 @@ matrix_for(alg, n, m = n) = alg isa KLUFactorization ? sparse(rand(n, m)) : rand
 function check_bad_b_rejection(alg, A, b, n)
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
-    old_b = cache.b
     old_u = cache.u
     old_isfresh = cache.isfresh
     bad_b = rand(n)
-    @test_throws DimensionMismatch (cache.b = bad_b)
-    @test cache.b === old_b
+    cache.b = bad_b
+    @test_throws DimensionMismatch solve!(cache)
+    @test cache.b === bad_b
     @test cache.u === old_u
     @test cache.isfresh === old_isfresh
     return nothing
@@ -20,13 +20,14 @@ end
 function check_bad_A_rejection(alg, A, b, bad_A)
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
-    old_A = cache.A
     old_b = cache.b
-    old_isfresh = cache.isfresh
-    @test_throws DimensionMismatch (cache.A = bad_A)
-    @test cache.A === old_A
+    old_u = cache.u
+    cache.A = bad_A
+    @test_throws DimensionMismatch solve!(cache)
+    @test cache.A === bad_A
     @test cache.b === old_b
-    @test cache.isfresh === old_isfresh
+    @test cache.u === old_u
+    @test cache.isfresh
     return nothing
 end
 
@@ -58,7 +59,8 @@ end
             @test solve!(cache).u ≈ Matrix(AA) \ b
 
             cache = init(LinearProblem(AA, rand(10, 2)), alg)
-            @test_throws DimensionMismatch (cache.b = rand(11, 2))
+            cache.b = rand(11, 2)
+            @test_throws DimensionMismatch solve!(cache)
             B = rand(10, 3)
             cache.b = B
             cache.u = zeros(10, 3)
@@ -110,6 +112,58 @@ end
         @test cache.u === old_u
         @test cache.isfresh === old_isfresh
         @test getfield(cache, :resize_state) == 0
+    end
+
+    @testset "staged cache replacement" begin
+        A_old = [2.0 0.0; 0.0 3.0]
+        b_old = [2.0, 6.0]
+        A_new = [2.0 1.0 0.0; 0.0 3.0 0.0; 0.0 1.0 4.0]
+        x = [1.0, 2.0, 3.0]
+        b_new = A_new * x
+        for alg in (nothing, LUFactorization(), GenericLUFactorization()), fields in ((:A, :b), (:b, :A))
+            @testset "$(typeof(alg)) $(first(fields)) first" begin
+                cache = init(LinearProblem(A_old, b_old), alg)
+                @test solve!(cache).u ≈ [1.0, 2.0]
+                values = (; A = copy(A_new), b = copy(b_new))
+                setproperty!(cache, first(fields), getproperty(values, first(fields)))
+                @test_throws DimensionMismatch solve!(cache)
+                setproperty!(cache, last(fields), getproperty(values, last(fields)))
+                cache.u = zeros(3)
+                @test solve!(cache).u ≈ x
+            end
+        end
+    end
+
+    @testset "rectangular adjoint RHS" begin
+        A_rect = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        for warm in (false, true)
+            cache = init(LinearProblem(A_rect, [2.0, 6.0]), SVDFactorization())
+            @test_throws DimensionMismatch solve!(cache; adjoint = true)
+            if warm
+                @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+            end
+            cache.b = [2.0, 6.0, 0.0]
+            cache.u = zeros(2)
+            @test_throws DimensionMismatch solve!(cache)
+            @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
+        end
+    end
+
+    @testset "RHS reinit! during an announced resize" begin
+        cache = init(LinearProblem([2.0 0.0; 0.0 3.0], [2.0, 6.0]), LUFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0]
+        resize!(cache, 3)
+        old_A, old_b, old_u = cache.A, cache.b, cache.u
+        state = getfield(cache, :resize_state)
+        b_new = [1.0, 2.0, 3.0]
+        @test_throws DimensionMismatch reinit!(cache; b = b_new, u = zeros(3))
+        @test cache.A === old_A
+        @test cache.b === old_b
+        @test cache.u === old_u
+        @test getfield(cache, :resize_state) == state
+        reinit!(cache; A = Matrix(2.0I, 3, 3), b = b_new, u = zeros(3))
+        @test getfield(cache, :resize_state) == 0
+        @test solve!(cache).u ≈ b_new / 2
     end
 
     @testset "StaticArrays solve and cache paths" begin

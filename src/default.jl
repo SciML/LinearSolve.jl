@@ -1160,14 +1160,8 @@ end
                             else
                                 # Swap in the reduced operand for the whole sub-solve
                                 # (LU attempt + QR fallback both read `cache.A`), then
-                                # restore. Factorization failures are reported by return
-                                # code, but the sub-solve can still throw (e.g. a
-                                # `DimensionMismatch` on a wrong-length `b`, or an
-                                # `InterruptException`), so the restore is in a
-                                # `finally`: the cache must never keep the reduced
-                                # matrix. The `try` expression's value is the
-                                # (uniform `DefaultLinearSolver`-tagged) post-fallback
-                                # solution, keeping the return type concrete.
+                                # restore in a `finally` so a throwing sub-solve cannot
+                                # leave the reduced matrix in the cache.
                                 _origA = getfield(cache, :A)
                                 setfield!(cache, :A, _Aop)
                                 try
@@ -1203,8 +1197,6 @@ end
                                     retcode = sol.retcode, iters = sol.iters, stats = nothing
                                 )
                             else
-                                # Restore in a `finally` so a throwing sub-solve cannot
-                                # leave the reduced matrix in the cache.
                                 _origA = getfield(cache, :A)
                                 setfield!(cache, :A, _Aop)
                                 try

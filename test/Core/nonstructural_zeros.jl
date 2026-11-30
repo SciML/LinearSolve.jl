@@ -121,34 +121,54 @@ reduction(cache) = cache.cacheval.sparse_reduction
         end
     end
 
-    # https://github.com/SciML/LinearSolve.jl/issues/1455
     @testset "reduced-operand swap is restored when the sub-solve throws" begin
-        cache = init(
-            LinearProblem(copy(mats[1]), copy(b));
-            assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
-        )
-        @test solve!(cache).u ≈ refs[1] rtol = 1.0e-8
-        @test reduction(cache).active
-        origA = cache.A
-        # a successful reduced solve hands back the caller's matrix, not the reduced one
-        @test origA !== reduction(cache).reduced
+        @testset "sparse LU" begin
+            cache = init(
+                LinearProblem(copy(mats[1]), copy(b));
+                assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+            )
+            @test solve!(cache).u ≈ refs[1] rtol = 1.0e-8
+            @test reduction(cache).active
+            @test cache.A !== reduction(cache).reduced
 
-        # wrong-length rhs: factorization succeeds, the triangular solve throws
-        cache.A = copy(mats[2])
-        origA = cache.A
-        cache.b = ones(n + 1)
-        @test_throws Exception solve!(cache)
-        @test cache.A === origA                         # original restored, not the reduced copy
-        @test cache.A !== reduction(cache).reduced
-        @test nnz(cache.A) == nnz(mats[2])              # full stored pattern, zeros included
+            cache.A = copy(mats[2])
+            origA = cache.A
+            cache.b = ones(n + 1)
+            @test_throws BoundsError solve!(cache)
+            @test cache.A === origA
+            @test nnz(cache.A) == nnz(mats[2])
 
-        # the cache is still usable and matches a fresh solve
-        cache.A = copy(mats[3])
-        cache.b = copy(b)
-        sol = solve!(cache)
-        @test sol.retcode == ReturnCode.Success
-        @test sol.u ≈ refs[3] rtol = 1.0e-8
-        @test sol.u ≈ solve(LinearProblem(copy(mats[3]), copy(b))).u rtol = 1.0e-8
+            cache.b = copy(b)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ refs[2] rtol = 1.0e-8
+        end
+
+        @testset "sparse LU -> QR fallback" begin
+            sing = [pz_step(P, n, s; singular = true) for s in 1:2]
+            cache = init(
+                LinearProblem(copy(sing[1]), copy(b));
+                assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+            )
+            @test solve!(cache).retcode == ReturnCode.Success
+            @test cache.cacheval.fell_back_to_qr
+
+            cache.A = copy(sing[2])
+            origA = cache.A
+            cache.b = ones(n + 1)
+            @test_throws DimensionMismatch solve!(cache)
+            @test cache.A === origA
+            @test nnz(cache.A) == nnz(sing[2])
+
+            cache.b = copy(b)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            fresh = solve(
+                LinearProblem(copy(sing[2]), copy(b));
+                assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+            )
+            @test sol.u ≈ fresh.u rtol = 1.0e-8
+        end
     end
 
     @testset "Present forces per-solve dropzeros from the start" begin
@@ -289,6 +309,16 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test red.active
         @test size(red.reduced) == (m, k)                # reduced keeps the rectangular shape
         @test length(red.keep) < length(red.mask)        # zeros really dropped
+
+        # a throwing sub-solve still restores the original matrix
+        cache.A = copy(lsmats[1])
+        origA = cache.A
+        cache.b = ones(m + 1)
+        @test_throws DimensionMismatch solve!(cache)
+        @test cache.A === origA
+        @test nnz(cache.A) == nnz(lsmats[1])
+        cache.b = copy(bls)
+        @test solve!(cache).u ≈ Matrix(lsmats[1]) \ bls rtol = 1.0e-8
     end
 
     @testset "constant-pattern contract is enforced" begin

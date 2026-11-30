@@ -105,9 +105,7 @@ function linearsolve_forwarddiff_solve!(cache::DualLinearCache, alg, args...; kw
         if lc.isfresh && cache.A !== lc.A
             setA!(cache, cache.A)
         end
-        if cache.b !== lc.b
-            nodual_value!(lc.b, cache.b)
-        end
+        nodual_value!(lc.b, cache.b)
         if cache.partials_b !== nothing
             partial_vals!(cache.partials_b, cache.b)
             cache.b_partials_valid = false
@@ -433,7 +431,8 @@ function sparspak_native_cache(A, b, u0)
     Tu = isnothing(u0) ? Tb : eltype(u0)
     factor_type = TA <: integer ? promote_type(TA, Tb) : TA
     solution_type = Tu <: integer ? promote_type(TA, Tb) : Tu
-    return factor_type === solution_type && factor_type <: Union{Dual, Complex{<:Dual}}
+    return factor_type === solution_type && factor_type <: Number &&
+        (Tb <: factor_type || factor_type <: Union{Dual, Complex{<:Dual}})
 end
 
 function SciMLBase.init(prob::DualAbstractLinearProblem, alg::SparspakFactorization, args...; kwargs...)
@@ -527,7 +526,8 @@ function __dual_init(
         new_A = convert(AbstractArray{rhs_type}, new_A)
         new_u0 = isnothing(new_u0) ? nothing : convert(AbstractArray{rhs_type}, new_u0)
         dual_type = sparspak_dual_type(dual_type, rhs_type)
-        if eltype(new_b) !== rhs_type || !ArrayInterface.can_setindex(new_b)
+        # Partial solves overwrite the working RHS, so it must own its storage.
+        if new_b === b || eltype(new_b) !== rhs_type || !ArrayInterface.can_setindex(new_b)
             new_b = copyto!(similar(new_b, rhs_type), new_b)
         end
         if ∂_b !== nothing && !ArrayInterface.can_setindex(∂_b)
@@ -551,19 +551,14 @@ function __dual_init(
         elseif !non_partial_cache.alias_A
             A = copy(A)
         end
-        if new_b === b
-            b = non_partial_cache.b
+        # Apply the alias policy to the exposed RHS independently of the work buffer.
+        alias_b = if haskey(kwargs, :alias_b) || haskey(kwargs, :alias_A)
+            get(kwargs, :alias_b, nothing)
         else
-            # A converted RHS has its own work buffer. Apply the alias policy
-            # to the exposed RHS, including the legacy keyword overrides.
-            alias_b = if haskey(kwargs, :alias_b) || haskey(kwargs, :alias_A)
-                get(kwargs, :alias_b, nothing)
-            else
-                alias isa Bool ? alias : alias.alias_b
-            end
-            if alias_b === false
-                b = copy(b)
-            end
+            alias isa Bool ? alias : alias.alias_b
+        end
+        if alias_b === false
+            b = copy(b)
         end
     end
 
@@ -694,7 +689,7 @@ function SciMLBase.solve!(
     end
 
     return SciMLBase.build_linear_solution(
-        getfield(cache, :linear_cache).alg, getfield(cache, :dual_u), primal_sol.resid, nothing;
+        primal_sol.alg, getfield(cache, :dual_u), primal_sol.resid, nothing;
         primal_sol.retcode, primal_sol.iters, primal_sol.stats
     )
 end
@@ -778,19 +773,20 @@ function setA!(dc::DualLinearCache, A)
 
     return setfield!(dc, :A_partials_valid, false)
 end
+function check_sparspak_rhs_length(cache::DualLinearCache, b)
+    expected = length(cache.primal_b_cache)
+    actual = length(b)
+    actual == expected || throw(DimensionMismatch("Sparspak cache expects an RHS of length $expected, got $actual"))
+    return nothing
+end
+
 function setb!(dc::DualLinearCache, b)
     lc = dc.linear_cache
     if lc.alg isa SparspakFactorization
-        if dc.partials_b !== nothing
-            b = convert(typeof(dc.b), b)
-        elseif b isa fieldtype(typeof(dc), :dual_b) && !(b isa typeof(lc.b))
-            # Preserve compatible caller storage and detach any previously shared work buffer.
-            if lc.b === dc.b
-                lc.b = copy(lc.b)
-            end
-        else
-            lc.b = b
-            b = lc.b
+        check_sparspak_rhs_length(dc, b)
+        if !(b isa fieldtype(typeof(dc), :dual_b))
+            rhs_type = dc.partials_b === nothing ? typeof(lc.b) : typeof(dc.b)
+            b = convert(rhs_type, b)
         end
         return setfield!(dc, :dual_b, b)
     end
@@ -851,6 +847,7 @@ function SciMLBase.reinit!(
     )
     lc = cache.linear_cache
     sparspak = lc.alg isa SparspakFactorization
+    sparspak && !isnothing(b) && check_sparspak_rhs_length(cache, b)
     was_fresh = lc.isfresh
     precs_were_fresh = lc.precsisfresh
 

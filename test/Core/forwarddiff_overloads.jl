@@ -729,6 +729,73 @@ end
     end
 end
 
+@testset "SparspakFactorization RHS storage and cache compatibility" begin
+    alg = SparspakFactorization()
+    d = ForwardDiff.Dual
+
+    @testset "Overlapping RHS storage" begin
+        A = sparse(Diagonal([d(2.0, 1.0), d(3.0, 0.0)]))
+        storage = [1.0]
+        b = view(storage, [1, 1])
+        cache = init(LinearProblem(A, b), alg; alias = LinearAliasSpecifier(alias_b = true))
+        @test cache.b === b
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ [0.5, 1 / 3]
+        @test ForwardDiff.partials.(u, 1) ≈ [-0.25, 0.0]
+        @test storage == [1.0]
+
+        storage[1] = 2.0
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ [1.0, 2 / 3]
+        @test ForwardDiff.partials.(u, 1) ≈ [-0.5, 0.0]
+        @test storage == [2.0]
+    end
+
+    @testset "Native Number storage" begin
+        A = SparseMatrixCSC{Number, Int}(sparse(Diagonal([2.0, 3.0])))
+        b = [d(2.0, 1.0), d(6.0, 3.0)]
+        u0 = Number[0.0, 0.0]
+        cache = init(LinearProblem(A, b; u0), alg)
+        @test cache isa LinearSolve.LinearCache
+        u = solve!(cache).u
+        @test u === u0
+        @test ForwardDiff.value.(u) ≈ [1.0, 2.0]
+        @test ForwardDiff.partials.(u, 1) ≈ [0.5, 1.0]
+    end
+
+    @testset "Reject short RHS, reinitialize = $reinitialize" for reinitialize in (false, true)
+        A = sparse(Diagonal([2.0, 3.0, 4.0]))
+        b = [d(2.0, 1.0), d(6.0, -1.0), d(8.0, 3.0)]
+        cache = init(LinearProblem(A, b, 0.0), alg)
+        u = solve!(cache).u
+        initial = copy(u)
+        factorization = cache.cacheval
+        if reinitialize
+            new_A = sparse(Diagonal([4.0, 5.0, 6.0]))
+            new_u = fill(d(9.0, 1.0), 3)
+            @test_throws DimensionMismatch reinit!(cache; A = new_A, b = b[1:2], u = new_u, p = 1.0)
+        else
+            @test_throws DimensionMismatch (cache.b = b[1:2])
+        end
+        @test cache.A === A
+        @test cache.b === b
+        @test cache.u === u
+        @test dual_isapprox(cache.u, initial; rtol = 1.0e-9)
+        @test cache.p === 0.0
+        @test cache.cacheval === factorization && !cache.isfresh
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ b; rtol = 1.0e-9)
+    end
+
+    @testset "Report the supplied split-cache algorithm" begin
+        A = sparse(Diagonal([d(2.0, 1.0), d(3.0, 0.0)]))
+        b = [1.0, 1.0]
+        cache = init(LinearProblem(A, b), alg)
+        sol = solve!(cache, SparspakFactorization(reuse_symbolic = false))
+        @test !sol.alg.reuse_symbolic
+        @test dual_isapprox(sol.u, Matrix(A) \ b; rtol = 1.0e-9)
+    end
+end
+
 # Test that solve still works correctly with GenericLUFactorization
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
 prob = LinearProblem(A, b)

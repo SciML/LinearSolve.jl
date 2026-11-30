@@ -1015,11 +1015,16 @@ solution is written into `cache.u` as usual.
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
+_check_adjoint_solve_dimensions(cache, A) = nothing
+_public_adjoint_solve(cache, A) = _adjoint_solve(cache, cache.b)
+
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
+    A = cache.A
+    _check_adjoint_solve_dimensions(cache, A)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    copyto!(cache.u, _public_adjoint_solve(cache, A))
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
     )

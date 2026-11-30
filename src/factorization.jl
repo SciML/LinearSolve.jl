@@ -107,6 +107,7 @@ function _check_residual_safety(
 end
 
 _ldiv!(x, A, b) = ldiv!(x, A, b)
+_ldiv!(x, F, b, A, alg) = _ldiv!(x, F, b)
 
 @static if VERSION < v"1.11"
     # Julia 1.10 solves with these through `reshape(x, n, 1)` or `view(x, 1:n, :)`, which
@@ -1021,8 +1022,13 @@ function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = 
     return QRFactorization(pivot, 16, inplace)
 end
 
+# a CPU sparse matrix behind `Adjoint`/`Transpose`, which `issparsematrixcsc` doesn't see;
+# the `true` method is in sparsearrays.jl
+_is_wrapped_sparse(A) = false
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
+    _is_wrapped_sparse(A) && return _wrapped_sparse_qr(A, alg)
     if ArrayInterface.can_setindex(typeof(A))
         # Sparse CSC (SPQR) does not accept a pivoting strategy, and CUDA's
         # `qr` does not accept extra args either. Use the no-arg `qr(A)`
@@ -2711,6 +2717,17 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
     )
     return quote
         A = convert(AbstractMatrix, cache.A)
+        if alg isa QRFactorization && _is_wrapped_sparse(A)
+            b, u = cache.b, cache.u
+            _check_wrapped_qr_dimensions(u, b, size(A, 1), size(A, 2))
+            if isempty(A)
+                y = u isa SVector ? zero(u) : fill!(u, zero(eltype(u)))
+                cache.isfresh = false
+                return SciMLBase.build_linear_solution(
+                    alg, y, nothing, nothing; retcode = ReturnCode.Success
+                )
+            end
+        end
         check_safety = _get_residualsafety(alg) && cache.isfresh
         # Back up A before in-place LU when:
         #   - residualsafety is enabled (for residual check using original A), OR
@@ -2739,7 +2756,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
         y = _ldiv!(
             cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
-            cache.b
+            cache.b, A, alg
         )
 
         if check_safety

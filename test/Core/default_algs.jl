@@ -1,5 +1,6 @@
 using LinearSolve, RecursiveFactorization, LinearAlgebra, SparseArrays, Test
 using SciMLOperators: FunctionOperator, MatrixOperator, WOperator, has_concretization
+using StaticArrays: SVector
 
 struct CountingIdentityPreconditioner
     calls::Base.RefValue{Int}
@@ -882,5 +883,196 @@ end
         @test SciMLBase.successful_retcode(sol)
         # a direct triangular solve, not the Krylov fallback the unit variants used to take
         @test norm(Matrix(A) * sol.u - rhs) / norm(rhs) < 1.0e-13
+    end
+end
+
+@testset "transposed sparse matrices reach init (#1333)" begin
+    rng = Random.MersenneTwister(0)
+    n = 20
+    # non-symmetric, so `transpose(A) != A` and the wrapper is actually exercised
+    A = sparse(sprandn(rng, n, n, 0.3) + n * I)
+    Ac = sparse(sprandn(rng, ComplexF64, n, n, 0.3) + n * I)
+    Qs = sprandn(rng, n, n, 0.3)
+    Asym = sparse(Qs * Qs' + n * I)
+    b = randn(rng, n)
+    bc = randn(rng, ComplexF64, n)
+    @test !issymmetric(A)
+    @test Matrix(adjoint(Ac)) != Matrix(transpose(Ac))
+
+    for (W, rhs) in (
+            (transpose(A), b), (adjoint(A), b),
+            (transpose(Ac), bc), (adjoint(Ac), bc),
+            (Symmetric(Asym), b), (Hermitian(Asym), b),
+        )
+        @test_nowarn init(LinearProblem(W, rhs))
+        sol = solve(LinearProblem(W, rhs))
+        @test SciMLBase.successful_retcode(sol)
+        @test norm(Matrix(W) * sol.u - rhs) / norm(rhs) < 1.0e-6
+    end
+
+    # an explicitly named QR used to throw on a wrapped sparse matrix
+    for W in (transpose(A), adjoint(A))
+        sol = solve(LinearProblem(W, b), QRFactorization())
+        @test norm(Matrix(W) * sol.u - b) / norm(b) < 1.0e-10
+    end
+
+    # the eager QR and GenericLU slots only type the cache, they do not factorize
+    cv = init(LinearProblem(transpose(A), b)).cacheval
+    @test size(cv.QRFactorization) == (1, 1)
+    @test cv.GenericLUFactorization.fact.factors == transpose(A)
+
+    # a non-square wrapper takes the sparse QR
+    W = transpose(sprandn(rng, n ÷ 2, n, 0.3) + sparse(1.0I, n ÷ 2, n))
+    sol = solve(LinearProblem(W, b))
+    @test norm(W' * (W * sol.u - b)) / norm(W' * b) < 1.0e-10
+end
+
+@testset "Wide wrapped sparse QR returns a minimum-norm solution" begin
+    A = transpose(sparse(reshape([1.0, 1.0], 2, 1)))
+    b = [1.0]
+    W = adjoint(sparse(ComplexF64[1 + im 0; 0 2 - im; 1 1 + 2im]))
+    rhs = ComplexF64[1 + im, 2 - im]
+    xref = pinv(Matrix(W)) * rhs
+
+    for args in ((), (QRFactorization(),), (QRFactorization(ColumnNorm(), false),))
+        sol = solve(LinearProblem(A, b), args...)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [0.5, 0.5]
+        @test norm(A * sol.u - b) < 1.0e-12
+
+        sol = solve(LinearProblem(W, rhs), args...)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ xref
+        @test norm(W * sol.u - rhs) < 1.0e-12
+    end
+end
+
+@testset "Wide wrapped sparse QR with immutable initial guess" begin
+    A = transpose(sparse(reshape([1.0, 1.0], 2, 1)))
+    b = [1.0]
+    prob = LinearProblem(A, b; u0 = SVector(0.0, 0.0))
+    for args in ((), (QRFactorization(false),))
+        for sol in (solve(prob, args...), solve!(init(prob, args...)))
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ [0.5, 0.5]
+            @test norm(A * sol.u - b) < 1.0e-12
+        end
+    end
+end
+
+@testset "Wide wrapped sparse QR element types" begin
+    for T in (Float32, ComplexF32, BigFloat), wrap in (transpose, adjoint)
+        A = wrap(sparse(T[1 0; 0 1; 1 1]))
+        δ = T === BigFloat ? ldexp(one(T), -100) : zero(T)
+        b = T[1 + δ, 2 - δ]
+        expected = T[δ, 1 - δ, 1]
+        for args in ((), (QRFactorization(false),))
+            @testset "$T $wrap $args" begin
+                sol = solve(LinearProblem(A, b), args...)
+                @test SciMLBase.successful_retcode(sol)
+                @test eltype(sol.u) === T
+                @test sol.u ≈ expected
+                @test A * sol.u ≈ b
+            end
+        end
+    end
+end
+
+@testset "Cached adjoint solve for wrapped sparse QR" begin
+    A = transpose(sparse([4.0 1.0; 2.0 3.0]))
+    W = adjoint(sparse(ComplexF64[1 + im 0; 0 2 - im; 1 1 + 2im]))
+    Wdef = adjoint(sparse(ComplexF64[1 + im 2 + 2im; 0 0; 1 2]))
+    explicit = (QRFactorization(false),)
+    for (A, b, rhs, solvers) in (
+                (A, [1.0, 2.0], [2.0, -3.0], (explicit,)),
+                (W, ComplexF64[1, 2], ComplexF64[1 + im, 2 - im, 0.5], ((), explicit)),
+                (Wdef, ComplexF64[1, 2], ComplexF64[1 + im, 2 - im, 0.5], ((), explicit)),
+            ), args in solvers
+        @testset "$(size(A)) $args" begin
+            cache = init(LinearProblem(A, b), args...)
+            @test SciMLBase.successful_retcode(solve!(cache))
+            cache.b = rhs
+            cache.u = similar(rhs, size(A, 1))
+            sol = solve!(cache; adjoint = true)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ pinv(Matrix(adjoint(A))) * rhs
+            @test norm(A * (adjoint(A) * sol.u - rhs)) < 1.0e-12
+        end
+    end
+end
+
+@testset "Empty wrapped sparse QR" begin
+    for (A, b, expected) in (
+                (adjoint(spzeros(3, 0)), Float64[], zeros(3)),
+                (transpose(spzeros(3, 0)), zeros(0, 2), zeros(3, 2)),
+                (transpose(spzeros(0, 3)), ones(3), Float64[]),
+            ), args in ((), (QRFactorization(false),))
+        @testset "$(size(A)) $(size(b)) $args" begin
+            sol = solve(LinearProblem(A, b), args...)
+            @test SciMLBase.successful_retcode(sol)
+            @test size(sol.u) == size(expected)
+            @test sol.u == expected
+        end
+    end
+end
+
+@testset "Wrapped generic QR rejects unsupported rank-deficient solves" begin
+    A = transpose(sparse(BigFloat[1 1 0; 2 2 0]))
+    b = BigFloat[1, -1, 0]
+    @test adjoint(A) * b == zeros(BigFloat, 2)
+    @test norm(A * zeros(BigFloat, 2) - b) ≈ sqrt(big(2.0))
+    solvers = VERSION < v"1.11" ? (nothing,) : (nothing, QRFactorization(ColumnNorm(), false))
+    for alg in solvers
+        cache = init(LinearProblem(A, b; u0 = fill(big(99.0), 2)), alg)
+        @test_throws ArgumentError solve!(cache)
+        @test cache.u == fill(big(99.0), 2)
+    end
+end
+
+@testset "Public adjoint of tall rank-deficient wrapped SPQR" begin
+    A = transpose(sparse([1.0 0 0; 1 0 0]))
+    b = [1.0, -1]
+    for alg in (nothing, QRFactorization(false))
+        cache = init(LinearProblem(A, [1.0, 0, 0]), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        cache.b = b
+        cache.u = zeros(3)
+        sol = solve!(cache; adjoint = true)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ zeros(3) atol = 1.0e-12
+        @test norm(adjoint(A) * sol.u - b) ≈ sqrt(2.0)
+        @test abs.(LinearSolve._adjoint_solve(cache, b)) ≈ [1.0, 0, 0]
+    end
+end
+
+@testset "Complex rank-deficient wrapped SPQR adjoint with a real RHS" begin
+    A = adjoint(sparse(ComplexF64[1 + im 2 + 2im; 0 0; 1 2]))
+    b = [1.0, 2, 3]
+    expected = pinv(Matrix(adjoint(A))) * b
+    for alg in (nothing, QRFactorization(false))
+        cache = init(LinearProblem(A, [1.0, 2]; u0 = zeros(ComplexF64, 3)), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        cache.b = b
+        cache.u = zeros(ComplexF64, 2)
+        sol = solve!(cache; adjoint = true)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ expected
+        @test norm(A * (adjoint(A) * sol.u - b)) < 1.0e-12
+    end
+end
+
+@testset "Wrapped SPQR checks solution shape before writing" begin
+    A = transpose(sparse([1.0 0 2; 0 1 2]))
+    b = Float32[13 / 9, 10 / 9, 46 / 9]
+    for alg in (nothing, QRFactorization(false))
+        @test solve(LinearProblem(A, b), alg).u ≈ Float32[13 / 9, 10 / 9]
+        for (rhs, u0) in (
+                (b, fill(99.0f0, 3)),
+                (hcat(b, b), fill(99.0f0, 2, 3)),
+            )
+            cache = init(LinearProblem(A, rhs; u0), alg)
+            @test_throws DimensionMismatch solve!(cache)
+            @test all(==(99.0f0), cache.u)
+        end
     end
 end

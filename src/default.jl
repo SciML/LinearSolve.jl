@@ -417,7 +417,10 @@ end
 
 # Allows A === nothing as a stand-in for dense matrix
 function defaultalg(A, b, assump::OperatorAssumptions{Bool})
-    alg = if assump.issq
+    alg = if _is_wrapped_sparse(A) && isempty(A)
+        is_underdetermined(A) ? DefaultAlgorithmChoice.QRFactorizationPivoted :
+            DefaultAlgorithmChoice.QRFactorization
+    elseif assump.issq
         # Special case on Arrays: avoid BLAS for RecursiveFactorization.jl when
         # it makes sense according to the benchmarks, which is dependent on
         # whether MKL or OpenBLAS is being used
@@ -656,7 +659,8 @@ end
         verbose::Union{LinearVerbosity, Bool}, assump::OperatorAssumptions,
         A_original
     )
-    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg
+    choices = first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
+    caches = map(choices) do alg
         if alg === :LHLFactorization
             # Three n×n buffers, wanted only by the split form. Every other `A` — which is
             # nearly every `A` — would pay for them and never use the slot.
@@ -694,11 +698,30 @@ end
             end
         end
     end
-    return Expr(
-        :call, :DefaultLinearSolverInit, caches...,
-        :A_original, :(similar(b)), false, false,
-        :(init_sparse_reduction(A, assump))
-    )
+    args = (:A_original, :(similar(b)), false, false, :(init_sparse_reduction(A, assump)))
+    all_slots = Expr(:call, :DefaultLinearSolverInit, caches..., args...)
+    wrapped_slots = map(choices, caches) do alg, init
+        if alg === :QRFactorization || alg === :QRFactorizationPivoted
+            return init
+        elseif alg === :KrylovJL_GMRES
+            return :(alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES ? $init : nothing)
+        end
+        return nothing
+    end
+    wrapped_cache = Expr(:call, :DefaultLinearSolverInit, wrapped_slots..., args...)
+    return quote
+        if _is_wrapped_sparse(A) && (isempty(A) || !_wrapped_sparse_uses_spqr(A)) &&
+                alg.alg in (
+                DefaultAlgorithmChoice.QRFactorization, DefaultAlgorithmChoice.QRFactorizationPivoted,
+                DefaultAlgorithmChoice.KrylovJL_GMRES,
+            )
+            # These solves use QR or GMRES. Eager sparse LU can reject an empty
+            # wrapper or an element type that requires generic linear algebra.
+            $wrapped_cache
+        else
+            $all_slots
+        end
+    end
 end
 
 
@@ -1022,9 +1045,8 @@ function _default_qr_solve_with_fallback(
             return _do_qr_fallback(cache, alg, sol, :qr_rank_deficient)
         end
     end
-    # Use cache directly for type-stable inference (see _do_qr_fallback).
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing;
+        alg, _is_wrapped_sparse(cache.A) ? sol.u : cache.u, nothing, nothing;
         retcode = sol.retcode, iters = sol.iters, stats = nothing
     )
 end
@@ -1138,6 +1160,14 @@ end
             newex = quote
                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                 _default_qr_solve_with_fallback(cache, alg, sol)
+            end
+        elseif alg == Symbol(DefaultAlgorithmChoice.QRFactorizationPivoted)
+            newex = quote
+                sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
+                SciMLBase.build_linear_solution(
+                    alg, _is_wrapped_sparse(cache.A) ? sol.u : cache.u, nothing, nothing;
+                    retcode = sol.retcode, iters = sol.iters, stats = nothing
+                )
             end
         else
             if alg in LinearSolve._SPARSE_ONLY_ALGORITHMS
@@ -1356,10 +1386,13 @@ end
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg === :QRFactorization || alg === :QRFactorizationPivoted
+            quote
+                _qr_adjoint_solve(getproperty(cache.cacheval, $(Meta.quot(alg))), cache.A, dy)
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,
-                    DefaultAlgorithmChoice.QRFactorization,
                     DefaultAlgorithmChoice.KLUFactorization,
                     DefaultAlgorithmChoice.SupernodalLUFactorization,
                     DefaultAlgorithmChoice.LDLtFactorization,
@@ -1369,7 +1402,6 @@ end
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,
-                    DefaultAlgorithmChoice.QRFactorizationPivoted,
                     DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
                 )
             )

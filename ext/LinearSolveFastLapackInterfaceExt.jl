@@ -69,8 +69,18 @@ function LinearSolve.init_cacheval(
     ws = QRPivotedWs(A)
     return WorkspaceAndFactors(
         ws,
-        ArrayInterface.qr_instance(convert(AbstractMatrix, A), ColumnNorm())
+        LinearAlgebra.QRPivoted(A, similar(ws.τ, 0), similar(ws.jpvt, 0))
     )
+end
+
+function _prepare_geqp3_workspace!(ws::QRPivotedWs, A::AbstractMatrix)
+    m, n = size(A)
+    if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
+        resize!(ws, A)
+    end
+    # geqp3 treats nonzero jpvt entries as fixed-column input flags.
+    fill!(ws.jpvt, zero(eltype(ws.jpvt)))
+    return ws
 end
 
 function LinearSolve.init_cacheval(
@@ -103,9 +113,10 @@ function SciMLBase.solve!(
                 )...
             )
         else
+            ws = _prepare_geqp3_workspace!(ws_and_fact.workspace, A)
             @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(
                 LAPACK.geqp3!(
-                    ws_and_fact.workspace,
+                    ws,
                     A
                 )...
             )

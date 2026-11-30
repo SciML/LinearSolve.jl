@@ -498,12 +498,15 @@ function SciMLBase.solve(
     return solve(prob, defaultalg(new_A, new_b, assump), args...; kwargs...)
 end
 
+dual_default_tol(T) = LinearSolve.default_tol(real(T))
+dual_default_tol(::Type{Dual{T, V, N}}) where {T, V, N} = dual_default_tol(V)
+
 function __dual_init(
         prob::DualAbstractLinearProblem, alg::SciMLLinearSolveAlgorithm,
         args...;
         alias = LinearAliasSpecifier(),
-        abstol = LinearSolve.default_tol(real(eltype(prob.b))),
-        reltol = LinearSolve.default_tol(real(eltype(prob.b))),
+        abstol = dual_default_tol(eltype(prob.b)),
+        reltol = dual_default_tol(eltype(prob.b)),
         maxiters::Int = length(prob.b),
         verbose = LinearVerbosity(SciMLLogging.None()),
         Pl = nothing,
@@ -525,6 +528,9 @@ function __dual_init(
         rhs_type <: Real || throw(ArgumentError("the Sparspak ForwardDiff split cache requires a real working scalar type"))
         new_A = convert(AbstractArray{rhs_type}, new_A)
         new_u0 = isnothing(new_u0) ? nothing : convert(AbstractArray{rhs_type}, new_u0)
+        if new_u0 !== nothing && !ArrayInterface.can_setindex(new_u0)
+            new_u0 = copyto!(similar(new_u0), new_u0)
+        end
         dual_type = sparspak_dual_type(dual_type, rhs_type)
         # Partial solves overwrite the working RHS, so it must own its storage.
         if new_b === b || eltype(new_b) !== rhs_type || !ArrayInterface.can_setindex(new_b)
@@ -746,16 +752,22 @@ function _solve_direct_dual!(
 end
 
 function setA!(dc::DualLinearCache, A)
+    work_A = dc.linear_cache.A
     if dc.linear_cache.alg isa SparspakFactorization
-        if dc.partials_A === nothing && typeof(dc.A) === typeof(dc.linear_cache.A)
+        if dc.partials_A === nothing && typeof(dc.A) === typeof(work_A)
             dc.linear_cache.A = A
             return setfield!(dc, :dual_A, dc.linear_cache.A)
         end
         A = convert(typeof(dc.A), A)
+        if work_A isa SparseMatrixCSC && A isa SparseMatrixCSC && size(work_A) == size(A) &&
+                (work_A.colptr != A.colptr || work_A.rowval != A.rowval)
+            # Sparspak keeps the old matrix to detect changes in the sparsity pattern.
+            work_A = similar(A, eltype(work_A), eltype(work_A.rowval))
+        end
     end
 
     # Put the Dual-stripped versions in the LinearCache
-    prop = nodual_value!(getproperty(dc.linear_cache, :A), A) # Update in-place
+    prop = nodual_value!(work_A, A)
     setproperty!(dc.linear_cache, :A, prop) # Does additional invalidation logic etc.
 
     # Update partials only when A actually carries Duals; otherwise there is
@@ -910,27 +922,22 @@ function Base.getproperty(dc::DualLinearCache, sym::Symbol)
 end
 
 # Enhanced helper functions for Dual numbers to handle recursion
-get_dual_type(x::Dual{T, V, P}) where {T, V <: AbstractFloat, P} = typeof(x)
-get_dual_type(x::Dual{T, V, P}) where {T, V <: Dual, P} = typeof(x)
+get_dual_type(x::Dual{T, V, P}) where {T, V <: Real, P} = typeof(x)
 get_dual_type(x::AbstractArray{<:Dual}) = eltype(x)
 get_dual_type(x) = nothing
 
 # Add recursive handling for nested dual partials
-partial_vals(x::Dual{T, V, P}) where {T, V <: AbstractFloat, P} = ForwardDiff.partials(x)
-partial_vals(x::Dual{T, V, P}) where {T, V <: Dual, P} = ForwardDiff.partials(x)
+partial_vals(x::Dual{T, V, P}) where {T, V <: Real, P} = ForwardDiff.partials(x)
 partial_vals(x::AbstractArray{<:Dual}) = map(ForwardDiff.partials, x)
 partial_vals(x) = nothing
 partial_vals!(out, x) = map!(partial_vals, out, x) # Update in-place
 
 # Add recursive handling for nested dual values
 nodual_value(x) = x
-nodual_value(x::Dual{T, V, P}) where {T, V <: AbstractFloat, P} = ForwardDiff.value(x)
-nodual_value(x::Dual{T, V, P}) where {T, V <: Dual, P} = x.value  # Keep the inner dual intact
+nodual_value(x::Dual{T, V, P}) where {T, V <: Real, P} = ForwardDiff.value(x)
 nodual_value(x::Tuple) = map(nodual_value, x)
 function nodual_value(x::AbstractArray{<:Dual})
-    # valtype rather than `typeof(nodual_value(first(x)))`: identical answer for
-    # both the AbstractFloat and the nested-Dual case above, without the scalar
-    # read of `first(x)`, which a GPU array disallows.
+    # valtype gives the payload type without a scalar read from a GPU array.
     return nodual_value!(similar(x, ForwardDiff.valtype(eltype(x))), x)
 end
 nodual_value!(out, x) = map!(nodual_value, out, x) # Update in-place

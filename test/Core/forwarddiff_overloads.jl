@@ -796,6 +796,54 @@ end
     end
 end
 
+@testset "SparspakFactorization split pattern and scalar storage" begin
+    alg = SparspakFactorization()
+
+    @testset "matrix pattern replacement" begin
+        A = sparse(Diagonal(fill(ForwardDiff.Dual(1.0, 1.0), 3)))
+        b = [1.0, 2.0, 2.0]
+        cache = init(LinearProblem(A, b), alg)
+        @test dual_isapprox(solve!(cache).u, Matrix(A) \ b; rtol = 1.0e-9)
+        symbolic = cache.cacheval.slvr
+
+        same_pattern = 2 .* A
+        cache.A = same_pattern
+        @test dual_isapprox(solve!(cache).u, Matrix(same_pattern) \ b; rtol = 1.0e-9)
+        @test cache.cacheval.slvr === symbolic
+
+        new_pattern = copy(A)
+        new_pattern[1, 2] = ForwardDiff.Dual(0.5, 0.5)
+        cache.A = new_pattern
+        @test dual_isapprox(solve!(cache).u, Matrix(new_pattern) \ b; rtol = 1.0e-9)
+        @test cache.cacheval.slvr !== symbolic
+    end
+
+    @testset "rational Dual matrix" begin
+        A = sparse([ForwardDiff.Dual(1 // 2, 1 // 1);;])
+        u = only(solve(LinearProblem(A, [1 // 1]), alg).u)
+        @test ForwardDiff.value(u) === 2 // 1
+        @test only(ForwardDiff.partials(u)) === -4 // 1
+    end
+
+    @testset "rational Dual RHS" begin
+        A = sparse([1 // 2;;])
+        b = [ForwardDiff.Dual(1 // 1, 1 // 1)]
+        u = only(solve(LinearProblem(A, b), alg).u)
+        @test ForwardDiff.value(u) === 2 // 1
+        @test only(ForwardDiff.partials(u)) === 2 // 1
+    end
+
+    @testset "immutable primal solution buffer" begin
+        A = sparse(Diagonal([ForwardDiff.Dual(2.0, 1.0), ForwardDiff.Dual(4.0, 0.0)]))
+        b = [1.0, 2.0]
+        u0 = SVector(0.0, 0.0)
+        cache = init(LinearProblem(A, b; u0), alg)
+        expected = Matrix(A) \ b
+        @test dual_isapprox(solve!(cache).u, expected; rtol = 1.0e-9)
+        @test cache.linear_cache.u == ForwardDiff.value.(expected)
+    end
+end
+
 # Test that solve still works correctly with GenericLUFactorization
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
 prob = LinearProblem(A, b)

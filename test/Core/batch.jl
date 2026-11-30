@@ -184,17 +184,37 @@ end
             (SparspakFactorization(), sparse(A)),
             (LHLFactorization(), A),
         )
-        @test_throws "$(nameof(typeof(alg))) supports only vector" init(
-            LinearProblem(M, B), alg
-        )
+        err = try
+            init(LinearProblem(M, B), alg)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin("$(nameof(typeof(alg))) supports only vector", err.msg)
     end
     # The default algorithm picks LHL for a `WOperator`.
     W = WOperator{true}(I, 1.0, Matrix(2.0I, 32, 32), zeros(32))
-    @test_throws "LHLFactorization supports only vector" init(LinearProblem(W, rand(32, k)))
+    err = try
+        init(LinearProblem(W, rand(32, k)))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError && occursin("LHLFactorization supports only vector", err.msg)
     # A non-square `A` is reported first.
     @test_throws "requires a square" init(
         LinearProblem(rand(n + 1, n), rand(n + 1, k)), ButterflyFactorization()
     )
+
+    Asparse = spdiagm(0 => [2.0, 4.0])
+    B1 = reshape([6.0, 20.0], 2, 1)
+    @test_throws ArgumentError init(LinearProblem(Asparse, B1), SparspakFactorization())
+    @test_throws ArgumentError init(
+        LinearProblem(Asparse, B1; u0 = zeros(2, 1)), SparspakFactorization()
+    )
+    sol = solve(LinearProblem(Asparse, B1; u0 = zeros(2)), SparspakFactorization())
+    @test sol.u isa Vector{Float64}
+    @test sol.u ≈ [3.0, 5.0]
 end
 
 @testset "Static arrays" begin

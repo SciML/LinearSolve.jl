@@ -577,7 +577,7 @@ function ButterflyFactorization(; thread = Val(true), throwerror = true)
     return ButterflyFactorization(thread; throwerror)
 end
 
-_check_batched_rhs_support(alg::ButterflyFactorization, ::AbstractMatrix) = _throw_vector_rhs_only(alg)
+_check_batched_rhs_support(alg::ButterflyFactorization, ::AbstractMatrix, u0) = _throw_vector_rhs_only(alg)
 
 
 # There's no options like pivot here.

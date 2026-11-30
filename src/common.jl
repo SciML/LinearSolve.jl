@@ -594,15 +594,16 @@ function __init_u0_from_Ab(
 end
 
 """
-    _check_batched_rhs_support(alg, b)
+    _check_batched_rhs_support(alg, b, u0)
 
 Throw an informative `ArgumentError` at `init` time when a matrix (batched)
 right-hand side `b` is used with an algorithm that only supports vector `b`
 (iterative methods without a block variant, and the factorizations whose
 solve takes a single vector). Other factorization-based algorithms support
-matrix `b` and pass through the generic no-op fallback.
+matrix `b` and pass through the generic no-op fallback. `u0` is the
+caller-supplied storage, or `nothing` when it will be allocated.
 """
-_check_batched_rhs_support(alg, b) = nothing
+_check_batched_rhs_support(alg, b, u0) = nothing
 
 # For the factorizations whose solve takes a single vector. Each adds a
 # `_check_batched_rhs_support` method next to its definition.
@@ -615,7 +616,7 @@ function _throw_vector_rhs_only(alg)
         )
     )
 end
-function _check_batched_rhs_support(alg::AbstractKrylovSubspaceMethod, b::AbstractMatrix)
+function _check_batched_rhs_support(alg::AbstractKrylovSubspaceMethod, b::AbstractMatrix, u0)
     throw(
         ArgumentError(
             "Batched (matrix) right-hand sides are only supported by factorization " *
@@ -626,7 +627,7 @@ function _check_batched_rhs_support(alg::AbstractKrylovSubspaceMethod, b::Abstra
         )
     )
 end
-function _check_batched_rhs_support(alg::DefaultLinearSolver, b::AbstractMatrix)
+function _check_batched_rhs_support(alg::DefaultLinearSolver, b::AbstractMatrix, u0)
     # LHL is the default for a split `WOperator`.
     alg.alg === DefaultAlgorithmChoice.LHLFactorization &&
         _throw_vector_rhs_only(LHLFactorization())
@@ -864,7 +865,7 @@ function __init(
 
     # `A` first: the advice for a matrix `b` assumes a square system.
     _check_square_A_support(alg, A)
-    _check_batched_rhs_support(alg, b)
+    _check_batched_rhs_support(alg, b, u0)
 
     u0_ = u0 !== nothing ? u0 : __init_u0_from_Ab(A, b)
 

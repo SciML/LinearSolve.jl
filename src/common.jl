@@ -234,8 +234,9 @@ const NONPERSISTENT_ZERO_FRACTION = 0.5
 # `init_sparse_reduction(A, assumptions)` returns either `nothing` (no reduction
 # for this A) or a concrete reduction-state object; `reduce_operand!(red, A)`
 # returns the matrix to factor (the reduced operand when active, else `A`).
+# `isfresh` is the cache's `isfresh`: whether `A` changed since the last solve.
 init_sparse_reduction(A, assumptions) = nothing
-reduce_operand!(::Nothing, A) = A
+reduce_operand!(::Nothing, A, isfresh::Bool = true) = A
 
 """
     LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, issq, S}

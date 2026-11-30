@@ -382,6 +382,31 @@ reduction(cache) = cache.cacheval.sparse_reduction
             @test sol2.u ≈ Matrix(no_zeros) \ b rtol = 1.0e-8
             @test !red(c2).pending
             @test !red(c2).active
+
+            # RHS-only solves reuse the factorization and must not rescan the pending
+            # matrix: that scan is O(nnz) on every solve. To observe the scan, write filled
+            # values into the cached matrix in place, which leaves `isfresh` unset: a scan
+            # would see them and decide, so the decision must stay pending.
+            c3 = alg === nothing ? init(LinearProblem(copy(proto), copy(b))) :
+                init(LinearProblem(copy(proto), copy(b)), alg)
+            solve!(c3)                                    # factorizes the prototype
+            @test red(c3).pending
+            nonzeros(c3.A) .= nonzeros(filled)            # not seen without `isfresh`
+            for _ in 1:3
+                c3.b = 2 .* b                             # RHS-only solve
+                solve!(c3)
+                @test red(c3).pending
+                @test !red(c3).active
+            end
+            # assigning the filled matrix makes it fresh: now the decision is made
+            x_true = collect(1.0:size(filled, 2))
+            c3.A = copy(filled)
+            c3.b = filled * x_true
+            sol3 = solve!(c3)
+            @test sol3.retcode == ReturnCode.Success
+            @test sol3.u ≈ x_true rtol = 1.0e-8
+            @test !red(c3).pending
+            @test red(c3).active
         end
     end
 

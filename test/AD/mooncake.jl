@@ -356,3 +356,44 @@ end
     A_grad = en_jac[2] |> vec
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
+
+# https://github.com/SciML/LinearSolve.jl/issues/1309
+@testset "non-square reverse" begin
+    for (rows, cols) in ((9, 4), (4, 9))
+        A = randn(rows, cols)
+        b = randn(rows)
+        grad_A = ForwardDiff.gradient(X -> sum(X \ b), A)
+        algs = rows > cols ?
+            (
+                SVDFactorization(), QRFactorization(), NormalCholeskyFactorization(),
+                KrylovJL_LSMR(), nothing,
+            ) :
+            (SVDFactorization(), KrylovJL_LSMR())
+        for alg in algs
+            _, grad = Mooncake.value_and_gradient!!(
+                prepare_gradient_cache(fnice, copy(A), copy(b), alg),
+                fnice, copy(A), copy(b), alg
+            )
+            @test grad[2] ≈ grad_A rtol = 1.0e-8
+        end
+    end
+end
+
+@testset "Wide solve! reverse rule uses the adjoint solver override" begin
+    A = [1.0 0 0; 0 1 0.5]
+    b = [1.0, 2.0]
+    adjoint_operators = Matrix{Float64}[]
+    function precs(M, p)
+        push!(adjoint_operators, Matrix(M))
+        return I, I
+    end
+    sensealg = LinearSolveAdjoint(; linsolve = KrylovJL_LSMR(; precs))
+
+    wide_solve!(cache) = sum(solve!(cache).u)
+    cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()); sensealg)
+    rule = Mooncake.build_rrule(wide_solve!, cache)
+    _, gradient = Mooncake.value_and_pullback!!(rule, 1.0, wide_solve!, cache)
+    @test adjoint_operators == [A', A']
+    @test gradient[2].fields.b ≈ [1, 6 / 5]
+    @test gradient[2].fields.A[:, 3] ≈ [-2 / 5, -8 / 25]
+end

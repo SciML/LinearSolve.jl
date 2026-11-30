@@ -94,6 +94,7 @@ function Mooncake.rrule!!(
         ∂∅ = NoRData()
         ∂u = sol.dx.data.u
 
+        solve_adjoint = nothing
         if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
@@ -102,15 +103,20 @@ function Mooncake.rrule!!(
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr
             )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
+            solve_adjoint = rhs -> solve(
+                LinearProblem(adjoint(A_), rhs), sensealg.linsolve;
+                cache.abstol, cache.reltol, cache.verbose,
                 Pl = adj_Pl, Pr = adj_Pr
             ).u
+            λ = solve_adjoint(∂u)
         end
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        # `cache.A`/`cache.b` were restored above to the operands the solve saw
+        ∂A = LinearSolve._add_nonsquare_pullback!(
+            ∂A, cache, cache.A, cache.b, u_fwd, λ, ∂u, solve_adjoint
+        )
         ∂b = λ
 
         if (iszero(∂b) || iszero(∂A)) && !iszero(tu)

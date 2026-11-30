@@ -142,11 +142,11 @@ end
 # work arrays allocated by its strided-vector specialization.
 function _certified_qmul!(F, x, ::Val{false})
     Q = F.Q
-    return invoke(lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
+    return invoke(LinearAlgebra.lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
 end
 function _certified_qmul!(F, x, ::Val{true})
     Q = adjoint(F.Q)
-    return invoke(lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
+    return invoke(LinearAlgebra.lmul!, Tuple{typeof(Q), AbstractVecOrMat}, Q, x)
 end
 
 function _certified_qr_solve!(cv, A, b, u)

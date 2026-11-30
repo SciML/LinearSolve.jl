@@ -1206,6 +1206,25 @@ end
     @test [ForwardDiff.partials(y, 1) for y in u] ≈ [-4 / 5, 3 / 5]
 end
 
+@testset "Edit a replacement matrix before refactorization" begin
+    A = ForwardDiff.Dual.([2.0 1.0; 1.0 3.0], 0.0)
+    b = ForwardDiff.Dual.([1.0, 2.0], 0.0)
+    alias = LinearAliasSpecifier(alias_A = false)
+    @testset "$(nameof(typeof(alg)))" for alg in (
+            GenericLUFactorization(), SpecializedQRFactorization(), KrylovJL_GMRES(),
+        )
+        cache = init(LinearProblem(A, b), alg; alias)
+        solve!(cache)
+        cache.A = ForwardDiff.Dual.([3.0 1.0; 1.0 3.0], 0.0)
+        cache.A[1, 1] = ForwardDiff.Dual(4.0, 1.0)
+        u = solve!(cache).u
+
+        # A⁻¹ = [3 -1; -1 4] / 11 and dx = -A⁻¹ * [x[1], 0].
+        @test ForwardDiff.value.(u) ≈ [1 / 11, 7 / 11]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [-3 / 121, 1 / 121]
+    end
+end
+
 # https://github.com/SciML/LinearSolve.jl/issues/1315
 @testset "in-place A update plus isfresh refreshes the primal and partials" begin
     Tg = ForwardDiff.Tag{typeof(identity), Float64}

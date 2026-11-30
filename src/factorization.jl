@@ -618,6 +618,7 @@ end
 
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
+    _check_problem_dimensions(A, cache.b, cache.u)
     _check_woperator_convertible(alg, A)
     A = convert(AbstractMatrix, A)
     check_safety = alg.residualsafety && cache.isfresh
@@ -2388,6 +2389,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::DiagonalFactorization;
         kwargs...
     )
+    _check_problem_dimensions(cache.A, cache.b, cache.u)
     A = convert(AbstractMatrix, cache.A)
     if cache.u isa Vector && cache.b isa Vector
         @simd ivdep for i in eachindex(cache.u)

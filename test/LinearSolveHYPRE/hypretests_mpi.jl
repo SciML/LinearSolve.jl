@@ -102,6 +102,23 @@ sol = solve(prob, alg)
 copy!(local_sol, sol.u)
 @test local_sol ≈ ones(local_size)
 
+@testset "Native vector ownership" begin
+    native_b = HYPREVector(comm, b_julia[ilower:iupper], ilower, iupper)
+    native_u = zero(native_b)
+    bad_lower = ilower + (rank == 1)
+    bad_upper = iupper + (rank == 0)
+    bad = HYPREVector(comm, zeros(bad_upper - bad_lower + 1), bad_lower, bad_upper)
+    @test_throws DimensionMismatch init(LinearProblem(A_julia, bad; u0 = native_u), alg)
+    @test_throws DimensionMismatch init(LinearProblem(A_julia, native_b; u0 = bad), alg)
+    @test_throws DimensionMismatch init(LinearProblem(A_julia, b_julia[1:(end - 1)]), alg)
+
+    cache = init(LinearProblem(A_julia, native_b; u0 = native_u), alg)
+    sol = solve!(cache)
+    @test sol.resid < TOL
+    copy!(local_sol, sol.u)
+    @test local_sol ≈ ones(local_size)
+end
+
 A_julia, b_julia = get_julia_system(2.0)
 cache = init(LinearProblem(A_julia, b_julia), HYPREAlgorithm(HYPRE.PCG; comm = comm))
 @test cache.A isa HYPREMatrix

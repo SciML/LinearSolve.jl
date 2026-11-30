@@ -550,6 +550,17 @@ end
     return (verbose_spec, verbose)
 end
 
+_matrix_solution_size(A, b) = (size(A, 2),)
+_matrix_solution_size(A, b::AbstractMatrix) = (size(A, 2), size(b, 2))
+
+_solution_size(A, b) = _matrix_solution_size(A, b)
+function _solution_size(A::SciMLOperators.FunctionOperator, b)
+    if A.traits.batch || b isa AbstractVector
+        return _matrix_solution_size(A, b)
+    end
+    return first(A.traits.sizes)
+end
+
 """
     __init_u0_from_Ab(A, b)
 
@@ -572,12 +583,7 @@ corresponds to a column of `b`.
 - For regular matrices: Returns a similar vector to `b` with appropriate size
 """
 function __init_u0_from_Ab(A, b)
-    u0 = similar(b, size(A, 2))
-    fill!(u0, false)
-    return u0
-end
-function __init_u0_from_Ab(A, b::AbstractMatrix)
-    u0 = similar(b, size(A, 2), size(b, 2))
+    u0 = similar(b, _solution_size(A, b)...)
     fill!(u0, false)
     return u0
 end
@@ -714,10 +720,36 @@ Validate that the operator `A`, right-hand side `b`, and solution container `u`
 (when `u !== nothing`) have mutually compatible dimensions, throwing a
 `DimensionMismatch` otherwise.
 """
-@inline function _check_problem_dimensions(A, b, u)
-    sA = _operator_size(A)
-    sA === nothing && return nothing
-    m, n = sA
+@inline function _check_problem_dimensions(A, b, u, adjoint::Bool = false)
+    dims = _operator_size(A)
+    dims === nothing && return nothing
+    m, n = adjoint ? reverse(dims) : dims
+    return _check_matrix_dimensions(m, n, b, u)
+end
+
+@inline function _check_problem_dimensions(
+        A::SciMLOperators.FunctionOperator, b, u, adjoint::Bool = false
+    )
+    m, n = adjoint ? reverse(size(A)) : size(A)
+    A.traits.batch && return _check_matrix_dimensions(m, n, b, u)
+    # The prototype shapes are stored in traits because size(A) only reports flattened dimensions.
+    ushape, bshape = adjoint ? reverse(A.traits.sizes) : A.traits.sizes
+    _check_function_operator_shape(b, bshape, m, "Right-hand side `b`")
+    _check_function_operator_shape(u, ushape, n, "Solution `u`")
+    if b isa AbstractArray && u isa AbstractArray && ndims(b) != ndims(u)
+        throw(DimensionMismatch("Right-hand side `b` and solution `u` must both use prototype shapes or both be vectors."))
+    end
+    return nothing
+end
+
+@inline function _check_function_operator_shape(x, shape, len, role)
+    if x isa AbstractArray && size(x) != shape && size(x) != (len,)
+        throw(DimensionMismatch("$role has size $(size(x)), expected $shape or ($len,)."))
+    end
+    return nothing
+end
+
+@inline function _check_matrix_dimensions(m, n, b, u)
     if b isa AbstractVector
         length(b) == m || _throw_b_length_mismatch(m, n, length(b))
     elseif b isa AbstractMatrix
@@ -1097,7 +1129,7 @@ solution is written into `cache.u` as usual.
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
-    _check_problem_dimensions(cache.A, cache.b, cache.u)
+    _check_problem_dimensions(cache.A, cache.b, cache.u, adjoint)
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
     return solve!(cache, cache.alg, args...; kwargs...)
 end

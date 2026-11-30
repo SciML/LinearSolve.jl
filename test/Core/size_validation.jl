@@ -132,6 +132,48 @@ using SciMLOperators: MatrixOperator, FunctionOperator
         @test solve!(c2).u ≈ A12 \ b12
     end
 
+    @testset "Rectangular adjoint cache dimensions" begin
+        A = [1.0 0.0; 0.0 2.0; 0.0 0.0]
+        for alg in (nothing, QRFactorization(), SVDFactorization(), NormalCholeskyFactorization())
+            cache = init(LinearProblem(A, [1.0, 2.0, 0.0]), alg)
+            @test solve!(cache).u ≈ [1.0, 1.0]
+            @test_throws DimensionMismatch solve!(cache; adjoint = true)
+            cache.b = [1.0, 2.0]
+            @test_throws DimensionMismatch solve!(cache; adjoint = true)
+            cache.u = zeros(3)
+            @test solve!(cache; adjoint = true).u ≈ [1.0, 1.0, 0.0]
+        end
+    end
+
+    @testset "Nonbatched FunctionOperator dimensions" begin
+        op!(w, v, u, p, t) = (w .= 2 .* v)
+        inv!(w, v, u, p, t) = (w .= v ./ 2)
+        A = FunctionOperator(op!, zeros(2, 2); op_inverse = inv!, batch = false)
+        for alg in (nothing, DirectLdiv!())
+            b = fill(6.0, 2, 2)
+            @test solve(LinearProblem(A, b), alg).u == fill(3.0, 2, 2)
+            @test solve(LinearProblem(A, vec(b)), alg).u == fill(3.0, 4)
+            @test solve(LinearProblem(A, b; u0 = zeros(2, 2)), alg).u == fill(3.0, 2, 2)
+            @test_throws DimensionMismatch init(LinearProblem(A, b; u0 = zeros(4)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(A, reshape(b, 4, 1)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(A, b; u0 = zeros(1, 4)), alg)
+        end
+    end
+
+    @testset "Explicit cache solve dimensions" begin
+        for (A, alg) in (
+                (Diagonal([2.0, 3.0]), DiagonalFactorization()),
+                ([2.0 0.0; 0.0 3.0], LUFactorization()),
+            )
+            cache = init(LinearProblem(A, [4.0, 6.0]), alg)
+            @test solve!(cache).u ≈ [2.0, 2.0]
+            cache.b = [4.0]
+            cache.u = zeros(1)
+            @test_throws DimensionMismatch solve!(cache)
+            @test_throws DimensionMismatch solve!(cache, alg)
+        end
+    end
+
     @testset "ForwardDiff DualLinearCache validation" begin
         p = ForwardDiff.Dual(2.0, 1.0)
         Ad = [i == j ? 10.0 + p : 0.1 + 0 * p for i in 1:4, j in 1:4]
@@ -150,7 +192,8 @@ using SciMLOperators: MatrixOperator, FunctionOperator
             @test_throws DimensionMismatch (dc.b = [bd; p])
             @test_throws DimensionMismatch (dc.A = fill(0.1 + p, 5, 5) + 5I)
             @test_throws DimensionMismatch (dc.u = zeros(typeof(p), 3))
-            @test_throws DimensionMismatch reinit!(dc; A = copy(Ad), b = bd[1:3])
+            @test_throws DimensionMismatch reinit!(dc; A = 2Ad, b = bd[1:3])
+            @test dc.A == Ad
 
             # Failed assignments must not corrupt the inner primal buffer
             sol = solve!(dc)

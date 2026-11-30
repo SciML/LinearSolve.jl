@@ -1,7 +1,8 @@
 module LinearSolveHYPREExt
 
 using LinearAlgebra
-using HYPRE.LibHYPRE: HYPRE_Complex, HYPREError, HYPRE_ERROR_CONV
+using HYPRE.LibHYPRE: HYPRE_Complex, HYPREError, HYPRE_ERROR_CONV,
+    HYPRE_BigInt, HYPRE_IJVectorGetLocalRange
 using HYPRE: HYPRE, HYPREMatrix, HYPRESolver, HYPREVector
 using LinearSolve: HYPREAlgorithm, LinearCache, LinearProblem, LinearSolve,
     OperatorAssumptions, default_tol, init_cacheval, __issquare,
@@ -52,6 +53,20 @@ function local_row_partition(nrows::Integer, comm::MPI.Comm)
 end
 
 is_distributed_comm(comm) = !(comm === nothing) && comm != MPI.COMM_NULL && MPI.Comm_size(comm) > 1
+
+function check_native_vector_partition(comm, v, n, role)
+    v isa HYPREVector || return nothing
+    expected = local_row_partition(n, comm)
+    lower, upper = Ref{HYPRE_BigInt}(), Ref{HYPRE_BigInt}()
+    ierr = HYPRE_IJVectorGetLocalRange(v, lower, upper)
+    iszero(ierr) || throw(HYPREError(:HYPRE_IJVectorGetLocalRange, ierr))
+
+    # Every rank must reject before any rank enters collective HYPRE construction.
+    if MPI.Allreduce((lower[], upper[]) != expected, |, comm)
+        throw(DimensionMismatch("Native HYPRE `$role` ownership does not match the matrix partition."))
+    end
+    return nothing
+end
 
 auto_hypre_matrix(::HYPREAlgorithm, A::HYPREMatrix) = A
 auto_hypre_vector(::HYPREAlgorithm, b::HYPREVector) = b
@@ -200,6 +215,11 @@ function SciMLBase.init(
     # Auto-construction of HYPREMatrix/HYPREVector touches MPI inside HYPRE.jl.
     LinearSolve._check_problem_dimensions(A, b, u0)
     ensure_hypre_initialized(A, b, u0)
+    if A isa AbstractMatrix && (b isa HYPREVector || u0 isa HYPREVector)
+        comm = is_distributed_comm(alg.comm) ? alg.comm : MPI.COMM_SELF
+        check_native_vector_partition(comm, b, size(A, 1), "b")
+        check_native_vector_partition(comm, u0, size(A, 2), "u0")
+    end
     A = auto_hypre_matrix(alg, A)
     b = auto_hypre_vector(alg, b)
     u0 = u0 === nothing ? nothing : auto_hypre_vector(alg, u0)

@@ -155,6 +155,8 @@ _can_reuse_cache_factorization(::_AdjointFactorizationReuse, alg, cacheval) = fa
 _custom_can_reuse_adjoint_factorization(::AbstractFactorization, cacheval) = false
 _custom_adjoint_factorization_solve(::AbstractFactorization, cacheval, A, b) = nothing
 
+_qr_adjoint_solve(F, A, b) = adjoint(F) \ b
+
 """
     _adjoint_factorization_solve(alg, cacheval, A, b)
 

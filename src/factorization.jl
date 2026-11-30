@@ -1028,6 +1028,7 @@ _is_wrapped_sparse(A) = false
 
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
+    _is_wrapped_sparse(A) && return _wrapped_sparse_qr(A, alg.pivot)
     if ArrayInterface.can_setindex(typeof(A))
         # Sparse CSC (SPQR) does not accept a pivoting strategy, and CUDA's
         # `qr` does not accept extra args either. Use the no-arg `qr(A)`
@@ -1043,11 +1044,6 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = MinNormQR(qr(copy(transpose(A))))
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
-        elseif _is_wrapped_sparse(A)
-            # Materialize the CSC for SPQR. For wide systems factor Aᴴ to get
-            # an orthogonal basis of the row space.
-            W = Base.USE_GPL_LIBS && is_underdetermined(A) ? adjoint(A) : A
-            fact = qr(SparseMatrixCSC(W))
         elseif alg.inplace
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
@@ -2721,6 +2717,16 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
     )
     return quote
         A = convert(AbstractMatrix, cache.A)
+        if alg isa QRFactorization && _is_wrapped_sparse(A) && isempty(A)
+            b, u = cache.b, cache.u
+            size(b, 1) == size(A, 1) && size(u, 1) == size(A, 2) && size(u, 2) == size(b, 2) ||
+                throw(DimensionMismatch("incompatible QR solve dimensions"))
+            y = u isa SVector ? zero(u) : fill!(u, zero(eltype(u)))
+            cache.isfresh = false
+            return SciMLBase.build_linear_solution(
+                alg, y, nothing, nothing; retcode = ReturnCode.Success
+            )
+        end
         check_safety = _get_residualsafety(alg) && cache.isfresh
         # Back up A before in-place LU when:
         #   - residualsafety is enabled (for residual check using original A), OR

@@ -126,11 +126,11 @@ function _ldiv_status!(u, A, b)
     try
         ldiv!(u, A, b)
     catch e
-        if e isa LinearAlgebra.SingularException ||
-                e isa LinearAlgebra.ZeroPivotException ||
-                (e isa LinearAlgebra.LAPACKException && e.info > 0)
-            return Int(e.info)
-        end
+        # One test per type, so that `e.info` is read from a concrete type: the caught
+        # value is untyped, and reading it through the combined test is a runtime dispatch.
+        e isa LinearAlgebra.SingularException && return Int(e.info)
+        e isa LinearAlgebra.ZeroPivotException && return Int(e.info)
+        e isa LinearAlgebra.LAPACKException && e.info > 0 && return Int(e.info)
         rethrow()
     end
     return 0

@@ -24,7 +24,7 @@ end
 
 function SciMLBase.init(prob::BorderedLinearProblem, alg::DirectBLS; kwargs...)
     _check_problem_sizes(prob)
-    J = prob.J isa AbstractMatrix ? prob.J : Matrix(prob.J)
+    J = prob.J isa Union{AbstractMatrix, AbstractSciMLOperator} ? prob.J : Matrix(prob.J)
     _check_jacobian_size(J, length(prob.f))
     return DirectCache(alg, prob, kwargs)
 end

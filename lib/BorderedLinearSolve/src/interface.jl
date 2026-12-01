@@ -19,6 +19,8 @@ Replace the given parts of the cached problem and keep the rest, as `LinearSolve
 Passing `J` prepares a fresh factorization for the next `solve!`, including when `J`
 is the same array changed in place. For [`BorderingBLS`](@ref), pass `J` after each
 in-place change. Updating only the border or the right-hand side reuses its factorization.
+With aliasing enabled, an LU solve may overwrite `J` with its factors, so restore the
+full coefficient matrix or pass a fresh one before calling `reinit!`.
 
 [`DirectBLS`](@ref) assembles and refactors on every solve.
 

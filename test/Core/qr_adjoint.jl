@@ -131,10 +131,31 @@ end
         # Backslash handles the generic RHS using the original factors.
         fact = isnothing(alg) ? cache.cacheval.QRFactorizationPivoted : cache.cacheval
         @test fact isa QRPivoted{Float64}
+        seed = BigFloat[1, 1, 1]
+        expected_adjoint = BigFloat[0.5, 1]
+        # The cached factors are Float64 even when the seed promotes the solve.
+        @test LinearSolve._adjoint_solve(cache, seed) ≈ expected_adjoint rtol = 10eps(Float64)
+        @test only(Zygote.gradient(y -> dot(seed, solve(LinearProblem(A, y), alg).u), b)) ≈
+            expected_adjoint rtol = 10eps(Float64)
     end
 end
 
-@testset "Mixed-precision QR refactorization allocations" begin
+@testset "Wide QR tracks rank from the in-place workspace" begin
+    for alg in (QRFactorization(ColumnNorm()), nothing), δ in (0.0, 1.0e-18)
+        A = [1.0 0.0 0.0; 0.0 δ δ]
+        cache = init(LinearProblem(A, [1 // 1, 2 // 1]; u0 = zeros(3)), alg)
+        @test solve!(cache).u ≈ [1.0, 0.0, 0.0]
+        fact = isnothing(alg) ? cache.cacheval.QRFactorizationPivoted : cache.cacheval
+        @test fact isa LinearSolve._PivotedQRCache && fact.rank == 1
+        for seed in ([0.0, 1.0, 1.0], BigFloat[0, 1, 1])
+            @test LinearSolve._adjoint_solve(cache, seed) == zeros(2)
+        end
+        cache.b = [0 // 1, 1 // 1, 1 // 1]
+        @test solve!(cache; adjoint = true).u == zeros(2)
+    end
+end
+
+@testset "QR refactorization allocations" begin
     function refactor_and_solve!(cache, work, A)
         copyto!(work, A)
         cache.A = work
@@ -144,28 +165,37 @@ end
     function refactor_reference!(slot, x, work, A, b)
         copyto!(work, A)
         slot[] = qr!(work, ColumnNorm())
-        x .= slot[] \ b
+        if b isa SVector
+            x .= slot[] \ b
+        else
+            ldiv!(x, slot[], b)
+        end
         return nothing
     end
     function refactor_allocations(f, args...)
         f(args...)
-        return @allocated f(args...)
+        return (bytes = @allocated(f(args...)), count = @allocations(f(args...)))
     end
     rng = MersenneTwister(1461)
-    for m in (128, 256), alg in (
+    for (m, n, T) in ((128, 128, Float32), (256, 128, Float32), (4, 8, Float64)),
+            alg in (
                 QRFactorization(ColumnNorm()),
                 LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.QRFactorizationPivoted),
             )
-        A = randn(rng, Float32, m, 128)
-        b = SVector{m, Float64}(randn(rng, m))
+        A = randn(rng, T, m, n)
+        b = T === Float32 ? SVector{m, Float64}(randn(rng, m)) : randn(rng, m)
         work = copy(A)
         cache = init(LinearProblem(work, b), alg; alias = LinearAliasSpecifier(alias_A = true))
         slot = Ref(qr(A, ColumnNorm()))
         x = zeros(Float64, size(A, 2))
 
-        # The merge base stores the unpromoted factors and solves with backslash.
-        reference_bytes = refactor_allocations(refactor_reference!, slot, x, copy(A), A, b)
-        @test refactor_allocations(refactor_and_solve!, cache, work, A) <= reference_bytes
+        # Match the merge base's refactorization and forward solve.
+        reference = refactor_allocations(refactor_reference!, slot, x, copy(A), A, b)
+        actual = refactor_allocations(refactor_and_solve!, cache, work, A)
+        @test actual.bytes <= reference.bytes
+        if m < n
+            @test actual.count <= reference.count
+        end
         @test cache.u ≈ x
     end
 end

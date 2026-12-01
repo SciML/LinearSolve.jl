@@ -189,7 +189,7 @@ function _qr_adjoint_solve(F, b)
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, b)
     end
     if F isa LinearAlgebra.QRPivoted && size(F, 1) < size(F, 2)
-        return _wide_qr_adjoint_solve(F, b, size(F, 1))
+        return _wide_qr_adjoint_solve(F, b, size(F, 1), ColumnNorm())
     end
     return adjoint(F) \ b
 end
@@ -209,7 +209,7 @@ function _qr_adjoint_solve(c::_PivotedQRCache, b)
     return _wide_qr_adjoint_solve(effective, b, r)
 end
 
-function _wide_qr_adjoint_solve(F, b, r)
+function _wide_qr_adjoint_solve(F, b, r, pivot = NoPivot())
     m, n = size(F)
     size(b, 1) == n || throw(DimensionMismatch("adjoint right-hand side must have $n rows"))
     if iszero(r)
@@ -220,7 +220,13 @@ function _wide_qr_adjoint_solve(F, b, r)
     # r rows of R, then map back through the first r columns of Q.
     rhs = b isa AbstractVector ? b[F.p] : b[F.p, :]
     rows = Base.OneTo(r)
-    z = qr(adjoint(view(F.R, rows, :))) \ rhs
+    Rt = adjoint(view(F.R, rows, :))
+    # Pivoted QR supports generic promotion when compact WY cannot.
+    z = if promote_type(eltype(F), eltype(b)) <: BLASELTYPES
+        qr(Rt, pivot) \ rhs
+    else
+        qr(Rt, ColumnNorm()) \ rhs
+    end
     r == m && return F.Q * z
 
     y = zeros(eltype(z), m, size(b)[2:end]...)

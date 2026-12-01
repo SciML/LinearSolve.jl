@@ -1025,28 +1025,28 @@ end
 _qr_split_complex_rhs(::Type{T}, b) where {T} =
     T <: Union{Float32, Float64} && b isa VecOrMat{Complex{T}}
 
-_qr_tracks_rank(F) = F isa LinearAlgebra.QRPivoted{<:BLASELTYPES, <:StridedMatrix}
+_qr_tracks_rank(::Any) = false
+_qr_tracks_rank(::LinearAlgebra.QRPivoted{<:BLASELTYPES, <:StridedMatrix}) = true
 
 _factorization_cache(alg, F, b, u, cached = nothing) = F
 function _factorization_cache(
         ::QRFactorization, F::LinearAlgebra.QRPivoted{T, S, C, P}, b, u, cached = nothing
     ) where {T, S, C, P}
-    # Leave generic backslash dispatch to Julia, which can preserve the units
-    # of the factors independently of the solution type.
-    Tb = eltype(b)
-    scalars = Union{BLASELTYPES, Float16, ComplexF16}
-    (T <: scalars && Tb <: scalars && isconcretetype(T) && isconcretetype(Tb)) || return F
-
     # Static vector solves use `F \ b`, which can change the factor type.
-    # Other solves pass the original factors and the output workspace to ldiv!.
-    backslash = b isa SVector || u isa SVector
-    Tsolve = if backslash && !_qr_split_complex_rhs(T, b)
-        typeof(oneunit(Tb) / oneunit(T))
+    Tsolve = if b isa SVector || u isa SVector
+        # Julia's generic backslash preserves the units of the factors.
+        Tb = eltype(b)
+        scalars = Union{BLASELTYPES, Float16, ComplexF16}
+        (T <: scalars && Tb <: scalars && isconcretetype(T) && isconcretetype(Tb)) || return F
+        effective = _qr_split_complex_rhs(T, b) ? T : typeof(oneunit(Tb) / oneunit(T))
+        effective <: BLASELTYPES || return F
+        (effective !== T || _qr_tracks_rank(F)) || return F
+        effective
     else
+        # ldiv! converts the RHS into the workspace before using the factors.
+        (_qr_tracks_rank(F) && eltype(u) === T) || return F
         T
     end
-    Tsolve <: BLASELTYPES || return F
-    (Tsolve !== T || (_qr_tracks_rank(F) && (backslash || eltype(u) === T))) || return F
     m = size(F, 1)
     rank = m > 0 ? -1 : 0
     if cached isa _PivotedQRCache{typeof(F), <:Any, Tsolve}

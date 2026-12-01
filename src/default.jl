@@ -1283,11 +1283,9 @@ fallback's `qr!` overwrote `cache.A` with its own factors — so the adjoint is
 routed the way `_reuse_qr_fallback` / `_reuse_sparse_qr_fallback` route the
 forward solve.
 
-Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
-whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+Dense: when the wide forward fallback tracks numerical rank, the adjoint reuses
+the cached factors and rank to transpose the truncated forward map. Otherwise it
+factorizes the adjoint of the backed-up matrix to solve `Aᴴ λ = dy`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for

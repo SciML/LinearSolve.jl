@@ -88,9 +88,11 @@ function Mooncake.rrule!!(
     function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
         ∂u = sol.dx.data.u
-        # A zero cotangent, as `prepare_gradient_cache` or an adjoint ODE solve passes, has
-        # nothing to propagate. One that reached `cache.u` instead still errors below.
-        if iszero(∂u) && iszero(fdata(_cache.dx).fields.u)
+        # Only a direct read of `cache.u` puts a cotangent on it; `sol.u` has its own.
+        if !iszero(fdata(_cache.dx).fields.u)
+            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
+        end
+        if iszero(∂u)
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
@@ -113,13 +115,8 @@ function Mooncake.rrule!!(
         ∂A = .-(λ .* tu)
         ∂b = λ
 
-        if (iszero(∂b) || iszero(∂A)) && !iszero(tu)
-            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
-        end
-
         fdata(_cache.dx).fields.A .+= ∂A
         fdata(_cache.dx).fields.b .+= ∂b
-        fdata(_cache.dx).fields.u .+= ∂u
 
         # rdata for cache is a struct with NoRdata field values
         return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)

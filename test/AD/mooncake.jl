@@ -340,6 +340,31 @@ rule = Mooncake.build_rrule(f_4, copy(A), copy(b1), copy(b2))
     @test db ≈ ForwardDiff.gradient(x -> f_6(eltype(x).(A), x), copy(b1))
 end
 
+@testset "Reused cache with a cotangent on only one solve" begin
+    function f_7(A, b1, b2)
+        cache = init(LinearProblem(A, b1), LUFactorization())
+        s1 = copy(solve!(cache).u)
+        cache.b = b2
+        s2 = copy(solve!(cache).u)
+        return (s1, s2)
+    end
+    A7 = [3.0 1.0; -2.0 4.0]
+    b17 = [0.0, 14.0]
+    b27 = [7.0, 0.0]
+    rule = Mooncake.build_rrule(f_7, copy(A7), copy(b17), copy(b27))
+    for (seed, dA_ref, db1_ref, db2_ref) in (
+            ((zeros(2), [1.0, -2.0]), [0.0 0.0; 1.0 0.5], zeros(2), [0.0, -0.5]),
+            (([1.0, -2.0], zeros(2)), [0.0 0.0; -0.5 1.5], [0.0, -0.5], zeros(2)),
+        )
+        _, (_, dA, db1, db2) = Mooncake.value_and_pullback!!(
+            rule, seed, f_7, copy(A7), copy(b17), copy(b27)
+        )
+        @test dA ≈ dA_ref
+        @test db1 ≈ db1_ref
+        @test db2 ≈ db2_ref
+    end
+end
+
 A = rand(n, n);
 b1 = rand(n);
 

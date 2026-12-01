@@ -1164,10 +1164,13 @@ that do not define `update_tolerances_internal!`, throw instead of silently
 ignoring the request.
 """
 function update_tolerances!(cache; abstol = nothing, reltol = nothing)
+    # `init` stores tolerances as plain values of the working eltype, so do the same here
     if abstol !== nothing
+        abstol = convert(typeof(cache.abstol), SciMLBase.value(abstol))
         cache.abstol = abstol
     end
     if reltol !== nothing
+        reltol = convert(typeof(cache.reltol), SciMLBase.value(reltol))
         cache.reltol = reltol
     end
     return update_tolerances_internal!(cache, cache.alg, abstol, reltol)

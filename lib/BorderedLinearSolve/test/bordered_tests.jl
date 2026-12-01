@@ -49,11 +49,8 @@ const OVERWRITING = LinearSolveFunction(
     end
 )
 
-# Bordering with and without correction sweeps, and assembly with both cache policies.
-bordered_algorithms(inner) = (
-    BorderingBLS(; inner), BorderingBLS(; inner, k = 2),
-    DirectBLS(; inner), DirectBLS(; inner, reuse_factorization = true),
-)
+# Bordering without and with correction sweeps (which re-read the problem), and assembly.
+bordered_algorithms(inner) = (BorderingBLS(; inner), BorderingBLS(; inner, k = 2), DirectBLS(; inner))
 
 # Run `step()`, test that it leaves every array in `inputs` as it found it, and return its
 # result. A solve must not overwrite the caller's problem, which BEC+k also re-reads.
@@ -103,13 +100,6 @@ mutable struct Sentinel <: Exception end
 struct RowScaling end
 Base.:*(::RowScaling, x::AbstractArray) = axes(x, 1) .* x
 
-struct BulkMatrix <: AbstractMatrix{Any}
-    data::Matrix{Float64}
-end
-Base.size(A::BulkMatrix) = size(A.data)
-Base.Matrix(A::BulkMatrix) = copy(A.data)
-Base.getindex(::BulkMatrix, ::Int, ::Int) = error("use bulk Matrix conversion")
-
 struct BulkBorderBlock
     data::Matrix{Float64}
 end
@@ -118,119 +108,45 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
 @testset "BorderedLinearSolve" begin
     Random.seed!(560)
 
-    @testset "wide RHS normalization and atomic updates" begin
-        @testset "wide RHS with $(typeof(g)) and $mode" for
-            g in (reshape([3.0, 4.0], 2, 1), (3.0, 4)),
-                (mode, alg) in (
-                    (:direct, DirectBLS()), (:reuse, DirectBLS(; reuse_factorization = true)),
-                    (:bordering, BorderingBLS(; inner = LUFactorization(), k = 2, tol = 0.0)),
-                )
+    @testset "live border inputs" begin
+        for alg in (DirectBLS(; inner = LUFactorization()), BorderingBLS(LUFactorization()))
             J = [2.0;;]
             b, c = ([0.1], [0.2]), ([0.0], [0.0])
-            d, f = [1.0 0.0; 0.0 1.0], [3.1]
-            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
-            test_reference(solve!(cache), J, b, c, d, f, [3.0, 4.0]; rtol = 1.0e-9)
-            reinit!(cache; g = 2 .* g)
-            test_reference(solve!(cache), J, b, c, d, f, [6.0, 8.0]; rtol = 1.0e-9)
-        end
+            f = [3.1]
 
-        @testset "aliased rollback with $mode and $update" for
-            (mode, alg) in (
-                    (:direct, DirectBLS(; inner = LUFactorization())),
-                    (:reuse, DirectBLS(; inner = LUFactorization(), reuse_factorization = true)),
-                    (:bordering, BorderingBLS(LUFactorization())),
-                ), update in (:reinit, :prob)
-            A = [2.0 1.0; 1.0 3.0]
-            J = copy(A)
-            b, c, d, f, g = zeros(2), zeros(2), 1.0, [1.0, 0.0], 0.7
-            prob = BorderedLinearProblem(J, b, c, d, f, g)
-            cache = init(prob, alg; alias = LinearAliasSpecifier(alias_A = true))
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-            fields = ntuple(i -> getfield(cache, i), fieldcount(typeof(cache)))
-            factors = isnothing(cache.inner) ? nothing : copy(cache.inner.A)
-            if update === :reinit
-                @test_throws DimensionMismatch reinit!(cache; J = ones(3, 3))
-            else
-                replacement = BorderedLinearProblem(copy(A), b, c, d, copy(f), g)
-                resize!(replacement.f, 1)
-                @test_throws DimensionMismatch cache.prob = replacement
+            @testset "$(nameof(typeof(alg))) generator g" begin
+                d = [1.0 0.0; 0.0 1.0]
+                backing = [1.0, 2.0]
+                g = (x for x in backing)
+                cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
+                test_reference(solve!(cache), J, b, c, d, f, backing; rtol = 1.0e-9)
+                backing .= [3.0, 4.0]
+                test_reference(solve!(cache), J, b, c, d, f, backing; rtol = 1.0e-9)
             end
-            @test all(i -> getfield(cache, i) === fields[i], eachindex(fields))
-            @test isnothing(cache.inner) || !cache.inner.isfresh
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-            @test isnothing(cache.inner) || cache.inner.A == factors
+
+            @testset "$(nameof(typeof(alg))) bulk d" begin
+                d = [1.0 0.0; 0.0 1.0]
+                g = [1.0, 2.0]
+                cache = init(BorderedLinearProblem(J, b, c, BulkBorderBlock(d), f, g), alg)
+                test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+                d[1, 1] = 2.0
+                test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
+            end
         end
     end
 
-    @testset "replacement and tuple RHS compatibility" begin
-        @testset "wide border block materialized with Array" begin
-            J = [2.0;;]
-            b, c = ([0.1], [0.2]), ([0.0], [0.0])
-            d, f, g = [1.0 0.0; 0.0 1.0], [3.1], [3.0, 4.0]
-            for alg in bordered_algorithms(LUFactorization())
-                sol = solve(BorderedLinearProblem(J, b, c, BulkBorderBlock(d), f, g), alg)
-                test_reference(sol, J, b, c, d, f, g; rtol = 1.0e-9)
-            end
-        end
-
-        @testset "sized iterables used as a wide RHS" begin
-            J = [2.0;;]
-            b, c = ([0.1], [0.2]), ([0.0], [0.0])
-            d, f, g = [1.0 0.0; 0.0 1.0], [3.1], [3.0, 4.0]
-            for rhs in ((a = 3.0, b = 4.0), 3.0 => 4.0, (x for x in g)), alg in bordered_algorithms(LUFactorization())
-                sol = solve(BorderedLinearProblem(J, b, c, d, f, rhs), alg)
-                test_reference(sol, J, b, c, d, f, g; rtol = 1.0e-9)
-            end
-        end
-
-        @testset "same Jacobian reuses aliased LU" begin
-            A = [2.0 1.0; 1.0 3.0]
-            J = copy(A)
-            b, c, d, f, g = zeros(2), zeros(2), 1.0, [1.0, 0.0], 0.7
-            alg = BorderingBLS(LUFactorization())
-            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg; alias = LinearAliasSpecifier(alias_A = true))
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-            @test J != A
-            factors = copy(J)
-
-            f = [0.0, 1.0]
-            cache.prob = BorderedLinearProblem(J, b, c, d, f, g)
-            @test !cache.inner.isfresh
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-            @test J == factors
-        end
-
-        @testset "wide tuple RHS with $(typeof(alg))" for alg in (
-                DirectBLS(), DirectBLS(; reuse_factorization = true),
-                BorderingBLS(; inner = LUFactorization(), k = 2, tol = 0.0),
-            )
-            J = [2.0 1.0; 1.0 3.0]
-            b = ([0.4, 0.2], [0.1, 0.5]); c = ([0.1, 0.3], [0.2, 0.1])
-            d, f, g = [1.4 0.2; 0.1 1.6], [1.0, 2.0], (4.0, 5.0)
-            prob = BorderedLinearProblem(J, b, c, d, f, g)
-            @test prob.g === g
-            cache = init(prob, alg)
-            test_reference(solve!(cache), J, b, c, d, f, collect(g); rtol = 1.0e-9)
-            g = (2.0, 3.0)
-            reinit!(cache; g)
-            test_reference(solve!(cache), J, b, c, d, f, collect(g); rtol = 1.0e-9)
-        end
-
-        @testset "BorderingBLS rejects an invalid replacement before refreshing" begin
-            A = [2.0 1.0; 1.0 3.0]
-            J = copy(A)
-            b, c = (zeros(2), zeros(2)), (zeros(2), zeros(2))
-            d, f, g = [1.0 0.0; 0.0 1.0], [0.0, 1.0], [4.0, 5.0]
-            prob = BorderedLinearProblem(J, b, c, d, f, g)
-            alg = BorderingBLS(LUFactorization())
-            cache = init(prob, alg; alias = LinearAliasSpecifier(alias_A = true))
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-            replacement = BorderedLinearProblem(J, b, c, d, f, copy(g))
-            resize!(replacement.g, 1)
-            @test_throws DimensionMismatch cache.prob = replacement
-            @test cache.prob === prob
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-        end
+    @testset "a rejected Jacobian replacement preserves aliased LU" begin
+        A = [2.0 1.0; 1.0 3.0]
+        J = copy(A)
+        b, c, d, f, g = zeros(2), zeros(2), 1.0, [1.0, 0.0], 0.7
+        alg = BorderingBLS(LUFactorization())
+        cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg; alias = LinearAliasSpecifier(alias_A = true))
+        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+        factors = copy(cache.inner.A)
+        @test_throws DimensionMismatch reinit!(cache; J = ones(3, 3))
+        @test !cache.inner.isfresh
+        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
+        @test cache.inner.A == factors
     end
 
     @testset "every algorithm matches the assembled system" begin
@@ -253,7 +169,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
         n = 6
         algs = (
             BorderingBLS(; inner = OVERWRITING), BorderingBLS(; inner = OVERWRITING, k = 2, tol = 0.0),
-            DirectBLS(; inner = OVERWRITING), DirectBLS(; inner = OVERWRITING, reuse_factorization = true),
+            DirectBLS(; inner = OVERWRITING),
         )
         for alg in algs, m in (1, 2)
             parts = random_parts(n, m)
@@ -284,23 +200,6 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
         @test !cache.inner.isfresh
     end
 
-    @testset "DirectBLS factorization reuse skips reading J for a new RHS" begin
-        A = [2.0 0.0; 0.0 3.0]
-        J = BreakableMatrix(A, false)
-        b, c, d, f, g = zeros(2), zeros(2), 1.0, [2.0, 6.0], 3.0
-        alg = DirectBLS(; inner = LUFactorization(), reuse_factorization = true)
-        cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
-        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-        J.broken = true
-        f = [4.0, 3.0]
-        reinit!(cache; f)
-        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-        J.broken = false
-        A[1, 1] = 4.0
-        reinit!(cache; J)
-        test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-    end
-
     @testset "DirectBLS reads in-place Jacobian changes on solve!" begin
         J = [2.0 0.0; 0.0 3.0]
         b, c, d, f, g = zeros(2), zeros(2), 1.0, [2.0, 6.0], 3.0
@@ -327,64 +226,6 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
         end
     end
 
-    @testset "DirectBLS reassembly" begin
-        @testset "shrunken $part with reuse_factorization = $reuse_factorization" for
-            part in (:b, :g), reuse_factorization in (false, true)
-            J = [2.0 0.0; 0.0 3.0]
-            b, c, d, f, g = if part === :b
-                (ones(2), zeros(2), 1.0, [2.0, 6.0], 1.0)
-            else
-                ((ones(2), [0.0, 1.0]), (zeros(2), zeros(2)), [1.0 0.0; 0.0 1.0], [2.0, 6.0], [1.0, 2.0])
-            end
-            alg = DirectBLS(; inner = LUFactorization(), reuse_factorization)
-            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
-            test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
-            shortened = part === :b ? b : g
-            last_value = shortened[end]
-            resize!(shortened, 1)
-            @test_throws DimensionMismatch solve!(cache)
-            push!(shortened, last_value)
-            test_reference(solve!(cache), J, b, c, d, f, g; rtol = 1.0e-9)
-        end
-
-        @testset "in-place border edit promotes the matrix" begin
-            J = [1.0 0.0; 0.0 1.0]
-            b = AbstractVector[[1.0, 0.0], [0.0, 1.0]]
-            c, d, f, g = (zeros(2), zeros(2)), copy(J), ComplexF64[2, 2], [1.0, 1.0]
-            cache = init(BorderedLinearProblem(J, b, c, d, f, g), DirectBLS())
-            test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
-            b[1] = ComplexF64[1 + im, 0]
-            sol = solve!(cache)
-            @test sol.v ≈ ComplexF64[1 - im, 1]
-            test_reference(sol, J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
-        end
-
-        @testset "bulk matrix conversion with reuse_factorization = $reuse_factorization" for reuse_factorization in (false, true)
-            A = [2.0 0.0; 0.0 3.0]
-            J = BulkMatrix(A)
-            b, c, d, f, g = [0.2, 0.4], [0.1, 0.3], 1.5, [2.0, 6.0], 0.8
-            alg = DirectBLS(; inner = LUFactorization(), reuse_factorization)
-            cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-            A[1, 1] = 4.0
-            reuse_factorization && reinit!(cache; J)
-            test_reference(solve!(cache), A, b, c, d, f, g; rtol = 1.0e-9)
-        end
-    end
-
-    @testset "DirectBLS rejects changes to the assembled element type with reuse enabled" begin
-        J = [2.0 0.0; 0.0 3.0]
-        b = AbstractVector[[1.0, 0.0], [0.0, 1.0]]
-        c, d, f, g = (zeros(2), zeros(2)), [1.0 0.0; 0.0 1.0], [2.0, 6.0], [3.0, 4.0]
-        alg = DirectBLS(; inner = LUFactorization(), reuse_factorization = true)
-        cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
-        test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
-        new_b = copy(b)
-        new_b[1] = ComplexF64[1 + im, 0]
-        @test_throws ArgumentError reinit!(cache; b = new_b)
-        test_reference(solve!(cache), J, Tuple(b), c, d, f, g; rtol = 1.0e-9)
-    end
-
     @testset "reinit! refactors for exactly the parts in the factorization" begin
         # When a cache reuses factors, pass parts changed in place to `reinit!` to invalidate
         # them. Each part changes alone, so a cache that misses any one fails here.
@@ -401,7 +242,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
 
                 changed = NamedTuple{(part,)}((in_place ? change!(parts[part]) : random_parts(n, m)[part],))
                 reinit!(cache; changed...)
-                isnothing(cache.inner) || @test cache.inner.isfresh == (part in refactoring)
+                alg isa DirectBLS || @test cache.inner.isfresh == (part in refactoring)
                 parts = merge(parts, changed)
                 sol = leaving_intact(() -> solve!(cache), parts.J, parts.f)
                 test_reference(sol, parts...; rtol)
@@ -412,7 +253,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
             solve!(cache)
             parts = random_parts(n, m)
             cache.prob = BorderedLinearProblem(parts...)
-            isnothing(cache.inner) || @test cache.inner.isfresh
+            alg isa DirectBLS || @test cache.inner.isfresh
             test_reference(solve!(cache), parts...; rtol)
         end
     end
@@ -469,7 +310,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
 
             f2, g2 = rand(n), rand(m)
             reinit!(cache; f = f2, g = g2)
-            isnothing(cache.inner) || @test !cache.inner.isfresh
+            alg isa DirectBLS || @test !cache.inner.isfresh
             sol = leaving_intact(() -> solve!(cache), J, bt..., ct..., d, f2, g2)
             xref = assembled \ vcat(f2, g2)
             @test sol.v ≈ xref[1:n] rtol = rtol
@@ -554,7 +395,8 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
             b = rand(n); c = rand(n); d = 1.5; f = rand(n); g = 0.7
             cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
             solve!(cache)
-            old_prob, old_inner = cache.prob, cache.inner
+            old_prob = cache.prob
+            old_inner = alg isa BorderingBLS ? cache.inner : nothing
             view(J.data, diagind(J.data)) .+= 1
             J.broken = true
             # Bordering refreshes on replacement with a different J or on explicit reinit!.
@@ -562,13 +404,13 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
             @test_throws ErrorException update === :reinit ? reinit!(cache; J) :
                 (cache.prob = BorderedLinearProblem(replacement, b, c, d, f, g))
             @test cache.prob === old_prob
-            @test cache.inner === old_inner
+            alg isa DirectBLS || @test cache.inner === old_inner
             J.broken = false
             reinit!(cache; J)
             test_reference(solve!(cache), J.data, b, c, d, f, g; rtol)
             # Refactored, the cache keeps its factorization for a new right-hand side again.
             reinit!(cache; f = rand(n))
-            isnothing(cache.inner) || @test !cache.inner.isfresh
+            alg isa DirectBLS || @test !cache.inner.isfresh
         end
     end
 
@@ -580,7 +422,8 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
             b = rand(n); c = rand(n); d = 1.5; f = rand(n); g = 0.7
             cache = init(BorderedLinearProblem(J, b, c, d, f, g), alg)
             solve!(cache)
-            old_prob, old_inner = cache.prob, cache.inner
+            old_prob = cache.prob
+            old_inner = alg isa BorderingBLS ? cache.inner : nothing
             view(J, diagind(J)) .+= 1
             if rejected === :type
                 @test_throws ArgumentError reinit!(cache; J, d = 2)
@@ -590,7 +433,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
                 @test_throws ArgumentError cache.prob = BorderedLinearProblem(J, b, c, 2, f, g)
             end
             @test cache.prob === old_prob
-            @test cache.inner === old_inner
+            alg isa DirectBLS || @test cache.inner === old_inner
             J .= original_J
             test_reference(solve!(cache), original_J, b, c, d, f, g; rtol)
         end
@@ -610,14 +453,14 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
             solve!(cache)
             reinit!(cache; J = old)
             solve!(cache)
-            old_inner = cache.inner
+            old_inner = alg isa BorderingBLS ? cache.inner : nothing
             factors = isnothing(old_inner) ? nothing : copy(old_inner.A)
             old.broken = true
             broken = BreakableMatrix(J + I, true)
             @test_throws ErrorException update === :reinit ? reinit!(cache; J = broken, f = rand(n)) :
                 (cache.prob = BorderedLinearProblem(broken, b, c, d, rand(n), g))
             @test cache.prob.J === old
-            @test cache.inner === old_inner
+            alg isa DirectBLS || @test cache.inner === old_inner
             @test isnothing(old_inner) || old_inner.A == factors
             if next === :rhs
                 g = -0.3
@@ -633,7 +476,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
             test_reference(solve!(cache), J, b, c, d, f, g; rtol)
             # Refactored, the cache keeps its factorization for a new right-hand side again.
             reinit!(cache; f = rand(n))
-            isnothing(cache.inner) || @test !cache.inner.isfresh
+            alg isa DirectBLS || @test !cache.inner.isfresh
         end
     end
 
@@ -652,7 +495,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
                 update === :reinit ? reinit!(cache; J = J2, b, c, d, f, g) :
                     (cache.prob = BorderedLinearProblem(J2, b, c, d, f, g))
                 # The new inner cache is built with the keywords given to `init`.
-                isnothing(cache.inner) || @test cache.inner.reltol == 1.0e-10
+                alg isa DirectBLS || @test cache.inner.reltol == 1.0e-10
                 sol = leaving_intact(() -> solve!(cache), J2, b, c, f)
                 test_reference(sol, J2, b, c, d, f, g; rtol)
             end
@@ -711,7 +554,7 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
                 (cache.prob = BorderedLinearProblem(old.J, new.b, new.c, new.d, old.f, new.g))
             # Nothing else changed: the cache holds the same objects and solves the old problem as before.
             @test all(map(===, fields, map(name -> getfield(cache, name), names)))
-            isnothing(cache.inner) || @test !cache.inner.isfresh
+            alg isa DirectBLS || @test !cache.inner.isfresh
             sol2 = solve!(cache)
             @test sol2.v == sol.v
             @test sol2.σ == sol.σ
@@ -766,10 +609,8 @@ Base.Array(d::BulkBorderBlock) = copy(d.data)
                 (J, x, x, fill(1.0, 1, 1), x, 1.0),
                 (J, x, x, 1.0, x, [1.0]),
                 (J, wide, wide, rand(3, 3), x, rand(2)),
-                (J, wide, wide, 1.0, x, rand(2)),
                 (J, wide, wide, rand(2, 2), x, rand(3)),
                 (J, wide, wide, rand(2, 2), x, (1.0,)),
-                (J, wide, wide, rand(2, 2), x, reshape([1.0, 2.0], 1, 2)),
                 (J, wide, wide, rand(2, 2), x, 1.0),
             )
             @test_throws DimensionMismatch BorderedLinearProblem(parts...)

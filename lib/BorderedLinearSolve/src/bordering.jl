@@ -71,7 +71,7 @@ _copy_for_update(A::Adjoint) = adjoint(_copy_for_update(parent(A)))
 _copy_for_update(A::Transpose) = transpose(_copy_for_update(parent(A)))
 
 # Initialize the replacement independently so a backend error cannot change live factors.
-function _refresh!(cache::BorderedCache, prob, _g, refactor::Bool)
+function _refresh!(cache::BorderedCache, prob, refactor::Bool)
     if refactor || length(prob.f) != length(cache.inner.b)
         cache.inner = _inner_cache(prob, cache.alg, cache.kwargs, cache.inner.alias_A)
     end
@@ -130,7 +130,7 @@ _combine(Δ, σ::AbstractVector) = sum(Δ[i] * σ[i] for i in eachindex(Δ))
 
 function SciMLBase.solve!(cache::BorderedCache{<:BorderingBLS})
     alg, prob = cache.alg, cache.prob
-    g = _normalize_border_rhs(prob.g, _border_width(prob.b))
+    g = prob.g isa Base.Generator ? collect(prob.g) : prob.g
     v, σ, rc = _bec(cache, prob.f, g)
 
     for _ in 1:(alg.k)

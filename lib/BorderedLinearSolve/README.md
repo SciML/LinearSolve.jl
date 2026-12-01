@@ -51,8 +51,7 @@ be `n x n`. On a state of another shape, `J` acts on that shape. A part that doe
 the state or the border width throws a `DimensionMismatch`.
 
 A border wider than 1 is given explicitly as a tuple of states, with `d` an `m x m`
-matrix and `g` a vector or tuple of length `m`, or an `m x 1` matrix. Mixed numeric
-tuple entries are promoted to a common type:
+matrix and `g` a vector of length `m`:
 
 ```julia
 prob = BorderedLinearProblem(J, (b1, b2), (c1, c2), d, f, g)
@@ -84,20 +83,15 @@ sol = solve!(cache)
 ```
 
 For `BorderingBLS`, pass `J` to `reinit!` after each in-place change. `DirectBLS` reads
-the current `J` and border on every solve by default. With
-`DirectBLS(; reuse_factorization = true)`, pass changed coefficients (`J`, `b`, `c`,
-or `d`) to `reinit!`, including after in-place changes. Assigning `cache.prob = prob`
-replaces the whole problem. `BorderingBLS` keeps its factors when the replacement has
+the current `J` and border on every solve. Assigning `cache.prob = prob` replaces
+the whole problem. `BorderingBLS` keeps its factors when the replacement has
 the identical `J` and state shape. Use `reinit!(cache; J)` to signal in-place changes
 to `J` explicitly.
 
 An update may change the size or shape of the state, but not the type of any part: the
 cache is typed for its problem. A tuple border of another length, or a wide border for a
 single one, throws an `ArgumentError` and leaves the cache as it was. Call `init` for such a
-problem, or give a border whose width will change as a vector of states. With
-`DirectBLS(; reuse_factorization = true)`, an update that changes the promoted element
-type of the assembled matrix or right-hand side also throws an `ArgumentError` and
-requires a new `init`.
+problem, or give a border whose width will change as a vector of states.
 
 A rejected update keeps the existing problem and cached factors. Caller-owned arrays
 edited before the update keep their edits until the caller restores them or installs
@@ -108,7 +102,7 @@ the changed coefficients with a successful update.
 | | |
 |---|---|
 | `BorderingBLS(; inner, k, tol)` | block elimination, `k` correction sweeps |
-| `DirectBLS(; inner, reuse_factorization)` | assemble `[J b; c' d]` and solve it |
+| `DirectBLS(; inner)` | assemble `[J b; c' d]` and solve it |
 
 `BorderingBLS` loses accuracy as `J` approaches singular, which is exactly where
 continuation spends its time. The `k` correction sweeps recover it, at two extra inner

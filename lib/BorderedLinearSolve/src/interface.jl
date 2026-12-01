@@ -20,16 +20,14 @@ Passing `J` prepares a fresh factorization for the next `solve!`, including when
 is the same array changed in place. For [`BorderingBLS`](@ref), pass `J` after each
 in-place change. Updating only the border or the right-hand side reuses its factorization.
 
-[`DirectBLS`](@ref) refactors on every solve by default. With `reuse_factorization = true`,
-pass any updated `J`, `b`, `c`, or `d` to invalidate the factorization. Passing only `f`
-or `g` reuses it.
+[`DirectBLS`](@ref) assembles and refactors on every solve.
 
 Assigning `cache.prob = prob` replaces the whole problem. `DirectBLS` refactors after a
 replacement. `BorderingBLS` keeps its factors when the replacement has the identical
 `J` and state shape. After changing `J` in place, call `reinit!(cache; J)` explicitly.
 
-The new parts may change the state's size or shape. Coefficient changes that require a
-refactor build a fresh inner cache before replacing the current one.
+The new parts may change the state's size or shape. For `BorderingBLS`, changes that
+require a refactor build a fresh inner cache before replacing the current one.
 
 An update that throws leaves the previous problem and its cached factors intact. If you
 edited a caller-owned array in place before a rejected update, restore its contents or
@@ -38,9 +36,7 @@ retry the update successfully before solving against the changed coefficients.
 Neither way of updating may change the type of a part, since the cache is typed for its
 problem. A tuple border of another length, a wide border for a single one, or an `Int` for
 a `Float64` throws an `ArgumentError`. Call `init` for such a problem instead, or give a
-border whose width will change as a vector of states. For `DirectBLS` with factorization
-reuse enabled, changing the promoted element type of the assembled matrix or stacked
-right-hand side also throws an `ArgumentError` and requires a new `init`.
+border whose width will change as a vector of states.
 """
 function SciMLBase.reinit!(
         cache::Union{BorderedCache, DirectCache};
@@ -57,6 +53,7 @@ end
 
 # Whether a change of these parts invalidates the cache's factorization: that of `J`.
 _refactors(cache, J, b, c, d) = !isnothing(J)
+_refactors(::DirectCache, J, b, c, d) = !(isnothing(J) && isnothing(b) && isnothing(c) && isnothing(d))
 
 function Base.setproperty!(cache::Union{BorderedCache, DirectCache}, name::Symbol, x)
     if name === :prob
@@ -77,10 +74,15 @@ _replace_problem!(cache::DirectCache, prob::BorderedLinearProblem) = _install!(c
 # Validate the new problem and any replacement inner cache before publishing `prob`.
 function _install!(cache, prob::BorderedLinearProblem, refactor::Bool)
     _check_types(cache, prob)
-    g = _check_problem_sizes(prob)
+    _check_problem_sizes(prob)
     # A matrix-free J acts on states of one shape, so a new shape refactors too.
-    _refresh!(cache, prob, g, refactor || size(prob.f) != size(cache.prob.f))
+    _refresh!(cache, prob, refactor || size(prob.f) != size(cache.prob.f))
     setfield!(cache, :prob, prob)
+    return nothing
+end
+
+function _refresh!(::DirectCache, prob, refactor::Bool)
+    refactor && _direct_jacobian(prob)
     return nothing
 end
 

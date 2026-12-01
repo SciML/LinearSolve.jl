@@ -121,6 +121,19 @@ end
     end
 end
 
+@testset "Wide QR with a generic static right-hand side" begin
+    A = [2.0 0.0 0.0; 0.0 1.0 1.0]
+    b = SVector(big"2.0", big"2.0")
+    expected = qr(A, ColumnNorm()) \ b
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        cache = init(LinearProblem(A, b; u0 = zeros(BigFloat, 3)), alg)
+        @test solve!(cache).u ≈ expected
+        # Backslash handles the generic RHS using the original factors.
+        fact = isnothing(alg) ? cache.cacheval.QRFactorizationPivoted : cache.cacheval
+        @test fact isa QRPivoted{Float64}
+    end
+end
+
 @testset "Mixed-precision QR refactorization allocations" begin
     function refactor_and_solve!(cache, work, A)
         copyto!(work, A)

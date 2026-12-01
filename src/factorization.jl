@@ -1031,14 +1031,21 @@ _factorization_cache(alg, F, b, u, cached = nothing) = F
 function _factorization_cache(
         ::QRFactorization, F::LinearAlgebra.QRPivoted{T, S, C, P}, b, u, cached = nothing
     ) where {T, S, C, P}
+    # Leave generic backslash dispatch to Julia, which can preserve the units
+    # of the factors independently of the solution type.
+    Tb = eltype(b)
+    scalars = Union{BLASELTYPES, Float16, ComplexF16}
+    (T <: scalars && Tb <: scalars && isconcretetype(T) && isconcretetype(Tb)) || return F
+
     # Static vector solves use `F \ b`, which can change the factor type.
     # Other solves pass the original factors and the output workspace to ldiv!.
     backslash = b isa SVector || u isa SVector
     Tsolve = if backslash && !_qr_split_complex_rhs(T, b)
-        typeof(oneunit(eltype(b)) / oneunit(T))
+        typeof(oneunit(Tb) / oneunit(T))
     else
         T
     end
+    Tsolve <: BLASELTYPES || return F
     (Tsolve !== T || (_qr_tracks_rank(F) && (backslash || eltype(u) === T))) || return F
     m = size(F, 1)
     rank = m > 0 ? -1 : 0

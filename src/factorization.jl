@@ -1414,6 +1414,24 @@ function init_cacheval(
     return PREALLOCATED_BUNCHKAUFMAN
 end
 
+# `bunchkaufman!` also factorizes a plain symmetric `Matrix`, so its slot must hold the
+# same factorization type as for a `Symmetric` wrapper (#1421).
+function init_cacheval(
+        alg::BunchKaufmanFactorization, A::Matrix{<:BLASELTYPES}, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return ArrayInterface.bunchkaufman_instance(A)
+end
+
+function init_cacheval(
+        alg::BunchKaufmanFactorization, A::Matrix{Float64}, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return PREALLOCATED_BUNCHKAUFMAN
+end
+
 function init_cacheval(
         alg::BunchKaufmanFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},

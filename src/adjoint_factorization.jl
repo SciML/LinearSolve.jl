@@ -106,6 +106,8 @@ end
 function _standard_cache_factorization(cacheval)
     if cacheval isa Factorization
         return cacheval
+    elseif cacheval isa _PivotedQRCache
+        return cacheval.factorization
     elseif cacheval isa _GenericLUFactorizationCache
         return cacheval.fact
     elseif cacheval isa Tuple && !isempty(cacheval) && first(cacheval) isa Factorization
@@ -187,12 +189,49 @@ function _qr_adjoint_solve(F, b)
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, b)
     end
     if F isa LinearAlgebra.QRPivoted && size(F, 1) < size(F, 2)
-        # A[:, p] = Q*R: the adjoint of the minimum-norm forward map is
-        # Q * pinv(R') * b[p]. Factoring R' avoids the unsupported wide-QR adjoint.
-        rhs = b isa AbstractVector ? b[F.p] : b[F.p, :]
-        return F.Q * (qr(adjoint(F.R), ColumnNorm()) \ rhs)
+        return _wide_qr_adjoint_solve(F, b, size(F, 1), ColumnNorm())
     end
     return adjoint(F) \ b
+end
+
+function _qr_adjoint_solve(c::_PivotedQRCache, b)
+    F = c.factorization
+    size(F, 1) < size(F, 2) || return adjoint(F) \ b
+    effective = _wide_qr_factorization(c)
+    r = c.rank
+    if r < 0
+        isempty(b) && return _wide_qr_adjoint_solve(effective, b, 0)
+        # An empty forward batch leaves rank unselected. Record it for all
+        # subsequent adjoints of this factorization.
+        _wide_qr_ldiv!(c, effective, zeros(eltype(effective), size(effective, 2), 1))
+        r = c.rank
+    end
+    return _wide_qr_adjoint_solve(effective, b, r)
+end
+
+function _wide_qr_adjoint_solve(F, b, r, pivot = NoPivot())
+    m, n = size(F)
+    size(b, 1) == n || throw(DimensionMismatch("adjoint right-hand side must have $n rows"))
+    if iszero(r)
+        return zeros(promote_type(eltype(F), eltype(b)), m, size(b)[2:end]...)
+    end
+
+    # A[:, p] = Q*R. Apply the adjoint of the minimum-norm solve with the first
+    # r rows of R, then map back through the first r columns of Q.
+    rhs = b isa AbstractVector ? b[F.p] : b[F.p, :]
+    rows = Base.OneTo(r)
+    Rt = adjoint(view(F.R, rows, :))
+    # Pivoted QR supports generic promotion when compact WY cannot.
+    z = if promote_type(eltype(F), eltype(b)) <: BLASELTYPES
+        qr(Rt, pivot) \ rhs
+    else
+        qr(Rt, ColumnNorm()) \ rhs
+    end
+    r == m && return F.Q * z
+
+    y = zeros(eltype(z), m, size(b)[2:end]...)
+    copyto!(selectdim(y, 1, rows), z)
+    return F.Q * y
 end
 
 function _adjoint_factorization_solve(

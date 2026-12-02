@@ -1014,6 +1014,131 @@ function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = 
     return QRFactorization(pivot, 16, inplace)
 end
 
+# Keep the factors and numerical rank used by the wide forward solve for the adjoint.
+mutable struct _PivotedQRCache{F, G, T}
+    factorization::F
+    effective::Union{Nothing, G}  # promoted factors for wide solves
+    rank::Int  # -1 until the rank-revealing solve has selected a rank
+end
+
+# Match Julia's backslash dispatch for same-precision complex dense RHSs.
+_qr_split_complex_rhs(::Type{T}, b) where {T} =
+    T <: Union{Float32, Float64} && b isa VecOrMat{Complex{T}}
+
+_qr_tracks_rank(::Any) = false
+_qr_tracks_rank(::LinearAlgebra.QRPivoted{<:BLASELTYPES, <:StridedMatrix}) = true
+
+_factorization_cache(alg, F, b, u, cached = nothing) = F
+function _factorization_cache(
+        ::QRFactorization, F::LinearAlgebra.QRPivoted{T, S, C, P}, b, u, cached = nothing
+    ) where {T, S, C, P}
+    # Static vector solves use `F \ b`, which can change the factor type.
+    Tsolve = if b isa SVector || u isa SVector
+        # Julia's generic backslash preserves the units of the factors.
+        Tb = eltype(b)
+        scalars = Union{BLASELTYPES, Float16, ComplexF16}
+        (T <: scalars && Tb <: scalars && isconcretetype(T) && isconcretetype(Tb)) || return F
+        effective = _qr_split_complex_rhs(T, b) ? T : typeof(oneunit(Tb) / oneunit(T))
+        effective <: BLASELTYPES || return F
+        (effective !== T || _qr_tracks_rank(F)) || return F
+        effective
+    else
+        # ldiv! converts the RHS into the workspace before using the factors.
+        (_qr_tracks_rank(F) && eltype(u) === T) || return F
+        T
+    end
+    m = size(F, 1)
+    rank = m > 0 ? -1 : 0
+    if cached isa _PivotedQRCache{typeof(F), <:Any, Tsolve}
+        cached.factorization = F
+        cached.effective = nothing
+        cached.rank = rank
+        return cached
+    end
+    # Julia converts dense factors and the Householder coefficients, keeping
+    # the pivot vector. Other factor storage can choose its own converted type.
+    G = if Tsolve === T
+        typeof(F)
+    elseif S <: Matrix
+        LinearAlgebra.QRPivoted{Tsolve, Matrix{Tsolve}, Vector{Tsolve}, P}
+    else
+        LinearAlgebra.QRPivoted{Tsolve}
+    end
+    return _PivotedQRCache{typeof(F), G, Tsolve}(F, nothing, rank)
+end
+
+function _wide_qr_factorization(c::_PivotedQRCache{F, G, T}) where {F, G, T}
+    T === eltype(F) && return c.factorization
+    effective = c.effective
+    if effective === nothing
+        effective = Factorization{T}(c.factorization)
+        c.effective = effective
+        _qr_tracks_rank(effective) || (c.rank = size(effective, 1))
+    end
+    return effective
+end
+
+_factorization_ldiv!(x, F, b) = _ldiv!(x, F, b)
+
+function _factorization_ldiv!(x, c::_PivotedQRCache, b)
+    F = c.factorization
+    m, n = size(F)
+    m < n || return _ldiv!(x, F, b)
+
+    if b isa SVector || x isa SVector
+        y = _wide_qr_solve(c, b)
+        x isa SVector && return y
+        x .= y
+        return x
+    end
+    eltype(x) === eltype(F) || return _ldiv!(x, F, b)
+    require_one_based_indexing(x, b)
+    if x isa AbstractVector
+        copyto!(x, b)
+    else
+        copyto!(view(x, 1:m, :), view(b, 1:m, :))
+    end
+    _wide_qr_ldiv!(c, F, x)
+    return x
+end
+
+function _wide_qr_solve(c::_PivotedQRCache, b)
+    F = _wide_qr_factorization(c)
+    m, n = size(F)
+    require_one_based_indexing(b)
+    size(b, 1) == m || throw(DimensionMismatch("arguments must have the same number of rows"))
+    _qr_tracks_rank(F) || return c.factorization \ b
+    T = eltype(F)
+    if _qr_split_complex_rhs(T, b)
+        k = size(b, 2)
+        work = zeros(T, n, 2k)
+        view(work, 1:m, 1:k) .= real.(b)
+        view(work, 1:m, (k + 1):2k) .= imag.(b)
+        _wide_qr_ldiv!(c, F, work)
+        y = complex.(view(work, :, 1:k), view(work, :, (k + 1):2k))
+        return b isa AbstractVector ? vec(y) : y
+    end
+    work = zeros(T, n, size(b)[2:end]...)
+    copyto!(selectdim(work, 1, 1:m), b)
+    _wide_qr_ldiv!(c, F, work)
+    return work
+end
+
+function _wide_qr_ldiv!(c::_PivotedQRCache, F, x)
+    m, n = size(F)
+    if iszero(m)
+        size(x, 1) >= n || throw(DimensionMismatch("workspace has too few rows"))
+        c.rank = 0
+        return fill!(x, zero(eltype(x)))
+    end
+    # A zero-column batch leaves the rank untouched, as in Julia's ldiv!.
+    size(x, 2) == 0 && size(x, 1) >= n && return x
+    # View before reshaping so a subsequent resize! of the vector works on Julia 1.10.
+    work = x isa AbstractVector ? reshape(view(x, :), length(x), 1) : x
+    _, c.rank = ldiv!(F, work, m * eps(real(eltype(F))))
+    return x
+end
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
     if ArrayInterface.can_setindex(typeof(A))
@@ -2714,7 +2839,12 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
         if cache.isfresh
             fact = do_factorization(alg, cache.A, cache.b, cache.u)
-            cache.cacheval = fact
+            cache.cacheval = if alg isa QRFactorization
+                cached = @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg))))
+                _factorization_cache(alg, fact, cache.b, cache.u, cached)
+            else
+                fact
+            end
 
             # If factorization was not successful, return failure. Don't reset `isfresh`
             if _notsuccessful(fact)
@@ -2730,7 +2860,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
             cache.isfresh = false
         end
 
-        y = _ldiv!(
+        y = _factorization_ldiv!(
             cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
             cache.b
         )

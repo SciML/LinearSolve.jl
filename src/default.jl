@@ -84,7 +84,7 @@ end
 # Handle special case of Column-pivoted QR fallback for LU
 function __setfield!(
         cache::DefaultLinearSolverInit,
-        alg::DefaultLinearSolver, v::LinearAlgebra.QRPivoted
+        alg::DefaultLinearSolver, v::Union{LinearAlgebra.QRPivoted, _PivotedQRCache}
     )
     return setfield!(cache, :QRFactorizationPivoted, v)
 end
@@ -685,12 +685,14 @@ end
             end
         else
             quote
-                init_cacheval(
-                    $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                subalg = $(algchoice_to_alg(alg))
+                fact = init_cacheval(
+                    subalg, A, b, u, Pl, Pr, maxiters, abstol,
                     reltol,
                     verbose,
                     assump
                 )
+                _factorization_cache(subalg, fact, b, u)
             end
         end
     end
@@ -1281,11 +1283,9 @@ fallback's `qr!` overwrote `cache.A` with its own factors — so the adjoint is
 routed the way `_reuse_qr_fallback` / `_reuse_sparse_qr_fallback` route the
 forward solve.
 
-Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
-whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+Dense: when the wide forward fallback tracks numerical rank, the adjoint reuses
+the cached factors and rank to transpose the truncated forward map. Otherwise it
+factorizes the adjoint of the backed-up matrix to solve `Aᴴ λ = dy`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1296,6 +1296,10 @@ forward solve is already the minimum-norm least-squares one).
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if cache.A isa DenseMatrix
+        F = cv.QRFactorizationPivoted
+        if F isa _PivotedQRCache && is_underdetermined(cache.A)
+            return _qr_adjoint_solve(F, dy)
+        end
         A = cv.A_backup
         Aq = adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)

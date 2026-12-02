@@ -899,10 +899,11 @@ function __init(
             assumptions, A_original
         )
     else
-        init_cacheval(
+        fact = init_cacheval(
             alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
             assumptions
         )
+        _factorization_cache(alg, fact, b, u0_)
     end
     isfresh = true
     precsisfresh = false
@@ -994,19 +995,31 @@ end
 """
     solve!(cache::LinearCache, args...; adjoint = false, kwargs...)
 
-`adjoint = true` solves `adjoint(A) x = b` instead of `A x = b`, reusing the
-factorization the cache already holds rather than factorizing the adjoint afresh:
+`adjoint = true` requests an adjoint solve for the current matrix and right-hand
+side, reusing the cached factorization when available.
 
 ```julia
-cache = init(LinearProblem(A, b))
+cache = init(LinearProblem(A, collect(b)))
 x = solve!(cache).u
-cache.b = c
-lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factorization
+cache.b = collect(c)
+lambda = solve!(cache; adjoint = true).u
 ```
 
 Algorithms that have not opted into reusing their factorization for an adjoint solve
-fall back to factorizing `adjoint(A)`, so the keyword is always answerable. The
-solution is written into `cache.u` as usual.
+fall back to factorizing `adjoint(A)`. The solution is written into `cache.u` when
+the result and workspace have the same shape and uses separate storage otherwise.
+For rectangular systems supported by the chosen algorithm, solve the forward
+problem before setting the adjoint right-hand side. For dense wide QR, use
+`QRFactorization(ColumnNorm())`. Use RHS storage that can accept the adjoint
+dimensions, such as a resizable `Vector` for vector right-hand sides. The adjoint result has
+`size(A, 1)` rows.
+
+For dense wide pivoted QR, this applies the adjoint of the forward minimum-norm
+solution map at the numerical rank selected by the forward solve. Directions
+discarded by that solve can leave a residual in `adjoint(A) x = b`, even for a
+consistent adjoint right-hand side. When wide sparse QR chooses a basic forward
+solution, this applies the adjoint of that basic-solution map, including for
+inconsistent adjoint right-hand sides.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
@@ -1019,9 +1032,13 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    u = _adjoint_solve(cache, cache.b)
+    if size(u) == size(cache.u)
+        copyto!(cache.u, u)
+        u = cache.u
+    end
     return SciMLBase.build_linear_solution(
-        cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        cache.alg, u, nothing, cache; retcode = ReturnCode.Success
     )
 end
 

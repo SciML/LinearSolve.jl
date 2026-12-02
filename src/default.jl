@@ -670,6 +670,19 @@ end
                     nothing
                 end
             end
+        elseif alg === :BunchKaufmanFactorization
+            # The default picks Bunch–Kaufman only for `Symmetric`/`Hermitian` wrappers, so a
+            # plain `Matrix` would build a factorization it never uses on every dense init.
+            quote
+                if A isa Matrix
+                    nothing
+                else
+                    init_cacheval(
+                        $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                        reltol, verbose, assump
+                    )
+                end
+            end
         elseif alg === :KrylovJL_GMRES || alg === :KrylovJL_CRAIGMR || alg === :KrylovJL_LSMR
             quote
                 if A isa DenseMatrix || issparsematrixcsc(A)

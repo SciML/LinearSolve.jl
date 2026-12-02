@@ -1719,3 +1719,11 @@ end
     # the default solver on a plain Matrix is unaffected
     @test solve(LinearProblem(A, b)).u ≈ A \ b
 end
+
+@testset "Default solver leaves the Bunch–Kaufman slot empty for a plain Matrix" begin
+    for T in (Float64, Float32, ComplexF64, ComplexF32)
+        cache = init(LinearProblem(T[4 1; 2 3], T[6, 8]))
+        @test cache.cacheval.BunchKaufmanFactorization === nothing
+        @test solve!(cache).u ≈ T[1, 2]
+    end
+end

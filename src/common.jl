@@ -1008,9 +1008,10 @@ lambda = solve!(cache; adjoint = true).u
 Algorithms that have not opted into reusing their factorization for an adjoint solve
 fall back to factorizing `adjoint(A)`. The solution is written into `cache.u` when
 the result and workspace have the same shape and uses separate storage otherwise.
-For rectangular systems, solve the forward problem before setting the adjoint
-right-hand side. Use RHS storage that can accept the adjoint dimensions, such as
-a resizable `Vector` for vector right-hand sides. The adjoint result has
+For rectangular systems supported by the chosen algorithm, solve the forward
+problem before setting the adjoint right-hand side. For dense wide QR, use
+`QRFactorization(ColumnNorm())`. Use RHS storage that can accept the adjoint
+dimensions, such as a resizable `Vector` for vector right-hand sides. The adjoint result has
 `size(A, 1)` rows.
 
 For dense wide pivoted QR, this applies the adjoint of the forward minimum-norm

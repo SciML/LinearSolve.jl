@@ -1127,6 +1127,7 @@ end
 function _wide_qr_ldiv!(c::_PivotedQRCache, F, x)
     m, n = size(F)
     if iszero(m)
+        size(x, 1) >= n || throw(DimensionMismatch("workspace has too few rows"))
         c.rank = 0
         return fill!(x, zero(eltype(x)))
     end

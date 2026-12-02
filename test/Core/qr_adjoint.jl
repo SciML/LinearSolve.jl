@@ -228,6 +228,14 @@ end
     @test LinearSolve._adjoint_solve(cache, ones(3, 2)) == zeros(0, 2)
 end
 
+@testset "Wide QR rejects undersized zero-row workspaces" begin
+    for alg in (QRFactorization(ColumnNorm()), nothing), columns in (nothing, 0, 1)
+        b = columns === nothing ? Float64[] : zeros(0, columns)
+        u = columns === nothing ? zeros(2) : zeros(2, columns)
+        @test_throws DimensionMismatch solve(LinearProblem(zeros(0, 3), b; u0 = u), alg)
+    end
+end
+
 @testset "Wide QR adjoint after an empty forward batch" begin
     function empty_batch_allocations(cache)
         return @allocated for _ in 1:3

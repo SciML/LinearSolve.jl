@@ -228,6 +228,8 @@ end
         )
         for make in constructors
             @test_throws ArgumentError make(refine_update = :bogus)
+            # The multiple-direction rule is offered by `IterativeRefinement` only
+            @test_throws ArgumentError make(refine_update = :multidirection)
             @test_throws ArgumentError make(refine = -1)
             @test make().refine == 0
             @test make().refine_update === :standard

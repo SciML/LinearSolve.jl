@@ -24,7 +24,7 @@ default_alias_b(::AbstractIterativeRefinement, A, b) = true
 """
     IterativeRefinement(
         inner_alg::SciMLLinearSolveAlgorithm;
-        inner_precision = nothing, update = :standard, maxiters = 20
+        inner_precision = nothing, update = :standard, directions = 5, maxiters = 20
     )
 
 Solve `A*u = b` with `inner_alg`, then refine `u` with corrections from `inner_alg`,
@@ -35,9 +35,15 @@ computing the residual `b - A*u` in the precision of `A`.
   - `inner_precision`: element type for `inner_alg`, e.g. `Float32`, a real or complex
     floating-point type. `nothing` (default) uses the precision of `A`. A complex `A` or
     `b` gets the matching complex type.
-  - `update`: `:standard`, classical refinement (`u ← u + d`), or `:linesearch`, stable
-    refinement (`u ← u + α*d`, `α` minimizing the residual norm). These are Algorithms 1
-    and 2 of the reference below.
+  - `update`: the refinement algorithm.
+      + `:standard`: classical refinement, `u ← u + d` (Algorithm 1 of [1]).
+      + `:linesearch`: stable refinement, `u ← u + α*d` with `α` minimizing the residual
+        norm (Algorithm 2 of [1]).
+      + `:multidirection`: stable refinement with multiple directions, `u ← u + D*c`,
+        where `D` holds the last `directions` corrections and `c` minimizes the residual
+        norm (Algorithm 3 of [2]). It can help an inner Krylov solver with a capped
+        iteration count, whose corrections are poor but improve on each other.
+  - `directions`: corrections kept by `:multidirection`, at least 1. Ignored otherwise.
   - `maxiters`: maximum refinement steps, at least 0. The `maxiters` of `solve` goes to
     `inner_alg`.
 
@@ -58,23 +64,28 @@ silenced; the wrapper reports its own.
 A Float32 inner LU can be expected to converge for `cond(A)` up to about `1e7`, as for the
 mixed precision LUs. `:linesearch` helps when the corrections do not already minimize the
 residual. With an LU inner solver it gave no gain over `:standard` in our tests, and it
-costs one more product with `A` per step.
+costs one more product with `A` per step. `:multidirection` gave no gain with an LU inner
+solver either.
 
 # Examples
 
 ```julia
 alg = IterativeRefinement(LUFactorization(); inner_precision = Float32)
-alg = IterativeRefinement(KrylovJL_GMRES(itmax = 50); inner_precision = Float32)
+alg = IterativeRefinement(
+    KrylovJL_GMRES(itmax = 20); inner_precision = Float32, update = :multidirection
+)
 sol = solve(LinearProblem(A, b), alg)
 ```
 
 # References
 
-C. W. Wu, M. S. Squillante, V. Kalantzis and L. Horesh, "Stable iterative refinement for
-solving linear systems with inaccurate computation", Journal of Computational and Applied
-Mathematics 471 (2026) 116746,
-[doi:10.1016/j.cam.2025.116746](https://doi.org/10.1016/j.cam.2025.116746),
-[arXiv:2309.07865](https://arxiv.org/abs/2309.07865).
+ 1. C. W. Wu, M. S. Squillante, V. Kalantzis and L. Horesh, "Stable iterative refinement
+    for solving linear systems with inaccurate computation", Journal of Computational and
+    Applied Mathematics 471 (2026) 116746,
+    [doi:10.1016/j.cam.2025.116746](https://doi.org/10.1016/j.cam.2025.116746).
+ 2. C. W. Wu, M. S. Squillante, V. Kalantzis and L. Horesh, "Stable iterative refinement
+    algorithms for solving linear systems", 2025,
+    [arXiv:2309.07865](https://arxiv.org/abs/2309.07865).
 """
 struct IterativeRefinement{
         I <: SciMLLinearSolveAlgorithm, P, U <: AbstractRefinementUpdate,
@@ -103,9 +114,9 @@ end
 function IterativeRefinement(
         inner_alg::SciMLLinearSolveAlgorithm;
         inner_precision::Union{Type, Nothing} = nothing,
-        update::Symbol = :standard, maxiters::Int = 20
+        update::Symbol = :standard, directions::Int = 5, maxiters::Int = 20
     )
-    rule = _wrapper_update_rule(update)
+    rule = _wrapper_update_rule(update, directions)
     return IterativeRefinement(inner_alg, inner_precision, rule, maxiters)
 end
 
@@ -123,10 +134,16 @@ function _validate_inner_precision(T::Type)
     )
 end
 
-function _wrapper_update_rule(update::Symbol)
+function _wrapper_update_rule(update::Symbol, directions::Int)
     update === :standard && return StandardUpdate()
     update === :linesearch && return LineSearchUpdate()
-    throw(ArgumentError("`update` must be `:standard` or `:linesearch`, got `$update`"))
+    update === :multidirection && return MultiDirectionUpdate(directions)
+    throw(
+        ArgumentError(
+            "`update` must be `:standard`, `:linesearch` or `:multidirection`, " *
+                "got `$update`"
+        )
+    )
 end
 
 # Element type for the inner solver: a complex `T` keeps a complex inner type
@@ -165,9 +182,10 @@ function _inner_verbosity(verbose::LinearVerbosity)
     return LinearVerbosity(; levels..., max_iters = SciMLLogging.Silent())
 end
 
-mutable struct IterativeRefinementCache{TC, TB, TR}
+mutable struct IterativeRefinementCache{TC, TB, TU, TR}
     inner_cache::TC # LinearCache of the inner solver, in the inner precision
     buffers::TB     # `(r, d, w)` in the outer precision
+    update::TU      # the update rule, with its history for `:multidirection`
     iter::Int       # refinement steps taken by the last solve
     resnorm::TR     # residual norm after the last solve
 end
@@ -190,7 +208,8 @@ function init_cacheval(
         alias = LinearAliasSpecifier(alias_A = true, alias_b = true)
     )
     return IterativeRefinementCache(
-        inner_cache, (similar(u), similar(u), similar(u)), 0, zero(real(eltype(u)))
+        inner_cache, (similar(u), similar(u), similar(u)),
+        _refinement_state(alg.update, u), 0, zero(real(eltype(u)))
     )
 end
 
@@ -252,7 +271,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs..
 
     tol = cache.abstol + cache.reltol * norm(cache.b)
     info = _refine!(
-        InnerCorrection(inner), cache.u, A, cache.b, ir.buffers, alg.update;
+        InnerCorrection(inner), cache.u, A, cache.b, ir.buffers, ir.update;
         maxiters = alg.maxiters, tol, stagnation = 1
     )
     ir.iter = info.iters

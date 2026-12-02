@@ -16,6 +16,14 @@ using LinearSolve, SparseArrays, LinearAlgebra, Random, Test
     @test alg3.inner_alg isa LinearSolve.KrylovJL
     @test alg3 isa AbstractIterativeRefinement
 
+    alg4 = IterativeRefinement(KrylovJL_GMRES(); update = :multidirection)
+    @test alg4.update isa LinearSolve.MultiDirectionUpdate
+    @test alg4.update.directions == 5
+    alg5 = IterativeRefinement(KrylovJL_GMRES(); update = :multidirection, directions = 2)
+    @test alg5.update.directions == 2
+    @test_throws ArgumentError IterativeRefinement(
+        KrylovJL_GMRES(); update = :multidirection, directions = 0
+    )
 
     @test LinearSolve.needs_concrete_A(alg1) == true
     @test LinearSolve.default_alias_A(alg1, nothing, nothing) == true
@@ -566,11 +574,13 @@ end
     @test sol.u ≈ -(A \ b)
 
     # The line search picks α = -1 (Theorem 3: it never raises the residual), which
-    # recovers the solution
-    sol = solve(LinearProblem(A, b), alg(:linesearch); abstol = 0.0, reltol = 1.0e-12)
-    @test sol.retcode == ReturnCode.Success
-    @test sol.iters == 1
-    @test norm(A * sol.u - b) < 1.0e-12 * norm(b)
+    # recovers the solution, and so does the multiple-direction rule
+    for update in (:linesearch, :multidirection)
+        sol = solve(LinearProblem(A, b), alg(update); abstol = 0.0, reltol = 1.0e-12)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.iters == 1
+        @test norm(A * sol.u - b) < 1.0e-12 * norm(b)
+    end
 end
 
 @testset "Theorem 3: random corrections never raise the residual" begin
@@ -578,7 +588,7 @@ end
     n = 30
     A = randn(n, n) + 8I
     b = randn(n)
-    for update in (:standard, :linesearch)
+    for update in (:standard, :linesearch, :multidirection)
         rng = Random.Xoshiro(23)
         norms = Float64[]
         inner = correction_solver(r -> (push!(norms, norm(r)); randn(rng, n)))
@@ -615,10 +625,92 @@ end
         Fm = (0.5 / (2 + cond(A))) * G / opnorm(G)
         return (I + Fm) \ (FA \ r)
     end
-    alg = IterativeRefinement(
-        correction_solver(inexact); update = :linesearch, maxiters = 100
+    for update in (:linesearch, :multidirection)
+        alg = IterativeRefinement(correction_solver(inexact); update, maxiters = 100)
+        sol = solve(LinearProblem(A, b), alg; abstol = 0.0, reltol = 1.0e-13)
+        @test sol.retcode == ReturnCode.Success
+        @test norm(sol.u - A \ b) < 1.0e-11 * norm(A \ b)
+    end
+end
+
+@testset "Multiple directions: the least-squares step" begin
+    Random.seed!(26)
+    n = 20
+    A = randn(n, n) + 5I
+    u = randn(n)
+    r = randn(n)
+    w = similar(u)
+
+    # After 4 corrections with room for 3, the candidate is u + D*c with D the last 3
+    # corrections and c = argmin ‖r - A*D*c‖
+    state = LinearSolve._refinement_state(LinearSolve.MultiDirectionUpdate(3), u)
+    corrections = [randn(n) for _ in 1:4]
+    candidate = similar(u)
+    for c in corrections
+        candidate .= c
+        LinearSolve._candidate!(candidate, w, u, r, A, state)
+    end
+    D = reduce(hcat, corrections[2:4])
+    @test candidate ≈ u + D * ((A * D) \ r)
+
+    # Identical corrections are dependent: the extra copies are dropped, and the step is
+    # the line search step
+    LinearSolve._reset_history!(state)
+    d0 = randn(n)
+    for _ in 1:3
+        candidate .= d0
+        LinearSolve._candidate!(candidate, w, u, r, A, state)
+    end
+    Ad = A * d0
+    @test candidate ≈ u + (dot(Ad, r) / dot(Ad, Ad)) * d0
+    @test all(isfinite, candidate)
+
+    # One direction is the line search
+    B = randn(n, 2)
+    for rhs in (randn(n), B)
+        prob = LinearProblem(A, rhs)
+        alg(update) = IterativeRefinement(
+            LUFactorization(); inner_precision = Float32, update, directions = 1
+        )
+        ls = solve(prob, alg(:linesearch); abstol = 0.0, reltol = 1.0e-14)
+        md = solve(prob, alg(:multidirection); abstol = 0.0, reltol = 1.0e-14)
+        @test md.u ≈ ls.u rtol = 1.0e-12
+    end
+end
+
+@testset "Multiple directions: capped GMRES, complex and matrix right-hand sides" begin
+    # A capped GMRES gives poor corrections that improve on each other, the case the rule
+    # is for: it needs far fewer refinement steps than the standard update
+    m = 20
+    T1 = spdiagm(-1 => fill(-1.0, m - 1), 0 => fill(2.0, m), 1 => fill(-1.0, m - 1))
+    A = kron(T1, sparse(I, m, m)) + kron(sparse(I, m, m), T1)
+    b = randn(Random.Xoshiro(27), m^2)
+    alg(update) = IterativeRefinement(
+        KrylovJL_GMRES(itmax = 5); inner_precision = Float32, update, maxiters = 200
     )
-    sol = solve(LinearProblem(A, b), alg; abstol = 0.0, reltol = 1.0e-13)
+    std = solve(LinearProblem(A, b), alg(:standard); abstol = 0.0, reltol = 1.0e-10)
+    md = solve(LinearProblem(A, b), alg(:multidirection); abstol = 0.0, reltol = 1.0e-10)
+    @test std.retcode == ReturnCode.Success
+    @test md.retcode == ReturnCode.Success
+    @test md.iters < std.iters / 2
+    @test norm(A * md.u - b) < 1.0e-10 * norm(b)
+
+    # Each column of a matrix right-hand side gets its own least-squares step
+    Random.seed!(28)
+    Ac = randn(ComplexF64, 40, 40) + 10I
+    Bc = randn(ComplexF64, 40, 3)
+    alg_c = IterativeRefinement(
+        LUFactorization(); inner_precision = Float32, update = :multidirection
+    )
+    sol = solve(LinearProblem(Ac, Bc), alg_c; abstol = 0.0, reltol = 1.0e-13)
     @test sol.retcode == ReturnCode.Success
-    @test norm(sol.u - A \ b) < 1.0e-11 * norm(A \ b)
+    @test norm(Ac * sol.u - Bc) < 1.0e-13 * norm(Bc)
+
+    # The history is cleared between solves, so a cached re-solve is unaffected by the
+    # previous one
+    cache = init(LinearProblem(A, b), alg(:multidirection); abstol = 0.0, reltol = 1.0e-10)
+    first = copy(solve!(cache).u)
+    cache.b = b
+    cache.u .= 0
+    @test solve!(cache).u ≈ first
 end

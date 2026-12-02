@@ -554,9 +554,13 @@ Kalantzis and Horesh ([journal article](https://doi.org/10.1016/j.cam.2025.11674
   `1/cond(A)` (Theorems 3 and 4 of the journal article). It costs one more product with
   `A` per step, and it helps when the inner solver is too inaccurate for classical
   refinement to converge.
+- `:multidirection` is stable iterative refinement with multiple directions (Algorithm 3
+  of the arXiv version). It keeps the last `directions` corrections (default 5) and
+  adds the combination of them that minimizes the residual norm. It can help a Krylov
+  inner solver with a capped iteration count, as in the example below.
 
-Both compute the residual in the precision of `A` at every step and reject a step that
-does not lower it.
+All three compute the residual in the precision of `A` at every step and reject a step
+that does not lower it.
 
 **When to choose `IterativeRefinement`:**
 - You want Float64 accuracy from a Float32 factorization that has no mixed precision
@@ -601,7 +605,14 @@ sol = solve(prob, KrylovJL_GMRES(itmax = 50))
 # Refined, with the GMRES iterations in Float32: Success, residual about 1e-8
 alg = IterativeRefinement(KrylovJL_GMRES(itmax = 50); inner_precision = Float32)
 sol = solve(prob, alg)
-@show sol.retcode norm(A * sol.u - b) / norm(b)
+@show sol.retcode norm(A * sol.u - b) / norm(b) sol.iters
+
+# Combining the last 5 corrections: Success in about half the refinement steps
+alg = IterativeRefinement(
+    KrylovJL_GMRES(itmax = 50); inner_precision = Float32, update = :multidirection
+)
+sol = solve(prob, alg)
+@show sol.retcode norm(A * sol.u - b) / norm(b) sol.iters
 ```
 
 ```@docs

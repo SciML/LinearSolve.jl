@@ -840,16 +840,25 @@ end
             end
 
             @testset "update_tolerances! then solve" begin
-                A = [4.0 1.0; 2.0 3.0]
-                b = [1.0, 2.0]
-                for f in (IterativeSolversJL_BICGSTAB, IterativeSolversJL_GMRES),
-                        kwargs in ((; reltol = 1.0e-6), (; abstol = 1.0e-12, reltol = 1.0e-10))
-                    cache = init(LinearProblem(A, b), f())
+                Random.seed!(1)
+                n = 10
+                A = Matrix(SymTridiagonal(fill(2.5, n), fill(-1.0, n - 1)))
+                b = collect(1.0:n)
+                prob = LinearProblem(A, b)
+                expected = A \ b
+                abstol, reltol = 1.0e-9, 2.0e-10
+                @testset "$f with Pl = $(typeof(Pl)) and $kwargs" for
+                    f in (IterativeSolversJL_BICGSTAB, IterativeSolversJL_GMRES),
+                        Pl in (I, Diagonal(range(1.0, 2.0; length = n))),
+                        kwargs in ((; reltol = 1.0e-6), (; abstol = 1.0e-8), (; abstol = 1.0e-12, reltol = 1.0e-10))
+                    cache = init(prob, f(); Pl, abstol, reltol)
                     LinearSolve.update_tolerances!(cache; kwargs...)
-                    @test cache.cacheval.tol ≈ max(cache.reltol * norm(b), cache.abstol)
+                    atol = get(kwargs, :abstol, abstol)
+                    rtol = get(kwargs, :reltol, reltol)
+                    @test cache.cacheval.tol ≈ max(rtol * norm(Pl \ b), atol)
                     sol = solve!(cache)
                     @test sol.retcode == ReturnCode.Success
-                    @test sol.u ≈ [0.1, 0.6] rtol = 1.0e-6
+                    @test sol.u ≈ expected rtol = 1.0e-5
                 end
             end
 

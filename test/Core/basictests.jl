@@ -839,6 +839,20 @@ end
                 end
             end
 
+            @testset "update_tolerances! then solve" begin
+                A = [4.0 1.0; 2.0 3.0]
+                b = [1.0, 2.0]
+                for f in (IterativeSolversJL_BICGSTAB, IterativeSolversJL_GMRES),
+                        kwargs in ((; reltol = 1.0e-6), (; abstol = 1.0e-12, reltol = 1.0e-10))
+                    cache = init(LinearProblem(A, b), f())
+                    LinearSolve.update_tolerances!(cache; kwargs...)
+                    @test cache.cacheval.tol ≈ max(cache.reltol * norm(b), cache.abstol)
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ [0.1, 0.6] rtol = 1.0e-6
+                end
+            end
+
             @testset "precs sees the operator and the parameters (#1318)" begin
                 # `precs` used to be handed `(cache.Pl, cache.Pr)`, so a refresh
                 # never saw the updated `A`.

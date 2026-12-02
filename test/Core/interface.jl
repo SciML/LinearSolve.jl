@@ -28,6 +28,22 @@ struct NoTraitAlg <: LinearSolve.SciMLLinearSolveAlgorithm end
 struct NoSolveAlg <: LinearSolve.SciMLLinearSolveAlgorithm end
 LinearSolve.needs_concrete_A(::NoSolveAlg) = true
 
+# An algorithm whose backend keeps Float64 tolerances whatever the problem's eltype.
+mutable struct Float64Tolerances
+    abstol::Union{Float64, Nothing}
+    reltol::Union{Float64, Nothing}
+end
+struct Float64TolAlg <: LinearSolve.SciMLLinearSolveAlgorithm end
+LinearSolve.needs_concrete_A(::Float64TolAlg) = true
+LinearSolve.init_cacheval(::Float64TolAlg, args...) = Float64Tolerances(nothing, nothing)
+function LinearSolve.update_tolerances_internal!(
+        cache, ::Float64TolAlg, abstol::Union{Float64, Nothing}, reltol::Union{Float64, Nothing}
+    )
+    cache.cacheval.abstol = abstol
+    cache.cacheval.reltol = reltol
+    return nothing
+end
+
 struct IdentityOperator{T} <: AbstractMatrix{T}
     n::Int
 end
@@ -210,6 +226,21 @@ end
     @test_throws ErrorException LinearSolve.update_tolerances!(
         init(prob, LUFactorization()); abstol = 1.0e-10
     )
+end
+
+@testset "update_tolerances! passes the caller's precision to the hook" begin
+    prob = LinearProblem(rand(Float32, 4, 4), rand(Float32, 4))
+    cache = init(prob, Float64TolAlg())
+    LinearSolve.update_tolerances!(cache; abstol = 1.0e-8, reltol = 1.0e-5)
+    @test cache.cacheval.abstol === 1.0e-8
+    @test cache.cacheval.reltol === 1.0e-5
+    @test cache.abstol === 1.0f-8
+    @test cache.reltol === 1.0f-5
+
+    LinearSolve.update_tolerances!(cache; abstol = 1.0e-9)
+    @test cache.cacheval.abstol === 1.0e-9
+    @test cache.cacheval.reltol === nothing
+    @test cache.reltol === 1.0f-5
 end
 
 @testset "Missing required methods give actionable errors" begin

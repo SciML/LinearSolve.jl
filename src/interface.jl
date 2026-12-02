@@ -65,6 +65,10 @@ end
   - `abstol`: New absolute tolerance, or `nothing` when it is unchanged.
   - `reltol`: New relative tolerance, or `nothing` when it is unchanged.
 
+A supplied tolerance keeps the caller's numeric type, with any AD dual stripped
+to its primal value, so it can differ from the eltype of `cache.abstol` and
+`cache.reltol`.
+
 # Interface rules
 
 Define this hook as `nothing` for an algorithm that reads `cache.abstol` and

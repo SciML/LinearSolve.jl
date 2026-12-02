@@ -69,7 +69,7 @@ does not fit.
 | `LinearSolve.default_alias_A(alg, A, b)::Bool` | `false`; `true` for `AbstractKrylovSubspaceMethod` and `AbstractSparseFactorization` | Whether `init` may alias the user's `A` instead of copying it. `true` is only correct for algorithms that never mutate `A`. |
 | `LinearSolve.default_alias_b(alg, A, b)::Bool` | `false`; `true` for `AbstractKrylovSubspaceMethod` and `AbstractSparseFactorization` | The same for `b`. |
 | `LinearSolve.needs_square_A(alg)::Bool` | `true` | Whether the algorithm requires a square `A`. Least-squares capable algorithms return `false`. |
-| `LinearSolve.update_tolerances_internal!(cache, alg, abstol, reltol)` | throws: the algorithm has no tolerances to update | Hook for [`LinearSolve.update_tolerances!`](@ref). `LinearCache.abstol`/`reltol` have already been set when it runs. |
+| `LinearSolve.update_tolerances_internal!(cache, alg, abstol, reltol)` | throws: the algorithm has no tolerances to update | Hook for [`LinearSolve.update_tolerances!`](@ref). `LinearCache.abstol`/`reltol` have already been set when it runs. It receives the caller's primal values, or `nothing` for an omitted tolerance. |
 
 `update_tolerances_internal!` needs no definition when the algorithm has no
 tolerances at all. Define it as `nothing` when the algorithm reads

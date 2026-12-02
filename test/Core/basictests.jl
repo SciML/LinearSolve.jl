@@ -104,14 +104,15 @@ function test_tolerance_update(alg, prob, u)
 end
 
 @testset "update_tolerances! accepts Dual tolerances" begin
-    T = typeof(ForwardDiff.Tag(identity, Float64))
-    tol(x) = ForwardDiff.Dual{T}(x, 0.0)
     prob = LinearProblem(rand(4, 4) + 4I, rand(4))
     for alg in (nothing, KrylovJL_GMRES(), LinearSolve.DirectLdiv!())
-        cache = init(prob, alg; abstol = tol(1.0e-8), reltol = tol(1.0e-6))
-        LinearSolve.update_tolerances!(cache; abstol = tol(1.0e-10), reltol = tol(1.0e-9))
-        @test cache.abstol === 1.0e-10
-        @test cache.reltol === 1.0e-9
+        ForwardDiff.derivative(0.0) do x
+            cache = init(prob, alg; abstol = x + 1.0e-8, reltol = x + 1.0e-6)
+            LinearSolve.update_tolerances!(cache; abstol = x + 1.0e-10, reltol = x + 1.0e-9)
+            @test cache.abstol === 1.0e-10
+            @test cache.reltol === 1.0e-9
+            return x
+        end
     end
 end
 

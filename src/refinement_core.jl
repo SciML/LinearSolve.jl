@@ -1,8 +1,9 @@
 # Shared iterative refinement core.
 #
-# One guarded refinement loop, `_refine!`, refines a solution with a cheaper solver. The
-# mixed-precision LU factorizations (`refine = N`) use it. A caller supplies only how to
-# solve for the correction, as a callable `correct!(d, r)`, and the update rule.
+# One guarded refinement loop, `_refine!`, serves every algorithm that refines a solution
+# with a cheaper solver: the mixed-precision LU factorizations (`refine = N`) and the
+# generic `IterativeRefinement` wrapper. A caller supplies only how to solve for the
+# correction, as a callable `correct!(d, r)`, and the update rule.
 
 """
     AbstractRefinementUpdate

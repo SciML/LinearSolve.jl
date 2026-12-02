@@ -491,6 +491,7 @@ include("adjoint_factorization.jl")
 include("simplegmres.jl")
 include("iterative_wrappers.jl")
 include("refinement_core.jl")
+include("iterative_refinement.jl")
 include("mixed_precision_refine.jl")
 include("preconditioners.jl")
 include("preferences.jl")
@@ -881,6 +882,8 @@ export MetalOffload32MixedLUFactorization
 export slate_isavailable
 
 export OperatorAssumptions, OperatorCondition, NonstructuralZeros
+
+export IterativeRefinement, AbstractIterativeRefinement
 
 export LinearSolveAdjoint
 

@@ -110,11 +110,9 @@ sol = solve(prob, OpenBLAS32MixedLUFactorization(refine = 10))
   Float64 solve can be faster.
 
 The default `refine_update = :standard` is classical iterative refinement.
-`refine_update = :linesearch` is the stable iterative refinement of
-[Wu, Squillante, Kalantzis and Horesh](https://doi.org/10.1016/j.cam.2025.116746)
-(Algorithm 2), which scales each correction by the step that minimizes the residual
-norm, at the cost of one more product with `A` per step. With either rule, a step that
-does not lower the residual is rejected and ends refinement.
+`refine_update = :linesearch` is stable iterative refinement, described under
+[Iterative Refinement](@ref iterative_refinement). With either rule, a step that does not
+lower the residual is rejected and ends refinement.
 
 Like the other LU factorizations, the solve does not check whether refinement reached
 working precision. To check the result, pass `residualsafety = true`, as for the other LU
@@ -527,6 +525,79 @@ slate_isavailable
 
 ```@docs
 CliqueTreesFactorization
+```
+
+### [Iterative Refinement](@id iterative_refinement)
+
+`IterativeRefinement` wraps another solver, direct or Krylov, and refines its solution
+against the original matrix. With `inner_precision = Float32` the inner solver runs in
+Float32, while the residual is always computed in the precision of `A`. The mixed
+precision factorizations use the same refinement loop through their `refine` keyword.
+
+The `update` keyword selects the refinement algorithm, following Wu, Squillante,
+Kalantzis and Horesh ([journal article](https://doi.org/10.1016/j.cam.2025.116746),
+[arXiv:2309.07865](https://arxiv.org/abs/2309.07865)):
+- `:standard` (default) is classical iterative refinement (Algorithm 1), which adds each
+  correction `d` to the solution.
+- `:linesearch` is stable iterative refinement (Algorithm 2), which adds `α*d`, with `α`
+  chosen to minimize the residual norm. In exact arithmetic it does not raise the
+  residual, and it converges when the inner solver's relative error is below about
+  `1/cond(A)` (Theorems 3 and 4 of the journal article). It costs one more product with
+  `A` per step, and it helps when the inner solver is too inaccurate for classical
+  refinement to converge.
+
+Both compute the residual in the precision of `A` at every step and reject a step that
+does not lower it.
+
+**When to choose `IterativeRefinement`:**
+- You want Float64 accuracy from a Float32 factorization that has no mixed precision
+  version, such as `LUFactorization`.
+- You want an iterative solver with a capped iteration count to keep improving the
+  solution. Each refinement step restarts it on the current residual.
+
+#### Mixed precision LU
+
+The tolerances default to `√eps`. Lower both `abstol` and `reltol` to refine to full
+accuracy.
+
+```julia
+using LinearSolve, LinearAlgebra
+
+A = rand(1000, 1000) + 10I
+b = rand(1000)
+prob = LinearProblem(A, b)
+
+# Factorize in Float32, refine in Float64, about 1e-15
+alg = IterativeRefinement(LUFactorization(); inner_precision = Float32)
+sol = solve(prob, alg; abstol = 1e-14, reltol = 1e-14)
+@show norm(A * sol.u - b) / norm(b)
+```
+
+#### Capped Krylov solver
+
+```julia
+using LinearSolve, LinearAlgebra, SparseArrays
+
+# 2D Laplacian
+n = 100
+T = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(2.0, n), 1 => fill(-1.0, n - 1))
+A = kron(T, sparse(I, n, n)) + kron(sparse(I, n, n), T)
+b = rand(n^2)
+prob = LinearProblem(A, b)
+
+# 50 GMRES iterations alone: MaxIters, residual about 0.3
+sol = solve(prob, KrylovJL_GMRES(itmax = 50))
+@show sol.retcode norm(A * sol.u - b) / norm(b)
+
+# Refined, with the GMRES iterations in Float32: Success, residual about 1e-8
+alg = IterativeRefinement(KrylovJL_GMRES(itmax = 50); inner_precision = Float32)
+sol = solve(prob, alg)
+@show sol.retcode norm(A * sol.u - b) / norm(b)
+```
+
+```@docs
+IterativeRefinement
+AbstractIterativeRefinement
 ```
 
 ### Krylov.jl

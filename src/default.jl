@@ -727,6 +727,13 @@ const _SPARSE_LU_FALLBACK_ALGORITHMS = Symbol.(
     )
 )
 
+# Whether a QR fallback taken by `alg` came from the sparse LU route
+# (`_do_sparse_qr_fallback`) rather than the dense one (`_do_qr_fallback`). The cache
+# reuse and adjoint paths must read the slot that route wrote; the type of `cache.A`
+# does not decide it, since e.g. a `Tridiagonal` takes the dense route.
+_used_sparse_qr_fallback(alg::DefaultLinearSolver) =
+    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS
+
 _qr_fallback_pivot(A::GPUArraysCore.AnyGPUArray) = NoPivot()
 function _qr_fallback_pivot(A)
     if _is_gpu_sparse(A)
@@ -1262,10 +1269,10 @@ end
     return quote
         if cache.cacheval isa DefaultLinearSolverInit &&
                 cache.cacheval.fell_back_to_qr && !cache.isfresh
-            if cache.A isa DenseMatrix
-                _reuse_qr_fallback(cache, alg)
-            else
+            if _used_sparse_qr_fallback(alg)
                 _reuse_sparse_qr_fallback(cache, alg)
+            else
+                _reuse_qr_fallback(cache, alg)
             end
         else
             $alg_dispatch
@@ -1298,9 +1305,9 @@ forward solve is already the minimum-norm least-squares one).
 """
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
-    if cache.A isa DenseMatrix
+    if !_used_sparse_qr_fallback(cache.alg)
         A = cv.A_backup
-        Aq = adjoint(A)
+        Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
             qr(Aq)
         else

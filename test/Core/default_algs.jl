@@ -25,25 +25,38 @@ solve(prob)
     @test isapprox(g, BigFloat[0.5, 1 // 3]; rtol = 1.0e-12)
 end
 
-@testset "Unitful LU cache eltype" begin
-    # NoUnits collapses to Float64.
+@testset "Unitful LU" begin
     Ad = Matrix([2.0 0.5; 0.1 3.0] * Unitful.NoUnits)
     bd = Vector([1.0, 2.0] * Unitful.NoUnits)
     sol = solve(LinearProblem(Ad, bd), LUFactorization())
     @test sol.u ≈ [0.33613445378151263, 0.6554621848739496]
 
-    # `lu_instance` strips units, so the LU placeholder is typed from `eltype(A)`
-    # (the same branch ReverseDiff `TrackedReal` takes).
-    A = Matrix([2.0 0.5; 0.1 3.0] * u"m")
-    b = Vector([1.0, 2.0] * u"m")
-    n = size(A, 1)
-    cv = LinearSolve.init_cacheval(
-        LUFactorization(), A, b, similar(b),
-        LinearSolve.IdentityOperator(n), LinearSolve.IdentityOperator(n),
-        1, 1.0e-8, 1.0e-8, false, OperatorAssumptions(true)
-    )
-    @test cv isa LinearAlgebra.LU
-    @test eltype(cv) === eltype(A)
+    function percent_solve(A, b, alg, alias_A)
+        prob = LinearProblem(copy(A), b)
+        alias_A === nothing && return solve(prob, alg)
+        return solve!(init(prob, alg; alias = LinearAliasSpecifier(; alias_A)))
+    end
+
+    M = [2.0 1.0; 1.0 3.0]
+    A = (100 .* M) * u"percent"
+    b = [1.0, 2.0]
+    algorithms = (nothing, LUFactorization(), LUFactorization(; pivot = NoPivot()))
+    @testset "$alg, alias_A = $alias_A" for alg in algorithms, alias_A in (nothing, false, true)
+        sol = percent_solve(A, b, alg, alias_A)
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ [0.2, 0.6] rtol = 4eps(Float64)
+        @test norm(M * sol.u - b, Inf) ≤ 4eps(Float64)
+    end
+
+    @testset "Pivot selection" begin
+        A = [0.0 100.0; 100.0 300.0] * u"percent"
+        for alias_A in (nothing, false, true)
+            @test percent_solve(A, b, LUFactorization(), alias_A).retcode === ReturnCode.Success
+            @test percent_solve(
+                A, b, LUFactorization(; pivot = NoPivot()), alias_A
+            ).retcode === ReturnCode.Failure
+        end
+    end
 end
 
 if LinearSolve.appleaccelerate_isavailable()

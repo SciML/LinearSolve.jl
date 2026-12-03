@@ -636,6 +636,9 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 else
                     fact = lu!(cacheval, A, check = false)
                 end
+            elseif A isa Matrix && cacheval isa LU && eltype(cacheval) !== eltype(A)
+                # Out-of-place LU normalizes the factor scalar type.
+                fact = lu(A, _normalize_pivot(alg.pivot); check = false)
             elseif cache.alias_A && !issparsematrix(A) &&
                     !(A isa GPUArraysCore.AnyGPUArray) &&
                     ArrayInterface.can_setindex(typeof(A))
@@ -791,13 +794,8 @@ function init_cacheval(
     )
     Amat = convert(AbstractMatrix, A)
     luinst = ArrayInterface.lu_instance(Amat)
-    # `lu_instance` rebuilds scalars via `zero`, dropping ReverseDiff origin tags;
-    # live `lu!` keeps `eltype(A)`, so match that (and the instance's pivot type).
-    if luinst isa LinearAlgebra.LU && eltype(luinst) !== eltype(Amat)
-        factors = similar(Amat, 0, 0)
-        return LinearAlgebra.LU{eltype(Amat), typeof(factors), typeof(luinst.ipiv)}(
-            factors, similar(luinst.ipiv, 0), luinst.info
-        )
+    if Amat isa Matrix && luinst isa LinearAlgebra.LU && eltype(luinst) !== eltype(Amat)
+        return lu(similar(Amat, 0, 0); check = false)
     end
     return luinst
 end

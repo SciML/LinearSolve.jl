@@ -67,7 +67,8 @@ end
 
 A supplied tolerance is passed as the caller gave it, so its type can differ
 from the eltype of `cache.abstol` and `cache.reltol`. The only exception is a
-`ForwardDiff.Dual`, which is unwrapped to its primal value.
+`ForwardDiff.Dual` given to a cache whose tolerances are not `Dual`s, which is
+unwrapped to its primal value.
 
 # Interface rules
 

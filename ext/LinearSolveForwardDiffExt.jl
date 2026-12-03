@@ -823,8 +823,12 @@ partial_vals(x::AbstractArray{<:Dual}) = map(ForwardDiff.partials, x)
 partial_vals(x) = nothing
 partial_vals!(out, x) = map!(partial_vals, out, x) # Update in-place
 
-# A tolerance only needs its primal value, so strip every Dual layer.
-LinearSolve._tolerance_primal(tol::Dual) = LinearSolve._tolerance_primal(ForwardDiff.value(tol))
+# A cache with primal tolerances keeps only the primal value, so strip every Dual layer.
+# A cache with Dual tolerances keeps the caller's Dual.
+function LinearSolve._tolerance_value(current, tol::Dual)
+    return LinearSolve._tolerance_value(current, ForwardDiff.value(tol))
+end
+LinearSolve._tolerance_value(::Dual, tol::Dual) = tol
 
 # Add recursive handling for nested dual values
 nodual_value(x) = x

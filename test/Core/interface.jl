@@ -1,5 +1,7 @@
 using LinearSolve, LinearAlgebra, SparseArrays, Test
 using SciMLBase: SciMLBase
+using ForwardDiff: ForwardDiff
+using SciMLOperators: MatrixOperator
 # Loading the backends of the extension-provided algorithms brings their
 # `solve!` methods into scope so they are covered by the sweep below.
 using AlgebraicMultigrid, IterativeSolvers, KrylovKit, RecursiveFactorization
@@ -58,6 +60,17 @@ LinearSolve.needs_concrete_A(::TaggedTolAlg) = true
 LinearSolve.init_cacheval(::TaggedTolAlg, args...) = Any[]
 function LinearSolve.update_tolerances_internal!(
         cache, ::TaggedTolAlg, abstol::Nothing, reltol::TaggedTol
+    )
+    push!(cache.cacheval, (abstol, reltol))
+    return nothing
+end
+
+# A matrix-free algorithm whose backend takes Float32 Dual tolerances.
+struct DualTolAlg <: LinearSolve.SciMLLinearSolveAlgorithm end
+LinearSolve.needs_concrete_A(::DualTolAlg) = false
+LinearSolve.init_cacheval(::DualTolAlg, args...) = Any[]
+function LinearSolve.update_tolerances_internal!(
+        cache, ::DualTolAlg, abstol::Nothing, reltol::ForwardDiff.Dual{:test, Float32, 1}
     )
     push!(cache.cacheval, (abstol, reltol))
     return nothing
@@ -270,6 +283,18 @@ end
     @test only(cache.cacheval) === (nothing, reltol)
     @test cache.reltol === 1.0f-5
     @test cache.abstol === 1.0f-7
+end
+
+@testset "update_tolerances! keeps Dual tolerances in a Dual cache" begin
+    A = MatrixOperator(Diagonal([2.0, 3.0, 4.0]))
+    b = [ForwardDiff.Dual{:test}(Float64(i), 1.0) for i in 1:3]
+    cache = init(LinearProblem(A, b), DualTolAlg())
+    abstol = cache.abstol
+    reltol = ForwardDiff.Dual{:test}(1.0f-5, 2.0f0)
+    LinearSolve.update_tolerances!(cache; reltol)
+    @test only(cache.cacheval) === (nothing, reltol)
+    @test cache.reltol === ForwardDiff.Dual{:test}(Float64(1.0f-5), 2.0)
+    @test cache.abstol === abstol
 end
 
 @testset "Missing required methods give actionable errors" begin

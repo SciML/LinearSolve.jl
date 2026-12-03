@@ -792,6 +792,20 @@ end
                 end
             end
 
+            @testset "update_tolerances! keeps the omitted tolerance" begin
+                b = ones(4)
+                cache = init(
+                    LinearProblem(rand(4, 4) + 4I, b), IterativeSolversJL_GMRES();
+                    abstol = 1.0e-8, reltol = 1.0e-6
+                )
+                LinearSolve.update_tolerances!(cache; abstol = 1.0e-3)
+                @test cache.reltol == 1.0e-6
+                @test cache.cacheval.tol ≈ max(1.0e-3, 1.0e-6 * norm(b))
+                LinearSolve.update_tolerances!(cache; reltol = 1.0e-2)
+                @test cache.abstol == 1.0e-3
+                @test cache.cacheval.tol ≈ max(1.0e-3, 1.0e-2 * norm(b))
+            end
+
             @testset "tolerances as algorithm kwargs (#24)" begin
                 # `idrs_iterable!` takes abstol/reltol/maxiter positionally and
                 # accepts only `smoothing`/`verbose` as keywords, so forwarding

@@ -283,7 +283,9 @@ function update_tolerances_iterativesolversjl!(iter::IterativeSolvers.IDRSIterab
 end
 
 function LinearSolve.update_tolerances_internal!(cache, alg::IterativeSolversJL, atol, rtol)
-    return update_tolerances_iterativesolversjl!(cache.cacheval, atol, rtol)
+    return update_tolerances_iterativesolversjl!(
+        cache.cacheval, something(atol, cache.abstol), something(rtol, cache.reltol)
+    )
 end
 
 end

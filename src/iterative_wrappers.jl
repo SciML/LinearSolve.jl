@@ -663,15 +663,10 @@ function _krylov_workspace_matches_memory_window(cacheval, alg::KrylovJL, A)
     return true
 end
 
-_krylov_rhs_storage_type(b) = typeof(b)
-_krylov_rhs_storage_type(b::SubArray) = _krylov_rhs_storage_type(parent(b))
-_krylov_rhs_storage_type(::Matrix{T}) where {T} = Vector{T}
-_krylov_rhs_storage_type(b::DenseMatrix) = typeof(similar(b, 0))
-
 function _krylov_can_reuse_workspace(cacheval, alg::KrylovJL, A, b, u)
     KS = get_KrylovJL_solver(alg.KrylovAlg)
     return cacheval isa KS && cacheval.m == size(A, 1) && cacheval.n == size(A, 2) &&
-        cacheval.x isa _krylov_rhs_storage_type(b) && !_krylov_pending_warm_start(cacheval) &&
+        cacheval.x isa Krylov.ktypeof(b) && !_krylov_pending_warm_start(cacheval) &&
         _krylov_workspace_matches_memory_window(cacheval, alg, A)
 end
 

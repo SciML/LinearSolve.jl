@@ -9,6 +9,11 @@ function krylov_a_update_solve_allocations(cache, Awork, A)
     return @allocated solve!(cache)
 end
 
+function krylov_solve_with_allocations(cache)
+    bytes = @allocated sol = solve!(cache)
+    return sol, bytes
+end
+
 @testset "KrylovJL reuses workspace on same-size A update" begin
     for (alg, bound) in ((KrylovJL_GMRES(), 256), (KrylovJL_CG(), 256))
         n = 80
@@ -79,6 +84,40 @@ end
         )
     end
 
+end
+
+@testset "KrylovJL reuses workspace with RHS views" begin
+    n = 80
+    A = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1))
+    A2 = A + I
+    rhs = sin.(1:n)
+    expected = A2 \ rhs
+
+    for (name, alg) in (("CG", KrylovJL_CG()), ("GMRES", KrylovJL_GMRES()))
+        @testset "$name, overlap = $overlap" for overlap in (false, true)
+            b, u = if overlap
+                buf = zeros(n + 3)
+                view(buf, 1:n), view(buf, 4:(n + 3))
+            else
+                view(copy(rhs), :), zeros(n)
+            end
+            b .= rhs
+            cache = init(LinearProblem(A, b; u0 = u), alg; abstol = 1.0e-10, reltol = 1.0e-10)
+            @test cache.b === b
+            solve!(cache)
+            ws = cache.cacheval
+
+            b .= rhs
+            cache.A = A2
+            sol, bytes = krylov_solve_with_allocations(cache)
+            @test cache.cacheval === ws
+            @test bytes <= 256
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u === u
+            @test sol.u ≈ expected rtol = 1.0e-8
+            @test norm(A2 * sol.u - rhs) <= 1.0e-8 * norm(rhs)
+        end
+    end
 end
 
 @testset "KrylovJL non-Matrix A honors gmres_restart and MINRES window" begin

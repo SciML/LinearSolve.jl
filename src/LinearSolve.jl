@@ -665,7 +665,7 @@ depends on rounding, and the answer can differ from `A \\ b`, which reaches the
 same cutoff through a genuinely rank-revealing pivoted QR with better numerics.
 Clearly rank-deficient input is handled; input engineered to sit at the boundary is
 inherently ambiguous, and callers who need a decision there should ask for
-`QRFactorization(ColumnNorm())` or `SVDFactorization()` directly.
+`QRFactorization(ColumnNorm(), false)` or `SVDFactorization()` directly.
 """
 @inline _qr_rank_deficient(F) = false
 

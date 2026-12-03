@@ -27,6 +27,94 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
 @test dA ≈ dA2
 @test db1 ≈ db12
 
+@testset "rank-deficient pivoted QR" begin
+    A = Float16[1 0; 0 0]
+    b = Float16[1, 0]
+    dA, db = zero(A), zero(b)
+    second_component(A, b) =
+        solve(LinearProblem(A, b), QRFactorization(ColumnNorm(), false)).u[2]
+    Enzyme.autodiff(
+        set_runtime_activity(Reverse), second_component, Active,
+        Duplicated(copy(A), dA), Duplicated(copy(b), db)
+    )
+    # u[2] == t / (1 + t^2) for A = [1 t; 0 0]
+    @test dA ≈ [0 1; 0 0]
+    @test db ≈ [0, 0]
+
+    dA_sym, db_sym = zero(A), zero(b)
+    sym_second_component(A, b) =
+        solve!(init(LinearProblem(Symmetric(A), b), QRFactorization(ColumnNorm()))).u[2]
+    Enzyme.autodiff(
+        Reverse, sym_second_component, Active,
+        Duplicated(copy(A), dA_sym), Duplicated(copy(b), db_sym)
+    )
+    @test dA_sym == Float16[0 1; 0 0]
+    @test db_sym == Float16[0, 0]
+
+    dA_symL, db_symL = zero(A), zero(b)
+    symL_second_component(A, b) =
+        solve!(init(LinearProblem(Symmetric(A, :L), b), QRFactorization(ColumnNorm()))).u[2]
+    Enzyme.autodiff(
+        Reverse, symL_second_component, Active,
+        Duplicated(copy(A), dA_symL), Duplicated(copy(b), db_symL)
+    )
+    @test dA_symL == Float16[0 0; 1 0]
+    @test db_symL == Float16[0, 0]
+
+    dA_shift, db_shift = zero(A), zero(b)
+    sym_shifted_norm2(A, b) =
+        sum(abs2, solve!(init(LinearProblem(Symmetric(A), b), QRFactorization(ColumnNorm()))).u .+ Float16[0, 1])
+    Enzyme.autodiff(
+        Reverse, sym_shifted_norm2, Active,
+        Duplicated(copy(A), dA_shift), Duplicated(copy(b), db_shift)
+    )
+    @test dA_shift == Float16[-2 2; 0 0]
+    @test db_shift == Float16[2, 0]
+
+    # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
+    A_row = Float16[1 // 128 1 // 64]
+    dA_row, db_row = zero(A_row), Float16[0]
+    row_objective(A, b) = dot(
+        Float16[26.25, -3.75],
+        solve!(init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))).u
+    )
+    Enzyme.autodiff(
+        set_runtime_activity(Reverse), row_objective, Active,
+        Duplicated(copy(A_row), dA_row), Duplicated(Float16[1], db_row)
+    )
+    @test dA_row == Float16[61440 -61440]
+    @test db_row == Float16[480]
+
+    # Structured shadows keep the entries of the cotangent that they store.
+    total(A, b) = sum(solve!(init(LinearProblem(A, b), QRFactorization(ColumnNorm()))).u)
+    for (S, expected) in (
+            (Diagonal(Float16[1, 0]), Float16[-1 0; 0 0]),
+            (Bidiagonal(Float16[1, 0], Float16[0], :U), Float16[-1 1; 0 0]),
+            (Tridiagonal(Float16[0], Float16[1, 0], Float16[0]), Float16[-1 1; 1 0]),
+            (SymTridiagonal(Float16[1, 0], Float16[0]), Float16[-1 2; 2 0]),
+        )
+        dS = Enzyme.make_zero(S)
+        Enzyme.autodiff(
+            Reverse, total, Active,
+            Duplicated(copy(S), dS), Duplicated(Float16[1, 1], Float16[0, 0])
+        )
+        @test dS == expected
+    end
+
+    # The unused triangle of a source shadow can hold anything.
+    ext = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)
+    for wrapper in (Symmetric, Hermitian), uplo in (:U, :L)
+        src = fill(NaN16, 2, 2)
+        stored = uplo == :U ? triu(ones(Float16, 2, 2)) : tril(ones(Float16, 2, 2))
+        src[stored .== 1] .= 1
+        for source in (wrapper(src, uplo), src)
+            dst = wrapper(zeros(Float16, 2, 2), uplo)
+            ext._safe_add!(dst, source)
+            @test parent(dst) == stored
+        end
+    end
+end
+
 @testset "OpenBLAS solve! reverse rule" begin
     A = [3.0 1.0; 1.0 2.0]
     b = [1.0, 2.0]

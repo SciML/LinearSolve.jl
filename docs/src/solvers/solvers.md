@@ -41,14 +41,14 @@ A non-square `A` is solved in the least-squares (tall `A`) or minimum-norm
 (wide `A`) sense, matching `A \ b`. The default algorithm uses an unpivoted
 `QRFactorization()` for the overdetermined case because it is up to ~3x cheaper
 than a column-pivoted QR, and automatically re-solves with
-`QRFactorization(ColumnNorm())` when the factorization shows that `A` is
+`QRFactorization(ColumnNorm(), false)` when the factorization shows that `A` is
 rank-deficient — an unpivoted QR cannot solve a rank-deficient system, and would
 otherwise return either all zeros with `ReturnCode.Failure` or an overflowing
 solution. The wide case always uses the column-pivoted QR.
 
 If you select an algorithm explicitly, pick one that can handle a rank-deficient
-`A` when that is a possibility: `QRFactorization(ColumnNorm())` (rank-revealing,
-the same rank truncation LAPACK's `xGELSY` and hence `A \ b` uses),
+`A` when that is a possibility: `QRFactorization(ColumnNorm(), false)` (copying,
+rank-revealing QR),
 `SVDFactorization()` (slowest, most robust), or the least-squares Krylov methods
 `KrylovJL_LSMR()` (tall) and `KrylovJL_CRAIGMR()` (wide). An explicitly requested
 `QRFactorization()` reports `ReturnCode.Failure` on an exactly rank-deficient

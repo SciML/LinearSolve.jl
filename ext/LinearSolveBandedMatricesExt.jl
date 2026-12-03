@@ -2,10 +2,10 @@ module LinearSolveBandedMatricesExt
 
 using ArrayInterface: ArrayInterface
 using BandedMatrices: BandedMatrices, BandedMatrix
-using LinearAlgebra: LinearAlgebra, ColumnNorm, NoPivot, Symmetric, lu, lu!, qr, qr!
+using LinearAlgebra: ColumnNorm, NoPivot, Symmetric, lu, lu!, qr
 # The `@eval` loops below generate `init_cacheval` methods for every algorithm type,
 # which ExplicitImports cannot see, so they are all imported explicitly here.
-using LinearSolve: LinearSolve, LUFactorization, OperatorAssumptions, QRFactorization,
+using LinearSolve: LinearSolve, BLASELTYPES, LUFactorization, OperatorAssumptions, QRFactorization,
     AppleAccelerateLUFactorization, BunchKaufmanFactorization, CHOLMODFactorization,
     CholeskyFactorization, DiagonalFactorization, GenericLUFactorization,
     KLUFactorization, LDLtFactorization, MKLLUFactorization,
@@ -37,9 +37,12 @@ end
 
 # BandedMatrices `qr` doesn't support column pivoting, so convert to dense when
 # pivoting is requested (e.g. ColumnNorm fallback from singular LU).
+_banded_pivoted_qr(alg, A) =
+    eltype(A) <: BLASELTYPES ? alg : QRFactorization(alg.pivot, false)
+
 function do_factorization(alg::QRFactorization, A::BandedMatrix, b, u)
     if !(alg.pivot isa NoPivot)
-        return qr!(Matrix(A), alg.pivot)
+        return do_factorization(_banded_pivoted_qr(alg, A), Matrix(A), b, u)
     elseif LinearSolve.is_underdetermined(A)
         # `A \ b` on a wide banded factorization throws "Not implemented", so the
         # solve goes through `Aᵀ`, which is banded too since the bandwidths swap.
@@ -101,13 +104,16 @@ function init_cacheval(
     return LinearSolve.MinNormQR(qr(BandedMatrix(transpose(similar(A, 0, 0)))))
 end
 
-# Column-pivoted QR on BandedMatrix converts to dense, so cache a dense QRPivoted
+# Column-pivoted QR on BandedMatrix converts to dense, so cache its dense factorization
 function init_cacheval(
-        ::QRFactorization{ColumnNorm}, A::BandedMatrix, b, u, Pl, Pr,
+        alg::QRFactorization{ColumnNorm}, A::BandedMatrix, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return LinearAlgebra.qr(Matrix{eltype(A)}(undef, 0, 0), ColumnNorm())
+    return init_cacheval(
+        _banded_pivoted_qr(alg, A), Matrix{eltype(A)}(undef, 0, 0), b, u, Pl, Pr,
+        maxiters, abstol, reltol, verbose, assumptions
+    )
 end
 
 # For Symmetric BandedMatrix

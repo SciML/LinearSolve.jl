@@ -84,7 +84,7 @@ end
 # Handle special case of Column-pivoted QR fallback for LU
 function __setfield!(
         cache::DefaultLinearSolverInit,
-        alg::DefaultLinearSolver, v::LinearAlgebra.QRPivoted
+        alg::DefaultLinearSolver, v::Union{LinearAlgebra.QRPivoted, RankRevealingQR}
     )
     return setfield!(cache, :QRFactorizationPivoted, v)
 end
@@ -570,7 +570,7 @@ function algchoice_to_alg(alg::Symbol)
     elseif alg === :AppleAccelerateLUFactorization
         AppleAccelerateLUFactorization()
     elseif alg === :QRFactorizationPivoted
-        QRFactorization(ColumnNorm())
+        QRFactorization(ColumnNorm(), false)
     elseif alg === :KrylovJL_CRAIGMR
         KrylovJL_CRAIGMR()
     elseif alg === :KrylovJL_LSMR
@@ -764,7 +764,7 @@ end
     _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
 
 Perform QR fallback after LU failure or residual check failure. Restores `cache.A`
-from `A_backup` (since LU may have modified it in-place) and solves with column-pivoted QR
+from `A_backup` (since LU may have modified it in-place) and solves with copying column-pivoted QR
 (or NoPivot for GPU arrays which don't support scalar indexing).
 `reason` is `:lu_failure` or `:residual_check` for appropriate log messages.
 """
@@ -816,7 +816,7 @@ function _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     copyto!(cache.A, cache.cacheval.A_backup)
     cache.isfresh = true
     pivot = _qr_fallback_pivot(cache.A)
-    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot))
+    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot, false))
     cache.cacheval.fell_back_to_qr = true
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing;
@@ -834,7 +834,7 @@ changed since the QR fallback and we should keep using QR instead of the
 """
 function _reuse_qr_fallback(cache::LinearCache, alg)
     pivot = _qr_fallback_pivot(cache.A)
-    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot))
+    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot, false))
     # Use cache directly for type-stable inference (see _do_qr_fallback).
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing;
@@ -1282,17 +1282,15 @@ end
 
 Adjoint solve for the state where a previous solve fell back to QR
 (`fell_back_to_qr` set, matrix unchanged since). The slot
-`defaultalg_adjoint_eval` would pick from `cache.alg.alg` then holds the failed
-LU — for the in-place dense factorizations not even of `A`, since the
-fallback's `qr!` overwrote `cache.A` with its own factors — so the adjoint is
-routed the way `_reuse_qr_fallback` / `_reuse_sparse_qr_fallback` route the
-forward solve.
+identified by `cache.alg.alg` holds the failed factorization. The adjoint uses
+the QR fallback state, just as `_reuse_qr_fallback` and `_reuse_sparse_qr_fallback`
+do for the forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+`Aᴴ λ = dy`. A `RankRevealingQR` solves it with the factors of the forward solve.
+The other dense paths factor the adjoint of the backed-up `A`, because a stored
+`QRPivoted` does not truncate rank in its adjoint solve.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1303,6 +1301,8 @@ forward solve is already the minimum-norm least-squares one).
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if !_used_sparse_qr_fallback(cache.alg)
+        pivoted = cv.QRFactorizationPivoted
+        pivoted isa RankRevealingQR && return _factorization_adjoint_solve(pivoted, dy)
         A = cv.A_backup
         Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1363,6 +1363,10 @@ end
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.QRFactorizationPivoted)
+            quote
+                _factorization_adjoint_solve(getproperty(cache.cacheval, $(Meta.quot(alg))), dy)
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,
@@ -1376,7 +1380,6 @@ end
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,
-                    DefaultAlgorithmChoice.QRFactorizationPivoted,
                     DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
                 )
             )

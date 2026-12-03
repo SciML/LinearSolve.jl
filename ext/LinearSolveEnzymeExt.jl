@@ -34,23 +34,27 @@ function _safe_add!(dst::AbstractArray, src::AbstractArray)
     return dst
 end
 
+# The unused triangle of a shadow can hold uninitialized values.
+_stored_triangle(dst, src) =
+    dst.uplo == 'U' ? LinearAlgebra.triu(src) : LinearAlgebra.tril(src)
+
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
-    parent(dst) .+= parent(src)
+    parent(dst) .+= _stored_triangle(dst, parent(src))
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= _stored_triangle(dst, src)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Hermitian, src::LinearAlgebra.Hermitian)
-    parent(dst) .+= parent(src)
+    parent(dst) .+= _stored_triangle(dst, parent(src))
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Hermitian, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= _stored_triangle(dst, src)
     return dst
 end
 
@@ -297,7 +301,7 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj = y[j]
@@ -330,7 +334,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj_c = conj(y[j])
@@ -435,7 +439,7 @@ function _sparse_outer_sub!(
     @inbounds for i in 1:n
         dA.dv[i] -= z[i] * y[i]
     end
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for i in 1:(n - 1)
             dA.ev[i] -= z[i] * y[i + 1]
         end
@@ -476,6 +480,83 @@ function _sparse_outer_sub!(
     end
     return dA
 end
+_sym_offdiag(::LinearAlgebra.Symmetric, a, b) = a + b
+_sym_offdiag(::LinearAlgebra.Hermitian, a, b) = a + conj(b)
+_sym_diag(::LinearAlgebra.Symmetric, a) = a
+_sym_diag(::LinearAlgebra.Hermitian, a) = real(a)
+
+function _accumulate_cotangent!(dA::AbstractArray, src::AbstractArray)
+    dA .+= src
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.Diagonal, src::AbstractMatrix)
+    dA.diag .+= diag(src)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.Bidiagonal, src::AbstractMatrix)
+    dA.dv .+= diag(src)
+    dA.ev .+= diag(src, dA.uplo == 'U' ? 1 : -1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.Tridiagonal, src::AbstractMatrix)
+    dA.dl .+= diag(src, -1)
+    dA.d .+= diag(src)
+    dA.du .+= diag(src, 1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.SymTridiagonal, src::AbstractMatrix)
+    dA.dv .+= diag(src)
+    dA.ev .+= diag(src, 1) .+ diag(src, -1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.UpperTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.triu(src)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.LowerTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.tril(src)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.UnitUpperTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.triu(src, 1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.UnitLowerTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.tril(src, -1)
+    return dA
+end
+
+function _accumulate_cotangent!(
+        dA::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::AbstractMatrix
+    )
+    A_parent = parent(dA)
+    n = size(A_parent, 1)
+    if dA.uplo == 'U'
+        @inbounds for j in 1:n
+            for i in 1:(j - 1)
+                A_parent[i, j] += _sym_offdiag(dA, src[i, j], src[j, i])
+            end
+            A_parent[j, j] += _sym_diag(dA, src[j, j])
+        end
+    else
+        @inbounds for j in 1:n
+            A_parent[j, j] += _sym_diag(dA, src[j, j])
+            for i in (j + 1):n
+                A_parent[i, j] += _sym_offdiag(dA, src[i, j], src[j, i])
+            end
+        end
+    end
+    return dA
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},
@@ -843,10 +924,16 @@ function EnzymeRules.reverse(
 
         # Same route as `solve!(cache; adjoint = true)`. The cache is the one this solve
         # ran against, so `A` is read from it rather than passed separately.
-        z = LinearSolve._adjoint_solve(_linsolve, dy)
+        z, dA_full = LinearSolve._adjoint_solve(
+            _linsolve, dy, _linsolve.A, y; linsolve = missing
+        )
 
-        # Use sparse-safe outer product subtraction to preserve sparsity pattern
-        _sparse_outer_sub!(dA, z, y)
+        if dA_full === nothing
+            # Use sparse-safe outer product subtraction to preserve sparsity pattern
+            _sparse_outer_sub!(dA, z, y)
+        else
+            _accumulate_cotangent!(dA, dA_full)
+        end
         db .+= z
         dy .= eltype(dy)(0)
     end

@@ -510,6 +510,75 @@ end
     end
 end
 
+@testset "solve! with adjoint = true on a rectangular matrix" begin
+    rng = MersenneTwister(5)
+    for (m, n) in ((3, 5), (5, 3))
+        A, b, g = randn(rng, m, n), randn(rng, m), randn(rng, n)
+        cache = init(LinearProblem(copy(A), b), SVDFactorization())
+        @test solve!(cache).u ≈ pinv(A) * b
+        cache.b = g
+        @test solve!(cache; adjoint = true).u ≈ pinv(A)' * g
+        cache.b = b
+        @test solve!(cache).u ≈ pinv(A) * b
+    end
+end
+
+@testset "matrix cotangent of a minimum-norm pivoted QR solve" begin
+    pivoted = QRFactorization(ColumnNorm(), false)
+    for alg in (pivoted, nothing)
+        # u[2] == t / (1 + t^2) for A = [1 t; 0 0]
+        dA, db = Zygote.gradient(BigFloat[1 0; 0 0], BigFloat[1, 0]) do A, b
+            solve(LinearProblem(A, b), alg).u[2]
+        end
+        @test dA[1, 2] ≈ 1
+        @test db ≈ [0, 0] atol = 1.0e-30
+    end
+
+    A16 = Float16[1 0; 0 1 // 256; 0 0]
+    b16 = Float16[0, 1 // 256, 1 // 256]
+    dA16, db16 = Zygote.gradient(A16, b16) do A, b
+        solve(LinearProblem(A, b), pivoted).u[2]
+    end
+    @test all(isfinite, dA16)
+    @test dA16 == Float16[0 0; 0 -256; 0 256]
+    @test db16 == Float16[0, 256, 0]
+
+    # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
+    A_row = Float16[1 // 128 1 // 64]
+    g = Float16[26.25, -3.75]
+    for alg in (pivoted, nothing)
+        dA, db = Zygote.gradient(A_row, Float16[1]) do A, b
+            dot(g, solve(LinearProblem(A, b), alg).u)
+        end
+        @test dA == Float16[61440 -61440]
+        @test db == Float16[480]
+    end
+    # The default solves a tall system with unpivoted QR, so only `pivoted` here.
+    dA, db = Zygote.gradient(permutedims(A_row), g) do A, b
+        solve(LinearProblem(A, b), pivoted).u[1]
+    end
+    @test dA == Float16[61440; -61440;;]
+    @test db == Float16[128 // 5, 256 // 5]
+
+    rng = MersenneTwister(6)
+    h = big"1e-25"
+    for T in (BigFloat, Complex{BigFloat}),
+            (m, n, r) in ((3, 3, 2), (3, 5, 3), (3, 5, 2), (5, 3, 3), (5, 3, 2))
+
+        S = T <: Complex ? ComplexF64 : Float64
+        U, dU = (T.(randn(rng, S, m, r)) for _ in 1:2)
+        V, dV = (T.(randn(rng, S, r, n)) for _ in 1:2)
+        b, g = T.(randn(rng, S, m)), T.(randn(rng, S, n))
+        # pinv(U V) b along a path of rank-r matrices
+        function x(t)
+            Ut, Vt = U + t * dU, V + t * dV
+            return Vt' * ((Vt * Vt') \ ((Ut' * Ut) \ (Ut' * b)))
+        end
+        dA, = Zygote.gradient(A -> real(dot(g, solve(LinearProblem(A, b), pivoted).u)), U * V)
+        @test real(dot(dA, U * dV + dU * V)) ≈ real(dot(g, x(h) - x(-h))) / 2h rtol = 1.0e-30
+    end
+end
+
 @testset "adjoint after the default's LU-to-QR fallback (#1367)" begin
     # On a singular `A` the default falls back to column-pivoted QR and returns
     # `pinv(A) * b`; the adjoint solve cannot go through the failed LU slot —

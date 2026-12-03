@@ -219,7 +219,7 @@ end
     A = Float16[1 0; 0 0]
     b = Float16[1, 0]
     function shifted_norm2(A, b)
-        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
         return sum(abs2, solve!(cache).u .+ Float16[0, 1])
     end
     rule = Mooncake.build_rrule(shifted_norm2, copy(A), copy(b))
@@ -231,7 +231,7 @@ end
     @test db ≈ [2, 0]
 
     function second_component(A, b)
-        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
         return solve!(cache).u[2]
     end
     rule2 = Mooncake.build_rrule(second_component, copy(A), copy(b))
@@ -243,7 +243,7 @@ end
 
     # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
     function row_objective(A, b)
-        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
         return dot(Float16[26.25, -3.75], solve!(cache).u)
     end
     A_row, b_row = Float16[1 // 128 1 // 64], Float16[1]

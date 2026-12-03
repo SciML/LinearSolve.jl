@@ -32,7 +32,7 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
     b = Float16[1, 0]
     dA, db = zero(A), zero(b)
     second_component(A, b) =
-        solve(LinearProblem(A, b), QRFactorization(ColumnNorm())).u[2]
+        solve(LinearProblem(A, b), QRFactorization(ColumnNorm(), false)).u[2]
     Enzyme.autodiff(
         set_runtime_activity(Reverse), second_component, Active,
         Duplicated(copy(A), dA), Duplicated(copy(b), db)
@@ -76,7 +76,7 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
     dA_row, db_row = zero(A_row), Float16[0]
     row_objective(A, b) = dot(
         Float16[26.25, -3.75],
-        solve!(init(LinearProblem(A, b), QRFactorization(ColumnNorm()))).u
+        solve!(init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))).u
     )
     Enzyme.autodiff(
         set_runtime_activity(Reverse), row_objective, Active,

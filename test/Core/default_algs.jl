@@ -958,6 +958,31 @@ end
 end
 
 @testset "QR fallback and QRFactorization for non-BLAS float types" begin
+    @testset "pivoted QR respects aliasing" begin
+        b = Float16[1, 2]
+        for wrap in (identity, transpose, adjoint),
+                (inplace, alias_A) in ((true, true), (true, false), (false, true))
+            A = wrap(Float16[2 1; 1 3])
+            saved = copy(A)
+            sol = solve(
+                LinearProblem(A, b), QRFactorization(ColumnNorm(), inplace);
+                alias = LinearAliasSpecifier(; alias_A)
+            )
+            @test sol.retcode === ReturnCode.Success
+            @test (A != saved) == (inplace && alias_A)
+            @test saved * sol.u ≈ b
+        end
+    end
+
+    @testset "default QR fallback on a singular Float16 matrix" begin
+        A = Float16[1 2; 2 4]
+        b = Float16[1, 2]
+        sol = solve(LinearProblem(A, b))
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ Float16[1, 2] / 5
+        @test iszero(A * sol.u - b)
+    end
+
     @testset "default QR fallback on singular $T matrix" for T in (BigFloat, Complex{BigFloat})
         A = T[1 2; 2 4]
         b1 = T[1, 2]
@@ -994,13 +1019,13 @@ end
         T = Complex{BigFloat}
         A = T[1 im 2; 2 2im 4]
         b = T[1 im; 2 0]
-        for alg in (QRFactorization(ColumnNorm()), nothing)
+        for alg in (QRFactorization(ColumnNorm(), false), nothing)
             sol = solve(LinearProblem(copy(A), copy(b)), alg)
             @test sol.retcode === ReturnCode.Success
             @test sol.u ≈ T[1, -im, 2] * transpose(T[1, T(im) / 5]) / 6
         end
 
-        zero_sol = solve(LinearProblem(zeros(T, size(A)), b), QRFactorization(ColumnNorm()))
+        zero_sol = solve(LinearProblem(zeros(T, size(A)), b), QRFactorization(ColumnNorm(), false))
         @test zero_sol.retcode === ReturnCode.Success
         @test iszero(zero_sol.u)
     end
@@ -1012,7 +1037,7 @@ end
         b = ones(Float16, n)
         x = [ones(Float16, n - 1); 8]
         Awide = hcat(A, zeros(Float16, n))
-        for alg in (QRFactorization(ColumnNorm()), nothing)
+        for alg in (QRFactorization(ColumnNorm(), false), nothing)
             for (M, ref) in ((A, x), (Awide, [x; 0]))
                 sol = solve(LinearProblem(copy(M), copy(b)), alg)
                 @test sol.retcode === ReturnCode.Success
@@ -1034,7 +1059,7 @@ end
             b[m] = one(T)
             ref = zeros(T, m + 1)
             ref[m] = T(4096)
-            for alg in (QRFactorization(ColumnNorm()), nothing)
+            for alg in (QRFactorization(ColumnNorm(), false), nothing)
                 sol = solve(LinearProblem(copy(A), copy(b)), alg)
                 @test sol.retcode === ReturnCode.Success
                 @test eltype(sol.u) === T
@@ -1046,7 +1071,7 @@ end
     end
 
     @testset "pivoted QR reuses both factorizations" begin
-        pivoted = QRFactorization(ColumnNorm())
+        pivoted = QRFactorization(ColumnNorm(), false)
         for T in (Float16, BigFloat)
             cache = init(LinearProblem(T[1 0 1; 2 0 2], T[1, 2]), pivoted)
             @test solve!(cache).u ≈ T[1, 0, 1] / 2
@@ -1077,7 +1102,7 @@ end
                 (BigFloat[1 0 1; 2 0 2], BigFloat[1, 1], BigFloat[3, 0, 3] / 10),
                 (BigFloat[1 2; 0 0; 1 2], BigFloat[1, 0, 1], BigFloat[1, 2] / 5),
             )
-            cache = init(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+            cache = init(LinearProblem(copy(A), b), QRFactorization(ColumnNorm(), false))
             @test solve!(cache).u ≈ x
             g = BigFloat.(axes(A, 2) .== 1)
             cache.b = g
@@ -1097,7 +1122,7 @@ end
         A = T[1 im; 2 2im]
         b = T[1, 2]
         g = T[1 + im, 2]
-        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
         x = copy(solve!(cache).u)
         cache.b = g
         y = solve!(cache; adjoint = true).u
@@ -1121,9 +1146,11 @@ end
             alias = LinearAliasSpecifier(alias_A = true)
             cache = init(LinearProblem(Av, copy(b)), QRFactorization(piv, inplace); alias)
             @test cache.A === Av
+            @test Av == A
             solv = solve!(cache)
             @test solv.retcode === ReturnCode.Success
             @test solv.u ≈ T[1, 7] / 11
+            @test (Av != A) == inplace
         end
 
         Atall = T[4 1; 1 3; 2 1]

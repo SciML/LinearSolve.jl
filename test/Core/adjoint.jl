@@ -524,7 +524,7 @@ end
 end
 
 @testset "matrix cotangent of a minimum-norm pivoted QR solve" begin
-    pivoted = QRFactorization(ColumnNorm())
+    pivoted = QRFactorization(ColumnNorm(), false)
     for alg in (pivoted, nothing)
         # u[2] == t / (1 + t^2) for A = [1 t; 0 0]
         dA, db = Zygote.gradient(BigFloat[1 0; 0 0], BigFloat[1, 0]) do A, b

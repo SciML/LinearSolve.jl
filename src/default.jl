@@ -570,7 +570,7 @@ function algchoice_to_alg(alg::Symbol)
     elseif alg === :AppleAccelerateLUFactorization
         AppleAccelerateLUFactorization()
     elseif alg === :QRFactorizationPivoted
-        QRFactorization(ColumnNorm())
+        QRFactorization(ColumnNorm(), false)
     elseif alg === :KrylovJL_CRAIGMR
         KrylovJL_CRAIGMR()
     elseif alg === :KrylovJL_LSMR
@@ -764,7 +764,7 @@ end
     _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
 
 Perform QR fallback after LU failure or residual check failure. Restores `cache.A`
-from `A_backup` (since LU may have modified it in-place) and solves with column-pivoted QR
+from `A_backup` (since LU may have modified it in-place) and solves with copying column-pivoted QR
 (or NoPivot for GPU arrays which don't support scalar indexing).
 `reason` is `:lu_failure` or `:residual_check` for appropriate log messages.
 """
@@ -816,7 +816,7 @@ function _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     copyto!(cache.A, cache.cacheval.A_backup)
     cache.isfresh = true
     pivot = _qr_fallback_pivot(cache.A)
-    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot))
+    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot, false))
     cache.cacheval.fell_back_to_qr = true
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing;
@@ -834,7 +834,7 @@ changed since the QR fallback and we should keep using QR instead of the
 """
 function _reuse_qr_fallback(cache::LinearCache, alg)
     pivot = _qr_fallback_pivot(cache.A)
-    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot))
+    qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot, false))
     # Use cache directly for type-stable inference (see _do_qr_fallback).
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing;
@@ -1282,11 +1282,9 @@ end
 
 Adjoint solve for the state where a previous solve fell back to QR
 (`fell_back_to_qr` set, matrix unchanged since). The slot
-`defaultalg_adjoint_eval` would pick from `cache.alg.alg` then holds the failed
-LU — for the in-place dense factorizations not even of `A`, since the
-fallback's `qr!` overwrote `cache.A` with its own factors — so the adjoint is
-routed the way `_reuse_qr_fallback` / `_reuse_sparse_qr_fallback` route the
-forward solve.
+identified by `cache.alg.alg` holds the failed factorization. The adjoint uses
+the QR fallback state, just as `_reuse_qr_fallback` and `_reuse_sparse_qr_fallback`
+do for the forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of

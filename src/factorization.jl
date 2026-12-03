@@ -1131,10 +1131,9 @@ Julia's built in `qr`. Equivalent to calling `qr!(A, pivot)` (or `qr(A, pivot)` 
   - `pivot`: The choice of pivoting. Defaults to `LinearAlgebra.NoPivot()`; the other
     choice is `LinearAlgebra.ColumnNorm()` for a rank-revealing column-pivoted QR.
   - `inplace`: whether to factorize with `qr!`, overwriting `A`, rather than the
-    copying `qr`. Only affects mutable CPU matrices; `Symmetric` wrappers, sparse CSC,
-    GPU arrays and immutable matrices always use the out-of-place `qr`. Defaults to
-    `true`. `Tridiagonal`, `SymTridiagonal`, and `Bidiagonal` use a copying
-    factorization.
+    copying `qr`. Only affects mutable CPU matrices that can store the factors.
+    Sparse CSC, GPU arrays, immutable matrices, and wrappers without writable
+    storage for the factors use a copying factorization. Defaults to `true`.
 
 The struct also carries a `blocksize` field (set to `16` by both constructors) that is
 not read by any solver path; it is kept for structural compatibility only.
@@ -1144,17 +1143,27 @@ rank-deficient (least-squares) system: it reports `ReturnCode.Failure` when a
 diagonal entry of `R` is exactly zero, and can return an overflowing solution
 when one is merely negligible. Pass `ColumnNorm()` for a rank-revealing
 factorization that truncates the rank the way `A \\ b` does. Element types that
-LAPACK does not support are factored in a copy with at least `Float64` precision (`Float64` or
-`ComplexF64` for half-precision inputs), and pivots up to `min(size(A)...) * eps` of that
-precision, relative to the largest one, are truncated. The default algorithm handles this
+LAPACK does not support use at least `Float64` precision in the copying dense factorization
+(`Float64` or `ComplexF64` for half-precision inputs), and pivots up to `min(size(A)...) * eps`
+of that precision, relative to the largest one, are truncated. In-place factorization uses
+the input precision and Julia's pivoted QR solve. The default algorithm handles this
 automatically — it starts with the cheaper unpivoted QR and re-solves with
-`QRFactorization(ColumnNorm())` if `A` turns out to be rank-deficient.
+`QRFactorization(ColumnNorm(), false)` if `A` turns out to be rank-deficient.
 """
-struct QRFactorization{P} <: AbstractDenseFactorization
+struct QRFactorization{P, Inplace} <: AbstractDenseFactorization
     pivot::P
     blocksize::Int
     inplace::Bool
+
+    # Encode the storage option in the type so the QR cache type can be inferred.
+    function QRFactorization{P}(pivot, blocksize, inplace) where {P}
+        inplace = convert(Bool, inplace)
+        return new{P, inplace}(pivot, blocksize, inplace)
+    end
 end
+
+QRFactorization(pivot::P, blocksize::Int, inplace::Bool) where {P} =
+    QRFactorization{P}(pivot, blocksize, inplace)
 
 QRFactorization(inplace = true) = QRFactorization(NoPivot(), 16, inplace)
 
@@ -1168,13 +1177,26 @@ end
 # `QRFactorization` factors a dense `Matrix` copy of them.
 const _QR_DENSE_COPY_TYPES = Union{Tridiagonal, SymTridiagonal, Bidiagonal}
 
+_qr_inplace(::QRFactorization{P, Inplace}) where {P, Inplace} = Inplace
+
 function _use_rank_revealing_qr(alg::QRFactorization, A)
     alg.pivot isa ColumnNorm && !(eltype(A) <: BLASELTYPES) || return false
     A isa Union{GPUArraysCore.AnyGPUArray, StaticArray} && return false
-    return A isa _QR_DENSE_COPY_TYPES || !issparsematrix(similar(A, 0, 0))
+    A isa _QR_DENSE_COPY_TYPES && return true
+    if _qr_inplace(alg) && ArrayInterface.can_setindex(typeof(A)) &&
+            !(A isa Union{Diagonal, LinearAlgebra.AbstractTriangular, Symmetric, Hermitian})
+        return false
+    end
+    return !issparsematrix(similar(A, 0, 0))
 end
 
 _rank_revealing_qr_instance(A) = RankRevealingQR(Matrix{eltype(A)}(undef, 0, 0))
+
+function _inplace_qr_instance(A, S, pivot)
+    F = qr!(S, pivot)
+    return F isa LinearAlgebra.QRPivoted ?
+        LinearAlgebra.QRPivoted(A, F.τ, F.p) : LinearAlgebra.QR(A, F.τ)
+end
 
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
@@ -1196,7 +1218,7 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = qr(A)
         elseif A isa _QR_DENSE_COPY_TYPES
             fact = qr(Matrix(A), alg.pivot)
-        elseif alg.inplace
+        elseif _qr_inplace(alg)
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
             else
@@ -1235,10 +1257,10 @@ function init_cacheval(
             return qr(similar(A_, 1, 1))
         return nothing
     end
-    if alg.inplace && A_ isa SubArray && !(eltype(A_) <: BLASELTYPES) &&
-            ArrayInterface.can_setindex(typeof(A_))
-        # The first solve fills the factors in the view; initialization must leave it intact.
-        return LinearAlgebra.QR(A_, qr!(S, alg.pivot).τ)
+    if _qr_inplace(alg) && !(eltype(A_) <: BLASELTYPES) &&
+            (A_ isa SubArray || alg.pivot isa ColumnNorm) && ArrayInterface.can_setindex(typeof(A_))
+        # Size the cache for the input's storage without factoring it during initialization.
+        return _inplace_qr_instance(A_, S, alg.pivot)
     end
     return qr(S, alg.pivot)
 end
@@ -1276,6 +1298,10 @@ function init_cacheval(
     )
     _use_rank_revealing_qr(alg, A) && return _rank_revealing_qr_instance(A)
     A isa GPUArraysCore.AnyGPUArray && return qr(A)
+    if _qr_inplace(alg) && alg.pivot isa ColumnNorm && !(eltype(A) <: BLASELTYPES) &&
+            ArrayInterface.can_setindex(typeof(A))
+        return _inplace_qr_instance(A, similar(A, 0, 0), alg.pivot)
+    end
     return qr(A, alg.pivot)
 end
 

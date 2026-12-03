@@ -5,7 +5,7 @@ using BandedMatrices: BandedMatrices, BandedMatrix
 using LinearAlgebra: ColumnNorm, NoPivot, Symmetric, lu, lu!, qr
 # The `@eval` loops below generate `init_cacheval` methods for every algorithm type,
 # which ExplicitImports cannot see, so they are all imported explicitly here.
-using LinearSolve: LinearSolve, LUFactorization, OperatorAssumptions, QRFactorization,
+using LinearSolve: LinearSolve, BLASELTYPES, LUFactorization, OperatorAssumptions, QRFactorization,
     AppleAccelerateLUFactorization, BunchKaufmanFactorization, CHOLMODFactorization,
     CholeskyFactorization, DiagonalFactorization, GenericLUFactorization,
     KLUFactorization, LDLtFactorization, MKLLUFactorization,
@@ -37,9 +37,12 @@ end
 
 # BandedMatrices `qr` doesn't support column pivoting, so convert to dense when
 # pivoting is requested (e.g. ColumnNorm fallback from singular LU).
+_banded_pivoted_qr(alg, A) =
+    eltype(A) <: BLASELTYPES ? alg : QRFactorization(alg.pivot, false)
+
 function do_factorization(alg::QRFactorization, A::BandedMatrix, b, u)
     if !(alg.pivot isa NoPivot)
-        return do_factorization(alg, Matrix(A), b, u)
+        return do_factorization(_banded_pivoted_qr(alg, A), Matrix(A), b, u)
     elseif LinearSolve.is_underdetermined(A)
         # `A \ b` on a wide banded factorization throws "Not implemented", so the
         # solve goes through `Aᵀ`, which is banded too since the bandwidths swap.
@@ -108,7 +111,7 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     return init_cacheval(
-        alg, Matrix{eltype(A)}(undef, 0, 0), b, u, Pl, Pr,
+        _banded_pivoted_qr(alg, A), Matrix{eltype(A)}(undef, 0, 0), b, u, Pl, Pr,
         maxiters, abstol, reltol, verbose, assumptions
     )
 end

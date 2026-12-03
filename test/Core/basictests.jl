@@ -494,6 +494,46 @@ end
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(LinearSolve.FastLUFactorization(), prob1, prob2)
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
+        # Column pivoting has its own workspace type.
+        test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
+
+        @testset "Column-pivoted refactorization frees the pivot search" begin
+            for T in (Float64, ComplexF64)
+                alg = LinearSolve.FastQRFactorization(ColumnNorm())
+                A1 = T[1 4; 0 1; 0 0]
+                b1 = T[9, 2, 0]
+                cache = init(LinearProblem(copy(A1), copy(b1)), alg)
+                expected1 = qr(A1, ColumnNorm()) \ b1
+                @test solve!(cache).u ≈ expected1
+
+                A2 = T[0 1; 0 0; 0 0]
+                b2 = T[1, 0, 0]
+                cache.A = copy(A2)
+                cache.b = copy(b2)
+                sol = solve!(cache)
+                @test sol.u ≈ T[0, 1]
+                @test A2 * sol.u ≈ b2
+            end
+        end
+
+        @testset "Column-pivoted solve of an aliased strided view" begin
+            parent = Float64[
+                1 2 0 1
+                0 3 1 0
+                0 0 1 2
+                0 0 0 1
+            ]
+            Aview = view(parent, 1:3, 1:2)
+            @test strides(Aview) == (1, 4)
+            Aexpected = copy(Aview)
+            b = [1.0, 2.0, 3.0]
+            expected = qr(Aexpected, ColumnNorm()) \ b
+            cache = init(
+                LinearProblem(Aview, copy(b)), LinearSolve.FastQRFactorization(ColumnNorm());
+                alias = LinearAliasSpecifier(alias_A = true)
+            )
+            @test solve!(cache).u ≈ expected
+        end
 
         # TODO: Resizing tests. Upstream doesn't currently support it.
         # Need to be absolutely certain we never segfault with incorrect

@@ -1005,8 +1005,10 @@ lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factori
 ```
 
 Algorithms that have not opted into reusing their factorization for an adjoint solve
-fall back to factorizing `adjoint(A)`, so the keyword is always answerable. The
-solution is written into `cache.u` as usual.
+fall back to factorizing `adjoint(A)`, so the keyword is always answerable. For a
+square `A` the solution is written into `cache.u` as usual. The adjoint solution of a
+rectangular `A` has a different size, so it is returned in its own array and `cache.u`
+keeps the forward solution.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
@@ -1019,9 +1021,11 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    λ = _adjoint_solve(cache, cache.b)
+    u = size(λ) == size(cache.u) ? cache.u : similar(cache.u, size(λ))
+    copyto!(u, λ)
     return SciMLBase.build_linear_solution(
-        cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        cache.alg, u, nothing, cache; retcode = ReturnCode.Success
     )
 end
 

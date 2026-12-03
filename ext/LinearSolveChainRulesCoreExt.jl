@@ -3,7 +3,7 @@ module LinearSolveChainRulesCoreExt
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization,
     AbstractKrylovSubspaceMethod, DefaultLinearSolver, OperatorAssumptions,
     defaultalg, default_alias_A, LinearSolveAdjoint
-using SciMLBase: SciMLBase, LinearProblem, init, solve, solve!
+using SciMLBase: SciMLBase, LinearProblem, init, solve!
 using SciMLOperators: issquare
 using ChainRulesCore: ChainRulesCore, NoTangent
 
@@ -54,23 +54,15 @@ function CRC.rrule(
         ∂∅ = NoTangent()
 
         ∂u = hasproperty(∂sol, :u) ? ∂sol.u : ∂sol
-        if sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
-        else
-            adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
-                sensealg.linsolve, sensealg, cache.Pl, cache.Pr
-            )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
-            ).u
-        end
+        # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
+        # above when the factorization may have overwritten `cache.A`.
+        λ, ∂A_pinv = LinearSolve._adjoint_solve(
+            cache, ∂u, A_ === nothing ? cache.A : A_, sol.u
+        )
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
+        ∂A_pinv === nothing || (∂A = ∂A .+ ∂A_pinv)
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

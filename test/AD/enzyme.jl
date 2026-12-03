@@ -27,6 +27,21 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
 @test dA ≈ dA2
 @test db1 ≈ db12
 
+@testset "rank-deficient pivoted QR" begin
+    A = Float16[1 0; 0 0]
+    b = Float16[1, 0]
+    dA, db = zero(A), zero(b)
+    second_component(A, b) =
+        solve(LinearProblem(A, b), QRFactorization(ColumnNorm())).u[2]
+    Enzyme.autodiff(
+        set_runtime_activity(Reverse), second_component, Active,
+        Duplicated(copy(A), dA), Duplicated(copy(b), db)
+    )
+    # u[2] == t / (1 + t^2) for A = [1 t; 0 0]
+    @test dA ≈ [0 1; 0 0]
+    @test db ≈ [0, 0]
+end
+
 @testset "OpenBLAS solve! reverse rule" begin
     A = [3.0 1.0; 1.0 2.0]
     b = [1.0, 2.0]

@@ -843,10 +843,13 @@ function EnzymeRules.reverse(
 
         # Same route as `solve!(cache; adjoint = true)`. The cache is the one this solve
         # ran against, so `A` is read from it rather than passed separately.
-        z = LinearSolve._adjoint_solve(_linsolve, dy)
+        z, dA_pinv = LinearSolve._adjoint_solve(
+            _linsolve, dy, _linsolve.A, y; linsolve = missing
+        )
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
         _sparse_outer_sub!(dA, z, y)
+        dA_pinv === nothing || (dA .+= dA_pinv)
         db .+= z
         dy .= eltype(dy)(0)
     end

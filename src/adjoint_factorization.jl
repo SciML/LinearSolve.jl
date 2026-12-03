@@ -318,3 +318,24 @@ function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     invprob = LinearProblem(adjoint(A), b)
     return solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose).u
 end
+
+"""
+    _adjoint_solve(cache::LinearCache, ū, A, x; linsolve = cache.sensealg.linsolve)
+
+Pull the cotangent `ū` of the solution `x` back through the solve. Returns `(λ, ∂A)`,
+where `λ` is the cotangent of `b` and the cotangent of `A` is `-λ xᴴ + ∂A`, with
+`∂A === nothing` for a solve that has no such term (see `_pinv_cotangent`).
+`linsolve === missing` reuses the cached factorization for the adjoint solve.
+"""
+function _adjoint_solve(
+        cache::LinearCache, ū, A, x; linsolve = cache.sensealg.linsolve
+    )
+    λ = if linsolve === missing
+        _adjoint_solve(cache, ū, A)
+    else
+        Pl, Pr = _adjoint_precs(linsolve, cache.sensealg, cache.Pl, cache.Pr)
+        invprob = LinearProblem(adjoint(A), ū)
+        solve(invprob, linsolve; cache.abstol, cache.reltol, cache.verbose, Pl, Pr).u
+    end
+    return λ, _pinv_cotangent(cache, λ, ū, x)
+end

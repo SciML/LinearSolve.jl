@@ -1005,6 +1005,73 @@ end
         @test iszero(zero_sol.u)
     end
 
+    @testset "Float16 pivoted QR keeps well-resolved directions" begin
+        n = 256
+        A = Matrix{Float16}(I, n, n)
+        A[n, n] = 1 / 8
+        b = ones(Float16, n)
+        x = [ones(Float16, n - 1); 8]
+        Awide = hcat(A, zeros(Float16, n))
+        for alg in (QRFactorization(ColumnNorm()), nothing)
+            for (M, ref) in ((A, x), (Awide, [x; 0]))
+                sol = solve(LinearProblem(copy(M), copy(b)), alg)
+                @test sol.retcode === ReturnCode.Success
+                @test sol.u == ref
+                @test iszero(M * sol.u - b)
+            end
+            sol = solve(LinearProblem(Float16[1 2; 2 4], Float16[1, 2]), alg)
+            @test sol.retcode === ReturnCode.Success
+            @test sol.u ≈ Float16[1, 2] / 5
+        end
+    end
+
+    @testset "pivoted QR reuses both factorizations" begin
+        pivoted = QRFactorization(ColumnNorm())
+        for T in (Float16, BigFloat)
+            cache = init(LinearProblem(T[1 0 1; 2 0 2], T[1, 2]), pivoted)
+            @test solve!(cache).u ≈ T[1, 0, 1] / 2
+            fact = cache.cacheval
+            cache.b = T[2, 4]
+            @test solve!(cache).u ≈ T[1, 0, 1]
+            @test cache.cacheval === fact
+
+            cache.A = T[0 1 1; 0 2 2]
+            cache.b = T[1, 2]
+            @test solve!(cache).u ≈ T[0, 1, 1] / 2
+            @test cache.cacheval !== fact
+            cache.b = T[0, 1, 0]
+            @test solve!(cache; adjoint = true).u ≈ T[1, 2] / 10
+        end
+
+        m, n = 128, 192
+        A = Float16[sinpi((i * j + j) / 97) for i in 1:m, j in 1:n]
+        cache = init(LinearProblem(A, ones(Float16, m)), pivoted)
+        solve!(cache)
+        solve!(cache)
+        # Factoring the row space again would at least copy the retained rows.
+        @test @allocated(solve!(cache)) < m * n * sizeof(Float32)
+    end
+
+    @testset "pivoted QR adjoint of a rectangular matrix" begin
+        for (A, b, x) in (
+                (BigFloat[1 0 1; 2 0 2], BigFloat[1, 1], BigFloat[3, 0, 3] / 10),
+                (BigFloat[1 2; 0 0; 1 2], BigFloat[1, 0, 1], BigFloat[1, 2] / 5),
+            )
+            cache = init(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+            @test solve!(cache).u ≈ x
+            g = BigFloat.(axes(A, 2) .== 1)
+            cache.b = g
+            λ = solve!(cache; adjoint = true).u
+            @test length(λ) == size(A, 1)
+            # These are rank-one matrices, whose pseudoinverse is A' / norm(A)^2.
+            @test λ ≈ A * g / sum(abs2, A)
+            cache.b = b
+            sol = solve!(cache)
+            @test length(sol.u) == size(A, 2)
+            @test sol.u ≈ x
+        end
+    end
+
     @testset "explicit pivoted QR adjoint" begin
         T = Complex{BigFloat}
         A = T[1 im; 2 2im]

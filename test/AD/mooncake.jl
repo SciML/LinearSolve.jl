@@ -215,6 +215,22 @@ for alg in (
 end
 
 # Tests for solve! and init rrules.
+@testset "rank-deficient pivoted QR" begin
+    A = Float16[1 0; 0 0]
+    b = Float16[1, 0]
+    function shifted_norm2(A, b)
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        return sum(abs2, solve!(cache).u .+ Float16[0, 1])
+    end
+    rule = Mooncake.build_rrule(shifted_norm2, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_pullback!!(
+        rule, one(Float16), shifted_norm2, copy(A), copy(b)
+    )
+    # u == [1, t] / (1 + t^2) for A = [1 t; 0 0]
+    @test dA ≈ [-2 2; 0 0]
+    @test db ≈ [2, 0]
+end
+
 n = 4
 A = rand(n, n);
 b1 = rand(n);

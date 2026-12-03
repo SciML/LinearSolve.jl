@@ -84,7 +84,7 @@ end
 # Handle special case of Column-pivoted QR fallback for LU
 function __setfield!(
         cache::DefaultLinearSolverInit,
-        alg::DefaultLinearSolver, v::LinearAlgebra.QRPivoted
+        alg::DefaultLinearSolver, v::Union{LinearAlgebra.QRPivoted, RankRevealingQR}
     )
     return setfield!(cache, :QRFactorizationPivoted, v)
 end
@@ -1290,8 +1290,9 @@ forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
 whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`. Generic pivoted QR uses the same retained row space as the
-forward solve. The other dense paths factor the adjoint of the backed-up `A`.
+`Aᴴ λ = dy`. A `RankRevealingQR` solves it with the factors of the forward solve.
+The other dense paths factor the adjoint of the backed-up `A`, because a stored
+`QRPivoted` does not truncate rank in its adjoint solve.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1303,7 +1304,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
     if !_used_sparse_qr_fallback(cache.alg)
         pivoted = cv.QRFactorizationPivoted
-        _rank_aware_qr(pivoted) && return _generic_pivoted_qr_adjoint_solve(pivoted, dy)
+        pivoted isa RankRevealingQR && return _factorization_adjoint_solve(pivoted, dy)
         A = cv.A_backup
         Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1328,7 +1329,6 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
         F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, dy)
     end
     if F isa LinearAlgebra.QRPivoted
-        _rank_aware_qr(F) && return _generic_pivoted_qr_adjoint_solve(F, dy)
         return qr(adjoint(convert(AbstractMatrix, cache.A)), _qr_fallback_pivot(cache.A)) \ dy
     end
     return adjoint(F) \ dy

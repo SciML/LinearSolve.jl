@@ -550,97 +550,25 @@ end
     return (verbose_spec, verbose)
 end
 
-function _static_sol_eltype(::Type{Ta}, ::Type{Tb}) where {Ta, Tb}
-    if isconcretetype(Ta) && isconcretetype(Tb)
-        return typeof(oneunit(Tb) / oneunit(Ta))
-    end
-    return promote_type(Ta, Tb)
-end
-_static_sol_eltype(A, b) = _static_sol_eltype(eltype(A), eltype(b))
-
-_can_write_in_place(::Type{T}) where {T} = ArrayInterface.can_setindex(T)
-_can_write_in_place(::Type{T}) where {T <: Union{MVector, MMatrix}} = isbitstype(eltype(T))
-_can_write_in_place(x) = _can_write_in_place(typeof(x))
-
-_static_like(::SVector{N}, y) where {N} = y isa SVector{N} ? y : SVector{N}(y)
-_static_like(::SMatrix{M, N}, y) where {M, N} = y isa SMatrix{M, N} ? y : SMatrix{M, N}(y)
-_static_like(::MVector{N}, y) where {N} = y isa MVector{N} ? y : MVector{N}(y)
-_static_like(::MMatrix{M, N}, y) where {M, N} = y isa MMatrix{M, N} ? y : MMatrix{M, N}(y)
-_static_like(u, y) = y
-
-function _store_static_solution(u, y)
-    return _can_write_in_place(u) ? copyto!(u, y) : _static_like(u, y)
-end
-
-function _materialize_static_solution(
-        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::SVector, y
-    ) where {S1, S2}
-    return y isa SVector{S2} ? y : SVector{S2}(y)
-end
-function _materialize_static_solution(
-        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::MVector, y
-    ) where {S1, S2}
-    return y isa MVector{S2} ? y : MVector{S2}(y)
-end
-function _materialize_static_solution(
-        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::SMatrix{R1, R2}, y
-    ) where {S1, S2, R1, R2}
-    return y isa SMatrix{S2, R2} ? y : SMatrix{S2, R2}(y)
-end
-function _materialize_static_solution(
-        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::MMatrix{R1, R2}, y
-    ) where {S1, S2, R1, R2}
-    return y isa MMatrix{S2, R2} ? y : MMatrix{S2, R2}(y)
-end
-
-@noinline function _throw_static_rhs_dimension_mismatch(A, b)
-    throw(
-        DimensionMismatch(
-            "matrix `A` has size $(size(A)) but right-hand side `b` has $(size(b, 1)) rows"
-        )
-    )
-end
-
-@inline function _check_static_rhs_dimensions(A::AbstractMatrix, b::AbstractVecOrMat)
-    size(b, 1) == size(A, 1) || _throw_static_rhs_dimension_mismatch(A, b)
-    return nothing
-end
-_check_static_rhs_dimensions(A, b) = nothing
-
-@inline function _check_static_solution_dimensions(A::AbstractMatrix, b::AbstractVecOrMat, u)
-    dims = b isa AbstractVector ? (size(A, 2),) : (size(A, 2), size(b, 2))
-    size(u) == dims || throw(
-        DimensionMismatch(
-            "solution buffer has size $(size(u)) but `A` and `b` require $dims"
-        )
-    )
-    return nothing
-end
-_check_static_solution_dimensions(A, b, u) = nothing
-
 """
     __init_u0_from_Ab(A, b)
 
 Initialize the solution vector `u0` with appropriate size and type based on the
-matrix `A` and right-hand side `b`. The solution vector is sized to match the number
-of columns in `A`. Its element type is that of `b`, except that a static `A`
-(`SMatrix` or `MMatrix`) promotes the element types of `A` and `b`.
+matrix `A` and right-hand side `b`. The solution vector is allocated with the
+same element type as `b` and sized to match the number of columns in `A`.
 
 ## Arguments
 - `A`: The matrix operator (determines solution vector size)
-- `b`: The right-hand side vector (determines storage and element type)
+- `b`: The right-hand side vector (determines element type)
 
 ## Returns
-A zero-initialized vector of size `(size(A, 2),)`.
+A zero-initialized vector of size `(size(A, 2),)` with element type matching `b`.
 For a matrix (batched) right-hand side `b` of size `(size(A, 1), k)`, returns a
 zero-initialized matrix of size `(size(A, 2), k)` so that each column of `u0`
 corresponds to a column of `b`.
 
 ## Specializations
-- For static matrices with a static `b`: Returns static storage, or an `Array` when
-  mutable static storage cannot hold the promoted element type
-- For static matrices with an ordinary `b`: Returns an `SVector` for a vector `b` and an
-  `SMatrix` `A`, otherwise an array similar to `b`
+- For static matrices (`SMatrix`): Returns a static vector (`SVector`)
 - For regular matrices: Returns a similar vector to `b` with appropriate size
 """
 function __init_u0_from_Ab(A, b)
@@ -653,51 +581,16 @@ function __init_u0_from_Ab(A, b::AbstractMatrix)
     fill!(u0, false)
     return u0
 end
-function __init_u0_from_Ab(A::SMatrix{S1, S2}, b) where {S1, S2}
-    return zeros(SVector{S2, _static_sol_eltype(A, b)})
-end
-function __init_u0_from_Ab(A::SMatrix{S1, S2}, b::MVector) where {S1, S2}
-    T = _static_sol_eltype(A, b)
-    return isbitstype(T) ? zeros(MVector{S2, T}) : zeros(T, S2)
-end
-function __init_u0_from_Ab(A::SMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
-    return _init_static_mat_u0(Val(S2), _static_sol_eltype(A, b), b)
-end
-function __init_u0_from_Ab(A::MMatrix{S1, S2}, b) where {S1, S2}
-    u0 = similar(b, _static_sol_eltype(A, b), S2)
+__init_u0_from_Ab(::SMatrix{S1, S2}, b) where {S1, S2} = zeros(SVector{S2, eltype(b)})
+function __init_u0_from_Ab(::SMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
+    u0 = similar(b, S2, size(b, 2))
     fill!(u0, false)
     return u0
-end
-function __init_u0_from_Ab(A::MMatrix{S1, S2}, b::SVector) where {S1, S2}
-    return zeros(SVector{S2, _static_sol_eltype(A, b)})
-end
-function __init_u0_from_Ab(A::MMatrix{S1, S2}, b::MVector) where {S1, S2}
-    T = _static_sol_eltype(A, b)
-    return isbitstype(T) ? zeros(MVector{S2, T}) : zeros(T, S2)
-end
-function __init_u0_from_Ab(A::MMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
-    return _init_static_mat_u0(Val(S2), _static_sol_eltype(A, b), b)
 end
 function __init_u0_from_Ab(
-        A::MMatrix{S1, S2}, b::SMatrix{S1b, S2b}
-    ) where {S1, S2, S1b, S2b}
-    T = _static_sol_eltype(A, b)
-    return isbitstype(T) ? zeros(MMatrix{S2, S2b, T}) : zeros(T, S2, S2b)
-end
-function _init_static_mat_u0(::Val{S2}, ::Type{T}, b::AbstractMatrix) where {S2, T}
-    u0 = similar(b, T, S2, size(b, 2))
-    fill!(u0, false)
-    return u0
-end
-function _init_static_mat_u0(
-        ::Val{S2}, ::Type{T}, ::SMatrix{S1b, S2b}
-    ) where {S2, T, S1b, S2b}
-    return zeros(SMatrix{S2, S2b, T})
-end
-function _init_static_mat_u0(
-        ::Val{S2}, ::Type{T}, ::MMatrix{S1b, S2b}
-    ) where {S2, T, S1b, S2b}
-    return isbitstype(T) ? zeros(MMatrix{S2, S2b, T}) : zeros(T, S2, S2b)
+        ::SMatrix{S1, S2}, ::SMatrix{S1b, S2b, Tb}
+    ) where {S1, S2, S1b, S2b, Tb}
+    return zeros(SMatrix{S2, S2b, Tb})
 end
 
 """
@@ -955,9 +848,6 @@ function __init(
 
     _check_batched_rhs_support(alg, b)
     _check_square_A_support(alg, A)
-    if A isa StaticArray || b isa StaticArray
-        _check_static_rhs_dimensions(A, b)
-    end
 
     u0_ = u0 !== nothing ? u0 : __init_u0_from_Ab(A, b)
 
@@ -1122,10 +1012,6 @@ solution is written into `cache.u` as usual.
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
-    if cache.A isa StaticArray || cache.b isa StaticArray
-        _check_static_rhs_dimensions(cache.A, cache.b)
-        _check_static_solution_dimensions(cache.A, cache.b, cache.u)
-    end
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
@@ -1140,9 +1026,25 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
 end
 
 # Special Case for StaticArrays
+function SciMLBase.solve(
+        prob::LinearProblem{uType, iip, <:MMatrix{N, N}, <:MVector{N}},
+        alg::Nothing; kwargs...
+    ) where {uType, iip, N}
+    if prob.u0 === nothing && isempty(kwargs)
+        F = lu(SMatrix(prob.A); check = false)
+        if LinearAlgebra.issuccess(F)
+            u = MVector(F \ SVector(prob.b))
+            return SciMLBase.build_linear_solution(
+                alg, u, nothing, nothing; retcode = ReturnCode.Success
+            )
+        end
+    end
+    return invoke(solve, Tuple{LinearProblem, Nothing}, prob, alg; kwargs...)
+end
+
 const StaticLinearProblem = LinearProblem{
-    uType, iip, <:Union{<:SMatrix, <:MMatrix},
-    <:Union{<:SMatrix, <:SVector, <:MMatrix, <:MVector},
+    uType, iip, <:SMatrix,
+    <:Union{<:SMatrix, <:SVector},
 } where {uType, iip}
 
 function SciMLBase.solve(prob::StaticLinearProblem, args...; kwargs...)
@@ -1158,26 +1060,39 @@ the dense default's LU -> pivoted-QR `safetyfallback`. SVD is used instead of
 QR because `qr(::SMatrix) \\ b` least-squares is not defined in StaticArrays
 (see `defaultalg(::SMatrix)`).
 """
-function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
-    u, ok = __static_gesv_ldiv(A, b)
-    return ok ? u : _static_svd_ldiv(svd(A), b)
-end
-__static_default_ldiv(A, b) =
-    A isa MMatrix ? _static_svd_solve(SVDFactorization(), A, b) : A \ b
-
-function _static_svd_solve(alg, A, b)
-    # The thin factors give the same solution as the full ones.
-    F = alg.alg === nothing && !isempty(A) ? svd(A) : _dense_svd(alg, Matrix(A))
-    return _materialize_static_solution(A, b, _static_svd_ldiv(F, b))
-end
-
-function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
-    if A isa SMatrix && N <= 3
+function __static_default_ldiv(A::SMatrix{N, N}, b) where {N}
+    # StaticArrays' square `\` uses direct inverse formulas for N <= 3 (never
+    # throws; singular input silently yields Inf/NaN) and `lu(A) \ b` with
+    # `check = true` (throws SingularException) for larger sizes. Keep `A \ b`
+    # for N <= 3 so nonsingular results stay bit-identical to `\`; for larger
+    # sizes `lu(A, check = false) \ b` is the same computation as `A \ b`
+    # without the throw.
+    if N <= 3
+        # Fully inlined: StaticArrays' small-size formulas have
+        # inlining-context-dependent FMA contraction, so results may differ
+        # from a bare `A \ b` in the last bit.
         u = A \ b
-        all(isfinite, u) && return u, true
-        F = lu(A; check = false)
-        LinearAlgebra.issuccess(F) || return u, false
-        return (all(isfinite, A) && all(isfinite, b) ? F \ b : u), true
+        # Only rescue on factorization failure: a nonsingular `A` with
+        # non-finite `u` (e.g. non-finite `b`) returns `u` as-is, matching the
+        # dense LU behavior.
+        if all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
+            return u
+        end
+    else
+        F = lu(A, check = false)
+        if LinearAlgebra.issuccess(F)
+            return F \ b
+        end
+    end
+    return svd(A) \ b
+end
+__static_default_ldiv(A, b) = A \ b
+
+function __static_gesv_ldiv(A::SMatrix{N, N}, b) where {N}
+    if N <= 3
+        u = A \ b
+        ok = all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
+        return u, ok
     else
         F = lu(A, check = false)
         ok = LinearAlgebra.issuccess(F)
@@ -1197,7 +1112,6 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::Nothing, args...; kwargs...
     )
-    _check_static_rhs_dimensions(prob.A, prob.b)
     u = __static_default_ldiv(prob.A, prob.b)
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing; retcode = ReturnCode.Success
@@ -1208,14 +1122,9 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::SciMLLinearSolveAlgorithm, args...; kwargs...
     )
-    _check_static_rhs_dimensions(prob.A, prob.b)
     if alg === nothing || alg isa DirectLdiv!
         u = prob.A \ prob.b
-    elseif alg isa LUFactorization && (
-            (prob.A isa SMatrix && prob.b isa Union{SMatrix, SVector}) ||
-                (alg.pivot isa RowMaximum && !alg.residualsafety)
-        )
-        _check_square_A_support(alg, prob.A)
+    elseif alg isa LUFactorization
         F = lu(prob.A, check = false)
         if !LinearAlgebra.issuccess(F)
             # Match dense `LUFactorization` on singular input: report Failure
@@ -1240,14 +1149,14 @@ function SciMLBase.solve(
                 alg, u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
-    elseif alg isa QRFactorization && prob.A isa SMatrix
+    elseif alg isa QRFactorization
         u = qr(prob.A) \ prob.b
     elseif alg isa CholeskyFactorization
         u = cholesky(prob.A) \ prob.b
     elseif alg isa NormalCholeskyFactorization
         u = cholesky(Symmetric(prob.A' * prob.A)) \ (prob.A' * prob.b)
     elseif alg isa SVDFactorization
-        u = _static_svd_solve(alg, prob.A, prob.b)
+        u = svd(prob.A) \ prob.b
     else
         # Slower Path but handles all cases
         cache = init(prob, alg, args...; kwargs...)

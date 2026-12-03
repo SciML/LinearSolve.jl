@@ -306,7 +306,7 @@ function _adjoint_solve(cache::LinearCache, b, A = cache.A)
         T = promote_type(eltype(A), eltype(b))
         x = similar(b, T, (size(A, 1), Base.tail(size(b))...))
         info = _direct_adjoint_ldiv!(x, A, b)
-        iszero(info) || throw(LinearAlgebra.SingularException(info))
+        info === nothing || throw(LinearAlgebra.SingularException(info))
         return x
     end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)

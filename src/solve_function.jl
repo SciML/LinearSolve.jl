@@ -118,10 +118,11 @@ end
 
 # `ldiv!` reports a singular `A` (e.g. a zero pivot of the `Tridiagonal` LU or the
 # `SymTridiagonal` LDLt) by throwing. `_ldiv_status!(u, A, b)` solves `A u = b` and
-# returns `0`, or the index of the zero pivot (the exception's `info`) when `A` is
-# singular, so `DirectLdiv!` can return `ReturnCode.Failure` as the LU factorizations
-# do. A negative LAPACK status is an illegal argument, not a singular matrix, and
-# propagates like any other exception.
+# returns `nothing`, or the exception's `info` when `A` is singular, so `DirectLdiv!`
+# can return `ReturnCode.Failure` as the LU factorizations do. The `info` can be `0`
+# (UMFPACK reports no pivot index), so success is `nothing` rather than `0`. A negative
+# LAPACK status is an illegal argument, not a singular matrix, and propagates like any
+# other exception.
 function _ldiv_status!(u, A, b)
     try
         ldiv!(u, A, b)
@@ -133,126 +134,11 @@ function _ldiv_status!(u, A, b)
         e isa LinearAlgebra.LAPACKException && e.info > 0 && return Int(e.info)
         rethrow()
     end
-    return 0
-end
-
-# `ldiv!(c, A::Bidiagonal, b)` from LinearAlgebra with `return i` in place of the
-# `SingularException(i)` for a zero on the diagonal: the same scan and substitution,
-# without the exception handler, which costs as much as the whole solve for small
-# systems.
-function _ldiv_status!(c::AbstractVecOrMat, A::Bidiagonal{<:Number}, b::AbstractVecOrMat)
-    require_one_based_indexing(c, A, b)
-    N = size(A, 1)
-    mb, nb = size(b, 1), size(b, 2)
-    if N != mb
-        throw(
-            DimensionMismatch(
-                "the first dimension of the Bidiagonal matrix, $N, does not match the first dimension of the right-hand-side, $mb"
-            )
-        )
-    end
-    if size(c, 1) != mb || size(c, 2) != nb
-        throw(
-            DimensionMismatch("size of result, $(size(c)), does not match the size of b, $(size(b))")
-        )
-    end
-    N == 0 && return 0
-    zi = findfirst(iszero, A.dv)
-    zi === nothing || return Int(zi)
-    dv, ev = A.dv, A.ev
-    @inbounds for j in 1:nb
-        if A.uplo == 'L' # forward substitution
-            c[1, j] = bi1 = dv[1] \ b[1, j]
-            for i in 2:N
-                c[i, j] = bi1 = dv[i] \ (b[i, j] - ev[i - 1] * bi1)
-            end
-        else # backward substitution
-            c[N, j] = bi1 = dv[N] \ b[N, j]
-            for i in (N - 1):-1:1
-                c[i, j] = bi1 = dv[i] \ (b[i, j] - ev[i] * bi1)
-            end
-        end
-    end
-    return 0
-end
-
-@static if VERSION >= v"1.11"
-    # `ldiv!(A::Tridiagonal, B)` from LinearAlgebra with `return i` in place of the
-    # `SingularException(i)`: the same partial-pivoting elimination, overwriting `A` with
-    # the same factors, without the exception handler on the default `Tridiagonal` path.
-    function _ldiv_status!(
-            u::AbstractVecOrMat, A::Tridiagonal{<:Number}, b::AbstractVecOrMat
-        )
-        require_one_based_indexing(u, b)
-        n = size(A, 1)
-        if n != size(b, 1)
-            throw(
-                DimensionMismatch(
-                    "matrix has dimensions ($n,$n) but right hand side has $(size(b, 1)) rows"
-                )
-            )
-        end
-        if size(u) != size(b)
-            throw(
-                DimensionMismatch(
-                    "size of result, $(size(u)), does not match the size of b, $(size(b))"
-                )
-            )
-        end
-        B = u === b ? u : copyto!(u, b)
-        n == 0 && return 0
-        nrhs = size(B, 2)
-        dl = A.dl
-        d = A.d
-        du = A.du
-        @inbounds begin
-            for i in 1:(n - 1)
-                # pivot or not?
-                if abs(d[i]) >= abs(dl[i])
-                    # No interchange
-                    iszero(d[i]) && return i
-                    fact = dl[i] / d[i]
-                    d[i + 1] -= fact * du[i]
-                    for j in 1:nrhs
-                        B[i + 1, j] -= fact * B[i, j]
-                    end
-                    i < n - 1 && (dl[i] = 0)
-                else
-                    # Interchange
-                    fact = d[i] / dl[i]
-                    d[i] = dl[i]
-                    tmp = d[i + 1]
-                    d[i + 1] = du[i] - fact * tmp
-                    du[i] = tmp
-                    if i < n - 1
-                        dl[i] = du[i + 1]
-                        du[i + 1] = -fact * dl[i]
-                    end
-                    for j in 1:nrhs
-                        temp = B[i, j]
-                        B[i, j] = B[i + 1, j]
-                        B[i + 1, j] = temp - fact * B[i + 1, j]
-                    end
-                end
-            end
-            iszero(d[n]) && return n
-            # backward substitution
-            for j in 1:nrhs
-                B[n, j] /= d[n]
-                if n > 1
-                    B[n - 1, j] = (B[n - 1, j] - du[n - 1] * B[n, j]) / d[n - 1]
-                end
-                for i in (n - 2):-1:1
-                    B[i, j] = (B[i, j] - du[i] * B[i + 1, j] - dl[i] * B[i + 2, j]) / d[i]
-                end
-            end
-        end
-        return 0
-    end
+    return nothing
 end
 
 function _direct_ldiv!(cache::LinearCache, alg::DirectLdiv!, u, A, b)
-    if iszero(_ldiv_status!(u, A, b))
+    if _ldiv_status!(u, A, b) === nothing
         return SciMLBase.build_linear_solution(
             alg, u, nothing, nothing; retcode = ReturnCode.Success
         )
@@ -268,7 +154,7 @@ _is_direct_ldiv(::Any) = false
 _is_direct_ldiv(::DirectLdiv!) = true
 _is_direct_ldiv(alg::DefaultLinearSolver) = alg.alg === DefaultAlgorithmChoice.DirectLdiv!
 
-# Solve `adjoint(A) u = b` into `u`, returning `_ldiv_status!`'s `0` or zero-pivot index.
+# Solve `adjoint(A) u = b` into `u`, returning the `_ldiv_status!` status.
 _direct_adjoint_ldiv!(u, A, b) = _ldiv_status!(u, _direct_adjoint_operand(A), b)
 _direct_adjoint_operand(A) = adjoint(A)
 # The `Tridiagonal` solve overwrites its matrix, and the adjoint of a real one shares

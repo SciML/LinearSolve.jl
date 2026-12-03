@@ -1,4 +1,4 @@
-using LinearSolve, LinearAlgebra, RecursiveFactorization, StaticArrays, Test
+using LinearSolve, LinearAlgebra, RecursiveFactorization, SparseArrays, StaticArrays, Test
 
 alglist = (
     LUFactorization,
@@ -308,5 +308,78 @@ end
         @test_throws LinearAlgebra.LAPACKException solve(
             LinearProblem(LAPACKStatusMatrix(-3), [1.0, 1.0]), alg
         )
+    end
+end
+
+# A user-defined operator whose `ldiv!` goes through a sparse LU. UMFPACK reports a
+# singular matrix as `SingularException(0)`, without a pivot index.
+struct SparseLUOperator{M, F} <: AbstractMatrix{Float64}
+    A::M
+    F::F
+end
+SparseLUOperator(A) = SparseLUOperator(A, lu(A; check = false))
+Base.size(A::SparseLUOperator) = size(A.A)
+Base.getindex(A::SparseLUOperator, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::SparseLUOperator) = A
+function LinearAlgebra.ldiv!(u::AbstractVector, A::SparseLUOperator, b::AbstractVector)
+    return ldiv!(u, A.F, b)
+end
+
+@testset "DirectLdiv! reports SingularException(0) as Failure (#1443)" begin
+    # rows 1 and 2 are equal, so `S * u = rhs` has no solution
+    S = SparseLUOperator(sparse([1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0]))
+    rhs = [1.0, 2.0, 3.0]
+    @test_throws LinearAlgebra.SingularException(0) ldiv!(zeros(3), S, rhs)
+    A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
+    x = [1.0, -2.0, 3.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        @test solve(LinearProblem(S, copy(rhs)), alg).retcode == ReturnCode.Failure
+        cache = init(LinearProblem(S, copy(rhs)), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+        sol = solve(LinearProblem(A, A.A * x), alg)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+    end
+end
+
+# A right-hand side that forbids scalar indexing and solves through its storage, as an
+# accelerator array would. `DirectLdiv!` must leave the solve to its `ldiv!` method.
+struct NoScalarVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(v::NoScalarVector) = size(v.data)
+Base.getindex(::NoScalarVector, ::Int) = error("this backend forbids scalar reads")
+Base.setindex!(::NoScalarVector, _, ::Int) = error("this backend forbids scalar writes")
+function Base.similar(v::NoScalarVector, ::Type{Float64}, dims::Tuple{Int})
+    return NoScalarVector(similar(v.data, dims))
+end
+Base.copy(v::NoScalarVector) = NoScalarVector(copy(v.data))
+Base.copyto!(dest::NoScalarVector, src::NoScalarVector) = (copyto!(dest.data, src.data); dest)
+Base.fill!(v::NoScalarVector, x) = (fill!(v.data, x); v)
+function LinearAlgebra.ldiv!(u::NoScalarVector, A::Bidiagonal, b::NoScalarVector)
+    ldiv!(u.data, A, b.data)
+    return u
+end
+function LinearAlgebra.ldiv!(u::NoScalarVector, A::Tridiagonal, b::NoScalarVector)
+    ldiv!(u.data, A, b.data)
+    return u
+end
+
+@testset "DirectLdiv! dispatches to a custom ldiv! for structured matrices (#1443)" begin
+    x = [2.0, 3.0]
+    mats = Any[Bidiagonal([2.0, 3.0], [1.0], :U)]
+    # `ldiv!(u, ::Tridiagonal, b)` exists from Julia 1.11 on, where `DirectLdiv!` is
+    # also the default for both matrix types
+    @static if VERSION >= v"1.11"
+        push!(mats, Tridiagonal([1.0], [2.0, 3.0], [1.0]))
+        algs = (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+    else
+        algs = (DirectLdiv!(), DirectLdiv!(Val(false)))
+    end
+    for A in mats, alg in algs
+        sol = solve(LinearProblem(copy(A), NoScalarVector(A * x)), alg)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u isa NoScalarVector
+        @test sol.u.data ≈ x
     end
 end

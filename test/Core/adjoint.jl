@@ -656,6 +656,49 @@ end
     end
 end
 
+# A user-defined operator whose `ldiv!` goes through a sparse LU, for `A` and its
+# adjoint. UMFPACK reports a singular matrix as `SingularException(0)`, without a pivot
+# index.
+struct SparseLUOperator{M, F} <: AbstractMatrix{Float64}
+    A::M
+    F::F
+end
+SparseLUOperator(A) = SparseLUOperator(A, lu(A; check = false))
+Base.size(A::SparseLUOperator) = size(A.A)
+Base.getindex(A::SparseLUOperator, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::SparseLUOperator) = A
+function LinearAlgebra.ldiv!(u::AbstractVector, A::SparseLUOperator, b::AbstractVector)
+    return ldiv!(u, A.F, b)
+end
+function LinearAlgebra.ldiv!(
+        u::AbstractVector, A::Adjoint{<:Any, <:SparseLUOperator}, b::AbstractVector
+    )
+    return ldiv!(u, adjoint(parent(A).F), b)
+end
+
+@testset "A direct adjoint solve reports SingularException(0) as Failure (#1443)" begin
+    # rows 1 and 2 of `adjoint(S)` are equal, so `adjoint(S) * u = rhs` has no solution
+    S = SparseLUOperator(sparse([1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0]))
+    rhs = [1.0, 2.0, 3.0]
+    @test_throws LinearAlgebra.SingularException(0) ldiv!(zeros(3), adjoint(S), rhs)
+    A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
+    x = [1.0, -2.0, 3.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        cache = init(LinearProblem(S, copy(rhs)), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        # the vector-returning path the reverse-mode rules use throws
+        cache = init(LinearProblem(S, copy(rhs)), alg)
+        @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
+            cache, copy(rhs)
+        )
+        cache = init(LinearProblem(A, adjoint(A.A) * x), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test LinearSolve._adjoint_solve(cache, adjoint(A.A) * x) ≈ x
+    end
+end
+
 @static if VERSION < v"1.11"
     @testset "adjoint after the default's QR fallback on a Tridiagonal" begin
         # On Julia 1.10 the default factors a `Tridiagonal` with LU; on this singular

@@ -895,6 +895,78 @@ end
     end
 end
 
+@testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin
+    b = [1.0, 2.0, 3.0]
+    mats = (
+        Tridiagonal([1.0, 1.0], [4.0, 4.0, 4.0], [1.0, 1.0]),
+        SymTridiagonal([4.0, 4.0, 4.0], [1.0, 1.0]),
+        Bidiagonal([4.0, 4.0, 4.0], [1.0, 1.0], :U),
+    )
+    for A in mats, pivot in (NoPivot(), ColumnNorm())
+        sol = solve(LinearProblem(copy(A), copy(b)), QRFactorization(pivot))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+
+        # `qr!` has nowhere to put the factors, so even an aliased `A` is left as is.
+        A_alias = copy(A)
+        sol = solve(
+            LinearProblem(A_alias, copy(b)), QRFactorization(pivot);
+            alias = LinearAliasSpecifier(alias_A = true)
+        )
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+        @test A_alias == A
+    end
+
+    # Bands stored as sparse vectors: `similar` of these is a `SparseMatrixCSC`,
+    # which takes no pivoting strategy.
+    sparse_mats = (
+        Tridiagonal(sparsevec([1.0, 1.0]), sparsevec([4.0, 5.0, 6.0]), sparsevec([2.0, 1.0])),
+        SymTridiagonal(sparsevec([4.0, 5.0, 6.0]), sparsevec([2.0, 1.0])),
+        Bidiagonal(sparsevec([4.0, 5.0, 6.0]), sparsevec([2.0, 1.0]), :U),
+    )
+    x = [1.0, -2.0, 3.0]
+    for A in sparse_mats
+        b = Matrix(A) * x
+        sol = solve(LinearProblem(A, b))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        for pivot in (NoPivot(), ColumnNorm()), inplace in (true, false)
+            sol = solve(LinearProblem(A, b), QRFactorization(pivot, inplace))
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ x
+        end
+    end
+
+    # Singular `Tridiagonal` (rows 1 and 2 are equal) with a consistent `b`.
+    A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+    b = [1.0, 1.0, 1.0]
+    @test solve(LinearProblem(copy(A), copy(b)), LUFactorization()).retcode ==
+        ReturnCode.Failure
+    sol = solve(LinearProblem(copy(A), copy(b)), QRFactorization(ColumnNorm()))
+    @test sol.retcode == ReturnCode.Success
+    @test Matrix(A) * sol.u ≈ b
+    @static if VERSION < v"1.11"
+        # On Julia 1.10, LU failure on this singular tridiagonal system with a
+        # consistent RHS triggers column-pivoted QR.
+        for sol in (
+                solve(LinearProblem(copy(A), copy(b))),
+                solve!(init(LinearProblem(copy(A), copy(b)))),
+            )
+            @test sol.retcode == ReturnCode.Success
+            @test Matrix(A) * sol.u ≈ b
+        end
+        # The cached QR fallback is reused for a new right-hand side.
+        cache = init(LinearProblem(copy(A), copy(b)))
+        @test solve!(cache).retcode == ReturnCode.Success
+        @test cache.cacheval.fell_back_to_qr
+        cache.b = fill(2.0, 3)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [2.0, 4.0, 2.0] / 3
+    end
+end
+
 @testset "triangular matrices reach a direct solve (#1335)" begin
     rng = Random.MersenneTwister(5)
     n = 10

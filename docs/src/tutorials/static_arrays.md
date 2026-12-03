@@ -56,10 +56,11 @@ Guidance:
 `SVDFactorization` also have direct static dispatches with their usual
 applicability requirements.
 
-For well-scaled nonsingular problems, the checked algorithms agree with
-`A \ b` up to rounding differences in the small-size kernels. The default and
-`GESVFactorization()` retry with pivoted LU when a small direct solve produces
-a nonfinite result from finite inputs.
+For well-scaled nonsingular `SMatrix` problems, the checked algorithms agree
+with `A \ b` up to rounding differences in the small-size kernels; for
+`N ≤ 3`, the default and `GESVFactorization()` retry with pivoted LU when a
+direct solve produces a nonfinite result from finite inputs. Checked `MMatrix`
+solves use pivoted LU directly, avoiding small-kernel determinant overflow.
 
 ## Non-square static problems
 

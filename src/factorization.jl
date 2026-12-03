@@ -227,7 +227,7 @@ function LinearSolve.init_cacheval(
     A_ = convert(AbstractMatrix, A)
     luinst = ArrayInterface.lu_instance(A_)
     if !(luinst isa LinearAlgebra.LU)
-        if ArrayInterface.can_setindex(typeof(A_))
+        if _can_write_in_place(A_)
             return _mutable_static_lu_instance(A_, ipiv), ipiv
         end
         return luinst, ipiv
@@ -374,7 +374,7 @@ end
 
 function _generic_lu_solve!(cacheval, A, u, b, pivot, isfresh::Bool)
     if isfresh
-        fact = ArrayInterface.can_setindex(typeof(A)) ?
+        fact = _can_write_in_place(A) ?
             _generic_lufact!(
                 A, pivot, cacheval.ipiv, cacheval.workspace; check = false
             ) :
@@ -383,9 +383,11 @@ function _generic_lu_solve!(cacheval, A, u, b, pivot, isfresh::Bool)
     end
     fact = cacheval.fact
     LinearAlgebra.issuccess(fact) || return false
-    if ArrayInterface.can_setindex(typeof(u))
+    if _can_write_in_place(u)
         if fact isa LinearAlgebra.LU
             _generic_lu_ldiv!(u, fact, b)
+        elseif A isa StaticArray
+            copyto!(u, fact \ b)
         else
             _ldiv!(u, fact, b)
         end
@@ -567,7 +569,7 @@ end
 # No size cutoff here, ever: choosing `GenericLUFactorization` is choosing the
 # generic back-solve; the size-aware path is `_smart_lu_ldiv!` below.
 function _generic_lu_ldiv!(x, F::LU, b)
-    ArrayInterface.can_setindex(typeof(x)) || return _ldiv!(x, F, b)
+    _can_write_in_place(x) || return _ldiv!(x, F, b)
     if x !== b
         copyto!(x, b)
     end
@@ -664,7 +666,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 end
             elseif cache.alias_A && !issparsematrix(A) &&
                     !(A isa GPUArraysCore.AnyGPUArray) &&
-                    ArrayInterface.can_setindex(typeof(A))
+                    _can_write_in_place(A)
                 # The user permitted overwriting A (`alias_A = true` at `init`),
                 # so refactorize in place and skip the O(n²) copy `lu` makes.
                 pivot = _normalize_pivot(alg.pivot)
@@ -695,7 +697,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                     # buffers can be overwritten in place of `lu`'s fresh copy.
                     copyto!(cacheval.factors, A)
                     fact = _lu_reusing_ipiv!(cacheval.factors, cacheval.ipiv)
-                elseif A isa StaticArray && ArrayInterface.can_setindex(typeof(A))
+                elseif A isa StaticArray && _can_write_in_place(A)
                     if _lu_cacheval_ipiv_matches(cacheval, A) &&
                             cacheval.factors isa typeof(A) &&
                             size(cacheval.factors) == size(A) && cacheval.factors !== A
@@ -736,7 +738,11 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     end
 
     F = @get_cacheval(cache, :LUFactorization)
-    y = _smart_lu_ldiv!(cache.u, F, cache.b)
+    y = if !(F isa LinearAlgebra.LU) && A isa StaticArray
+        _store_static_solution(cache.u, F \ cache.b)
+    else
+        _smart_lu_ldiv!(cache.u, F, cache.b)
+    end
 
     if check_safety
         failed = _check_residual_safety(cache, alg, A_original, y)
@@ -773,7 +779,7 @@ function init_cacheval(
     luinst = ArrayInterface.lu_instance(A)
     workspace = _generic_lu_workspace(A, alg.pivot)
     if !(luinst isa LinearAlgebra.LU)
-        fact = ArrayInterface.can_setindex(typeof(A)) ?
+        fact = _can_write_in_place(A) ?
             _mutable_static_lu_instance(A, ipiv) : luinst
         return _GenericLUFactorizationCache(fact, ipiv, workspace)
     end
@@ -803,7 +809,7 @@ function SciMLBase.solve!(
     A_original = needs_backup ? _copy_A_for_safety(cache) : A
     cacheval = LinearSolve.@get_cacheval(cache, :GenericLUFactorization)
 
-    A_work = if cache.isfresh && !cache.alias_A && ArrayInterface.can_setindex(typeof(A))
+    A_work = if cache.isfresh && !cache.alias_A && _can_write_in_place(A)
         _generic_lu_work_matrix(A, cacheval.fact)
     else
         A
@@ -815,8 +821,8 @@ function SciMLBase.solve!(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
         )
     end
-    y = ArrayInterface.can_setindex(typeof(cache.u)) ? cache.u :
-        _ldiv!(cache.u, cacheval.fact, cache.b)
+    y = _can_write_in_place(cache.u) ? cache.u :
+        _store_static_solution(cache.u, cacheval.fact \ cache.b)
 
     if check_safety
         failed = _check_residual_safety(cache, alg, A_original, y)
@@ -833,7 +839,7 @@ function init_cacheval(
     )
     A_ = convert(AbstractMatrix, A)
     luinst = ArrayInterface.lu_instance(A_)
-    if !(luinst isa LinearAlgebra.LU) && ArrayInterface.can_setindex(typeof(A_))
+    if !(luinst isa LinearAlgebra.LU) && _can_write_in_place(A_)
         ipiv = Vector{LinearAlgebra.BlasInt}(undef, min(size(A_)...))
         return _mutable_static_lu_instance(A_, ipiv)
     end
@@ -2794,11 +2800,7 @@ _factorization_ldiv!(::SVDFactorization, u, F::LinearAlgebra.SVD, b) = _ldiv!(u,
 _factorization_ldiv!(::SVDFactorization, u::StaticArray, F::LinearAlgebra.SVD, b) =
     _store_static_solution(u, F \ b)
 function _factorization_ldiv!(::SVDFactorization, u, F, b)
-    return ArrayInterface.can_setindex(typeof(u)) ? copyto!(u, F \ b) : (F \ b)
-end
-
-function _store_static_solution(u, y)
-    return ArrayInterface.can_setindex(typeof(u)) ? copyto!(u, y) : typeof(u)(y)
+    return _can_write_in_place(u) ? copyto!(u, F \ b) : _static_like(u, F \ b)
 end
 
 _factorize_cache(alg, cache) = do_factorization(alg, cache.A, cache.b, cache.u)

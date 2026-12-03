@@ -571,6 +571,63 @@ corresponds to a column of `b`.
 - For static matrices (`SMatrix`): Returns a static vector (`SVector`)
 - For regular matrices: Returns a similar vector to `b` with appropriate size
 """
+function _static_sol_eltype(::Type{Ta}, ::Type{Tb}) where {Ta, Tb}
+    if isconcretetype(Ta) && isconcretetype(Tb)
+        return typeof(oneunit(Tb) / oneunit(Ta))
+    end
+    return promote_type(Ta, Tb)
+end
+_static_sol_eltype(A, b) = _static_sol_eltype(eltype(A), eltype(b))
+
+_can_write_in_place(::Type{T}) where {T} = ArrayInterface.can_setindex(T)
+_can_write_in_place(::Type{T}) where {T <: Union{MVector, MMatrix}} = isbitstype(eltype(T))
+_can_write_in_place(x) = _can_write_in_place(typeof(x))
+
+_static_like(::SVector{N}, y) where {N} = y isa SVector{N} ? y : SVector{N}(y)
+_static_like(::SMatrix{M, N}, y) where {M, N} = y isa SMatrix{M, N} ? y : SMatrix{M, N}(y)
+_static_like(::MVector{N}, y) where {N} = y isa MVector{N} ? y : MVector{N}(y)
+_static_like(::MMatrix{M, N}, y) where {M, N} = y isa MMatrix{M, N} ? y : MMatrix{M, N}(y)
+_static_like(u, y) = y
+
+function _store_static_solution(u, y)
+    return _can_write_in_place(u) ? copyto!(u, y) : _static_like(u, y)
+end
+
+function _materialize_static_solution(
+        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::SVector, y
+    ) where {S1, S2}
+    return y isa SVector{S2} ? y : SVector{S2}(y)
+end
+function _materialize_static_solution(
+        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::MVector, y
+    ) where {S1, S2}
+    return y isa MVector{S2} ? y : MVector{S2}(y)
+end
+function _materialize_static_solution(
+        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::SMatrix{R1, R2}, y
+    ) where {S1, S2, R1, R2}
+    return y isa SMatrix{S2, R2} ? y : SMatrix{S2, R2}(y)
+end
+function _materialize_static_solution(
+        ::Union{SMatrix{S1, S2}, MMatrix{S1, S2}}, ::MMatrix{R1, R2}, y
+    ) where {S1, S2, R1, R2}
+    return y isa MMatrix{S2, R2} ? y : MMatrix{S2, R2}(y)
+end
+
+@noinline function _throw_static_rhs_dimension_mismatch(A, b)
+    throw(
+        DimensionMismatch(
+            "matrix `A` has size $(size(A)) but right-hand side `b` has $(size(b, 1)) rows"
+        )
+    )
+end
+
+@inline function _check_static_rhs_dimensions(A::AbstractMatrix, b::AbstractVecOrMat)
+    size(b, 1) == size(A, 1) || _throw_static_rhs_dimension_mismatch(A, b)
+    return nothing
+end
+_check_static_rhs_dimensions(A, b) = nothing
+
 function __init_u0_from_Ab(A, b)
     u0 = similar(b, size(A, 2))
     fill!(u0, false)
@@ -581,31 +638,51 @@ function __init_u0_from_Ab(A, b::AbstractMatrix)
     fill!(u0, false)
     return u0
 end
-__init_u0_from_Ab(::SMatrix{S1, S2}, b) where {S1, S2} = zeros(SVector{S2, eltype(b)})
-__init_u0_from_Ab(::MMatrix{S1, S2}, b) where {S1, S2} = zeros(MVector{S2, eltype(b)})
-__init_u0_from_Ab(::SMatrix{S1, S2}, b::MVector) where {S1, S2} = zeros(MVector{S2, eltype(b)})
-__init_u0_from_Ab(::MMatrix{S1, S2}, b::SVector) where {S1, S2} = zeros(SVector{S2, eltype(b)})
-function __init_u0_from_Ab(::SMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
-    return _init_static_mat_u0(Val(S2), b)
+function __init_u0_from_Ab(A::SMatrix{S1, S2}, b) where {S1, S2}
+    return zeros(SVector{S2, _static_sol_eltype(A, b)})
 end
-function __init_u0_from_Ab(::MMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
-    return _init_static_mat_u0(Val(S2), b)
+function __init_u0_from_Ab(A::SMatrix{S1, S2}, b::MVector) where {S1, S2}
+    T = _static_sol_eltype(A, b)
+    return isbitstype(T) ? zeros(MVector{S2, T}) : zeros(T, S2)
 end
-function __init_u0_from_Ab(
-        ::MMatrix{S1, S2}, ::SMatrix{S1b, S2b, Tb}
-    ) where {S1, S2, S1b, S2b, Tb}
-    return zeros(MMatrix{S2, S2b, Tb})
+function __init_u0_from_Ab(A::SMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
+    return _init_static_mat_u0(Val(S2), _static_sol_eltype(A, b), b)
 end
-function _init_static_mat_u0(::Val{S2}, b::AbstractMatrix) where {S2}
-    u0 = similar(b, S2, size(b, 2))
+function __init_u0_from_Ab(A::MMatrix{S1, S2}, b) where {S1, S2}
+    u0 = similar(b, _static_sol_eltype(A, b), S2)
     fill!(u0, false)
     return u0
 end
-function _init_static_mat_u0(::Val{S2}, ::SMatrix{S1b, S2b, Tb}) where {S2, S1b, S2b, Tb}
-    return zeros(SMatrix{S2, S2b, Tb})
+function __init_u0_from_Ab(A::MMatrix{S1, S2}, b::SVector) where {S1, S2}
+    return zeros(SVector{S2, _static_sol_eltype(A, b)})
 end
-function _init_static_mat_u0(::Val{S2}, ::MMatrix{S1b, S2b, Tb}) where {S2, S1b, S2b, Tb}
-    return zeros(MMatrix{S2, S2b, Tb})
+function __init_u0_from_Ab(A::MMatrix{S1, S2}, b::MVector) where {S1, S2}
+    T = _static_sol_eltype(A, b)
+    return isbitstype(T) ? zeros(MVector{S2, T}) : zeros(T, S2)
+end
+function __init_u0_from_Ab(A::MMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
+    return _init_static_mat_u0(Val(S2), _static_sol_eltype(A, b), b)
+end
+function __init_u0_from_Ab(
+        A::MMatrix{S1, S2}, b::SMatrix{S1b, S2b}
+    ) where {S1, S2, S1b, S2b}
+    T = _static_sol_eltype(A, b)
+    return isbitstype(T) ? zeros(MMatrix{S2, S2b, T}) : zeros(T, S2, S2b)
+end
+function _init_static_mat_u0(::Val{S2}, ::Type{T}, b::AbstractMatrix) where {S2, T}
+    u0 = similar(b, T, S2, size(b, 2))
+    fill!(u0, false)
+    return u0
+end
+function _init_static_mat_u0(
+        ::Val{S2}, ::Type{T}, ::SMatrix{S1b, S2b}
+    ) where {S2, T, S1b, S2b}
+    return zeros(SMatrix{S2, S2b, T})
+end
+function _init_static_mat_u0(
+        ::Val{S2}, ::Type{T}, ::MMatrix{S1b, S2b}
+    ) where {S2, T, S1b, S2b}
+    return isbitstype(T) ? zeros(MMatrix{S2, S2b, T}) : zeros(T, S2, S2b)
 end
 
 """
@@ -863,6 +940,9 @@ function __init(
 
     _check_batched_rhs_support(alg, b)
     _check_square_A_support(alg, A)
+    if A isa StaticArray || b isa StaticArray
+        _check_static_rhs_dimensions(A, b)
+    end
 
     u0_ = u0 !== nothing ? u0 : __init_u0_from_Ab(A, b)
 
@@ -1066,7 +1146,7 @@ end
 __static_default_ldiv(A, b) = A \ b
 
 function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
-    if N <= 3
+    if A isa SMatrix && N <= 3
         u = A \ b
         all(isfinite, u) && return u, true
         F = lu(A; check = false)
@@ -1091,6 +1171,7 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::Nothing, args...; kwargs...
     )
+    _check_static_rhs_dimensions(prob.A, prob.b)
     u = __static_default_ldiv(prob.A, prob.b)
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing; retcode = ReturnCode.Success
@@ -1101,6 +1182,7 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::SciMLLinearSolveAlgorithm, args...; kwargs...
     )
+    _check_static_rhs_dimensions(prob.A, prob.b)
     if alg === nothing || alg isa DirectLdiv!
         u = prob.A \ prob.b
     elseif alg isa LUFactorization && (
@@ -1139,8 +1221,12 @@ function SciMLBase.solve(
     elseif alg isa NormalCholeskyFactorization
         u = cholesky(Symmetric(prob.A' * prob.A)) \ (prob.A' * prob.b)
     elseif alg isa SVDFactorization
-        F = alg.alg === nothing ? svd(prob.A) : do_factorization(alg, prob.A, prob.b, prob.u0)
-        u = F \ prob.b
+        u = if alg.alg === nothing
+            alg.full ? svd(prob.A; full = Val(true)) \ prob.b : svd(prob.A) \ prob.b
+        else
+            F = do_factorization(alg, prob.A, prob.b, prob.u0)
+            _materialize_static_solution(prob.A, prob.b, F \ prob.b)
+        end
     else
         # Slower Path but handles all cases
         cache = init(prob, alg, args...; kwargs...)

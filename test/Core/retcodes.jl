@@ -340,6 +340,30 @@ end
                 @test sol.u ≈ [1, 2]
             end
         end
+
+        for (T, scale) in ((Float16, Float16(300)), (Float64, 1.0e155))
+            A = MMatrix{2, 2, T}(scale, zero(T), zero(T), scale)
+            for rhs in (
+                    MVector(T(1), T(2)),
+                    MMatrix{2, 2, T}(T(1), T(2), T(3), T(4)),
+                    SMatrix{2, 2, T}(T(1), T(2), T(3), T(4)),
+                )
+                prob = LinearProblem(A, rhs)
+                for alg in (nothing, GESVFactorization())
+                    sol = solve(prob, alg)
+                    @test sol.retcode == ReturnCode.Success
+                    @test all(isfinite, sol.u)
+                    @test norm(A * sol.u - rhs, Inf) <= 8 * eps(T) * norm(rhs, Inf)
+                end
+            end
+        end
+
+        Asing2 = MMatrix{2, 2}([1.0 2.0; 2.0 4.0])
+        bsing2 = MVector(1.0, 2.0)
+        sol_default = solve(LinearProblem(Asing2, bsing2))
+        @test sol_default.retcode == ReturnCode.Success
+        @test sol_default.u ≈ pinv(Matrix(Asing2)) * Vector(bsing2)
+        @test solve(LinearProblem(Asing2, bsing2), GESVFactorization()).retcode == ReturnCode.Failure
     end
 
     @testset "Rectangular pivoted QR with static output" begin
@@ -458,6 +482,157 @@ end
             sol = solve!(cache)
             @test sol.retcode == ReturnCode.Success
             @test sol.u ≈ -b
+        end
+    end
+
+    @testset "Static RHS dimension validation" begin
+        A0 = [
+            4.0 1.0 0.0 2.0
+            1.0 5.0 1.0 0.0
+            0.0 1.0 6.0 1.0
+            2.0 0.0 1.0 7.0
+        ]
+        for A in (MMatrix{4, 4}(A0), SMatrix{4, 4}(A0))
+            for rhs in (
+                    MVector{3}(ones(3)),
+                    MVector{5}(ones(5)),
+                    SVector{3}(ones(3)),
+                    SVector{5}(ones(5)),
+                    MMatrix{3, 2}(ones(3, 2)),
+                    MMatrix{5, 2}(ones(5, 2)),
+                    SMatrix{3, 2}(ones(3, 2)),
+                    SMatrix{5, 2}(ones(5, 2)),
+                )
+                prob = LinearProblem(A, rhs)
+                for alg in (nothing, LUFactorization(), GenericLUFactorization())
+                    @test_throws DimensionMismatch solve(prob, alg)
+                    @test_throws DimensionMismatch init(prob, alg)
+                end
+                @test_throws DimensionMismatch solve(prob, GESVFactorization())
+            end
+        end
+    end
+
+    @testset "Cached SMatrix with MVector RHS" begin
+        A0 = [
+            4.0 1.0 0.0 2.0
+            1.0 5.0 1.0 0.0
+            0.0 1.0 6.0 1.0
+            2.0 0.0 1.0 7.0
+        ]
+        SA4 = SMatrix{4, 4}(A0)
+        x_true = [1.0, -2.0, 3.0, -4.0]
+        mb4 = MVector{4}(A0 * x_true)
+        for alg in (
+                nothing,
+                LUFactorization(),
+                LUFactorization(; residualsafety = true),
+                GenericLUFactorization(),
+            )
+            cache = init(LinearProblem(SA4, copy(mb4)), alg)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u isa MVector{4, Float64}
+            @test sol.u ≈ x_true
+
+            cache.b = -mb4
+            sol2 = solve!(cache)
+            @test sol2.retcode == ReturnCode.Success
+            @test sol2.u isa MVector{4, Float64}
+            @test sol2.u ≈ -x_true
+        end
+    end
+
+    @testset "Static promoted and non-isbits solution buffers" begin
+        Ac = SMatrix{2, 2}(ComplexF64[im 0; 0 2])
+        expected_c = ComplexF64[-im, 1.0]
+        for b in (SVector(1.0, 2.0), MVector(1.0, 2.0))
+            ExpectedT = b isa SVector ? SVector{2, ComplexF64} : MVector{2, ComplexF64}
+            sol_os = solve(LinearProblem(Ac, copy(b)))
+            @test sol_os.retcode == ReturnCode.Success
+            @test eltype(sol_os.u) == ComplexF64
+            @test sol_os.u isa ExpectedT
+            @test sol_os.u ≈ expected_c
+
+            cache = init(LinearProblem(Ac, copy(b)))
+            sol1 = solve!(cache)
+            @test sol1.retcode == ReturnCode.Success
+            @test eltype(sol1.u) == ComplexF64
+            @test sol1.u isa ExpectedT
+            @test sol1.u ≈ expected_c
+
+            cache.b = -b
+            sol2 = solve!(cache)
+            @test sol2.retcode == ReturnCode.Success
+            @test eltype(sol2.u) == ComplexF64
+            @test sol2.u isa ExpectedT
+            @test sol2.u ≈ -expected_c
+        end
+
+        Abig = MMatrix{2, 2, BigFloat}(2, 0, 0, 4)
+        expected_big = BigFloat[0.5, 0.5]
+        for b in (MVector{2, BigFloat}(1, 2), BigFloat[1, 2])
+            sol_os = solve(LinearProblem(Abig, copy(b)))
+            @test sol_os.retcode == ReturnCode.Success
+            @test eltype(sol_os.u) == BigFloat
+            @test sol_os.u ≈ expected_big
+            @test norm(Matrix(Abig) * Vector(sol_os.u) - Vector(b), Inf) <=
+                16 * eps(BigFloat) * norm(b, Inf)
+
+            cache = init(LinearProblem(Abig, copy(b)))
+            sol1 = solve!(cache)
+            @test sol1.retcode == ReturnCode.Success
+            @test eltype(sol1.u) == BigFloat
+            @test sol1.u ≈ expected_big
+            @test norm(Matrix(Abig) * Vector(sol1.u) - Vector(b), Inf) <=
+                16 * eps(BigFloat) * norm(b, Inf)
+
+            b_neg = -b
+            cache.b = b_neg
+            sol2 = solve!(cache)
+            @test sol2.retcode == ReturnCode.Success
+            @test eltype(sol2.u) == BigFloat
+            @test sol2.u ≈ -expected_big
+            @test norm(Matrix(Abig) * Vector(sol2.u) - Vector(b_neg), Inf) <=
+                16 * eps(BigFloat) * norm(b_neg, Inf)
+        end
+    end
+
+    @testset "Static SVD options and storage" begin
+        tall_A = [1.0 2.0; 2.0 4.0; 3.0 6.0]
+        tall_b = [1.0, 2.0, 3.0]
+        tall_expected = [0.2, 0.4]
+        wide_A = [1.0 2.0 3.0; 2.0 4.0 6.0]
+        wide_b = [1.0, 2.0]
+        wide_expected = [1 / 14, 2 / 14, 3 / 14]
+        for (A_raw, b_raw, expected) in (
+                    (tall_A, tall_b, tall_expected),
+                    (wide_A, wide_b, wide_expected),
+                ), (MatT, VecT) in ((SMatrix, SVector), (MMatrix, MVector))
+            m, n = size(A_raw)
+            A = MatT{m, n}(A_raw)
+            b = VecT{m}(b_raw)
+            ExpectedVecT = VecT{n, Float64}
+            prob = LinearProblem(A, b)
+            for alg in (
+                    SVDFactorization(),
+                    SVDFactorization(true, nothing),
+                    SVDFactorization(false, LinearAlgebra.QRIteration()),
+                    SVDFactorization(true, LinearAlgebra.DivideAndConquer()),
+                )
+                sol = solve(prob, alg)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u isa ExpectedVecT
+                @test norm(sol.u - expected, Inf) < 1.0e-13
+
+                cache = init(prob, alg)
+                solc = solve!(cache)
+                @test solc.retcode == ReturnCode.Success
+                @test solc.u isa ExpectedVecT
+                @test norm(solc.u - expected, Inf) < 1.0e-13
+                @test size(cache.cacheval.U) == (alg.full ? (m, m) : (m, min(m, n)))
+                @test size(cache.cacheval.Vt) == (alg.full ? (n, n) : (min(m, n), n))
+            end
         end
     end
 end

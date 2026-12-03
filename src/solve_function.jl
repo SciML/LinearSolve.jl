@@ -137,6 +137,33 @@ function _ldiv_status!(u, A, b)
     return nothing
 end
 
+# Built-in bidiagonal and triangular storage skips the handler, which costs about as
+# much as a small solve, when the diagonal has no exact zero. A zero still goes through
+# the handler, so the status and any `DimensionMismatch` are `ldiv!`'s own.
+const _DiagCheckedLdiv{T} = Union{
+    Bidiagonal{T, Vector{T}},
+    UpperTriangular{T, Matrix{T}}, LowerTriangular{T, Matrix{T}},
+    UnitUpperTriangular{T, Matrix{T}}, UnitLowerTriangular{T, Matrix{T}},
+}
+function _ldiv_status!(
+        u::VecOrMat{T}, A::_DiagCheckedLdiv{T}, b::VecOrMat{T}
+    ) where {T <: LinearAlgebra.BlasFloat}
+    # From Julia 1.10 on, LinearAlgebra's `ldiv!` here throws only on a zero diagonal entry.
+    _has_zero_diagonal(A) && return @invoke _ldiv_status!(u::Any, A::Any, b::Any)
+    ldiv!(u, A, b)
+    return nothing
+end
+
+_has_zero_diagonal(A::Bidiagonal) = any(iszero, A.dv)
+_has_zero_diagonal(::Union{UnitUpperTriangular, UnitLowerTriangular}) = false
+function _has_zero_diagonal(A::Union{UpperTriangular, LowerTriangular})
+    P = parent(A)
+    @inbounds for i in axes(P, 1)
+        iszero(P[i, i]) && return true
+    end
+    return false
+end
+
 function _direct_ldiv!(cache::LinearCache, alg::DirectLdiv!, u, A, b)
     if _ldiv_status!(u, A, b) === nothing
         return SciMLBase.build_linear_solution(

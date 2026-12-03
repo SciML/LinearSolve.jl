@@ -607,10 +607,11 @@ end
 end
 _check_static_rhs_dimensions(A, b) = nothing
 
-@inline function _check_static_solution_dimensions(A::AbstractMatrix, b::AbstractMatrix, u)
-    size(u) == (size(A, 2), size(b, 2)) || throw(
+@inline function _check_static_solution_dimensions(A::AbstractMatrix, b::AbstractVecOrMat, u)
+    dims = b isa AbstractVector ? (size(A, 2),) : (size(A, 2), size(b, 2))
+    size(u) == dims || throw(
         DimensionMismatch(
-            "solution buffer has size $(size(u)) but `A` and `b` require $((size(A, 2), size(b, 2)))"
+            "solution buffer has size $(size(u)) but `A` and `b` require $dims"
         )
     )
     return nothing
@@ -1159,10 +1160,16 @@ QR because `qr(::SMatrix) \\ b` least-squares is not defined in StaticArrays
 """
 function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     u, ok = __static_gesv_ldiv(A, b)
-    return ok ? u : svd(A) \ b
+    return ok ? u : _static_svd_ldiv(svd(A), b)
 end
 __static_default_ldiv(A, b) =
-    A isa MMatrix ? _materialize_static_solution(A, b, svd(A) \ b) : A \ b
+    A isa MMatrix ? _static_svd_solve(SVDFactorization(), A, b) : A \ b
+
+function _static_svd_solve(alg, A, b)
+    # The thin factors give the same solution as the full ones.
+    F = alg.alg === nothing && !isempty(A) ? svd(A) : _dense_svd(alg, Matrix(A))
+    return _materialize_static_solution(A, b, _static_svd_ldiv(F, b))
+end
 
 function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     if A isa SMatrix && N <= 3
@@ -1240,12 +1247,7 @@ function SciMLBase.solve(
     elseif alg isa NormalCholeskyFactorization
         u = cholesky(Symmetric(prob.A' * prob.A)) \ (prob.A' * prob.b)
     elseif alg isa SVDFactorization
-        u = if alg.alg === nothing
-            alg.full ? svd(prob.A; full = Val(true)) \ prob.b : svd(prob.A) \ prob.b
-        else
-            F = do_factorization(alg, prob.A, prob.b, prob.u0)
-            _materialize_static_solution(prob.A, prob.b, F \ prob.b)
-        end
+        u = _static_svd_solve(alg, prob.A, prob.b)
     else
         # Slower Path but handles all cases
         cache = init(prob, alg, args...; kwargs...)

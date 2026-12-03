@@ -552,6 +552,72 @@ end
         end
     end
 
+    @testset "Rank-deficient rectangular solves" begin
+        for (A, b, expected) in (
+                    (MMatrix{3, 2}([0.0 0.0; 8.0 -9.0; 72.0 -81.0]), SVector(-9.0, -9.0, 2.0), [72, -81] / 11890),
+                    (MMatrix{2, 3}([-9.0 -45.0 -81.0; -5.0 -25.0 -45.0]), SVector(2.0, -1.0), [-13, -65, -117] / 11342),
+                ), rhs in (b, MVector(b), Vector(b)), alg in (nothing, SVDFactorization())
+            prob = LinearProblem(A, rhs)
+            cache = init(prob, alg)
+            for sol in (solve(prob, alg), solve!(cache))
+                @test sol.retcode == ReturnCode.Success
+                @test size(sol.u) == size(expected)
+                @test (sol.u isa StaticArray) == (rhs isa StaticArray)
+                @test norm(sol.u - expected, Inf) < 1.0e-14
+            end
+            cache.b = -rhs
+            @test norm(solve!(cache).u + expected, Inf) < 1.0e-14
+        end
+    end
+
+    @testset "Vector solution buffer dimensions" begin
+        cache = init(LinearProblem(MMatrix{2, 2}(2.0, 0.0, 0.0, 4.0), [10.0, 12.0]))
+        @test solve!(cache).u ≈ [5, 3]
+        cache.u = [0.0, 0.0, 99.0]
+        @test_throws DimensionMismatch solve!(cache)
+        cache.u = zeros(2)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [5, 3]
+    end
+
+    @testset "Empty rectangular defaults" begin
+        for (A, b) in (
+                (MMatrix{0, 2, Float64}(), SVector{0, Float64}()),
+                (MMatrix{2, 0, Float64}(), SVector(1.0, 2.0)),
+            )
+            prob = LinearProblem(A, b)
+            for sol in (solve(prob), solve!(init(prob)))
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u === zeros(SVector{size(A, 2), Float64})
+            end
+        end
+    end
+
+    @testset "Deferred SVD with ordinary RHS" begin
+        A = MMatrix{3, 2}([1.0 0.0; 0.0 2.0; 0.0 0.0])
+        placeholder = copy(A)
+        placeholder[1, 1] = NaN
+        for alg in (nothing, SVDFactorization(), SVDFactorization(true, LinearAlgebra.QRIteration()))
+            cache = init(LinearProblem(placeholder, [3.0, 8.0, 5.0]), alg)
+            @test isempty(cache.cacheval.S)
+            cache.A = copy(A)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [3, 4]
+            F = cache.cacheval
+            cache.b = [6.0, 10.0, 7.0]
+            @test solve!(cache).u ≈ [6, 5]
+            @test cache.cacheval === F
+        end
+
+        prob = LinearProblem(MMatrix{8, 6}([Float64(i == j) for i in 1:8, j in 1:6]), ones(8))
+        init_and_solve(prob) = solve!(init(prob))
+        factor(prob) = svd(Matrix(prob.A))
+        init_and_solve(prob), factor(prob)
+        @test @allocated(init_and_solve(prob)) < 2 * @allocated(factor(prob))
+    end
+
     @testset "Singular Float16 default with ordinary RHS" begin
         prob = LinearProblem(MMatrix{2, 2, Float16}(1, 0, 2, 0), [1.0, 2.0])
         cache = init(prob)

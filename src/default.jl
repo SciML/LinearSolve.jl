@@ -211,7 +211,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::StaticLUWithSVDFallback; kwar
         cache.isfresh = false
     end
     F = cacheval.svd
-    y = _store_static_solution(u, F === nothing ? cacheval.lu \ b : F \ b)
+    y = _store_static_solution(u, F === nothing ? cacheval.lu \ b : _static_svd_ldiv(F, b))
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 

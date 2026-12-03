@@ -1381,13 +1381,34 @@ end
 
 SVDFactorization() = SVDFactorization(false, nothing)
 
-_use_static_svd(alg::SVDFactorization, b) = b isa StaticArray && !alg.full && alg.alg === nothing
+# StaticArrays' `svd` does not support empty matrices.
+function _use_static_svd(alg::SVDFactorization, A, b)
+    return b isa StaticArray && !isempty(A) && !alg.full && alg.alg === nothing
+end
 
 function _static_svd(alg::SVDFactorization, A, b)
-    _use_static_svd(alg, b) && return svd(A)
-    # Non-mutating `svd` promotes element types LAPACK does not support, such as `Float16`.
-    alg.alg === nothing && return svd(Matrix(A); full = alg.full)
-    return svd(Matrix(A); full = alg.full, alg = alg.alg)
+    return _use_static_svd(alg, A, b) ? svd(A) : _dense_svd(alg, Matrix(A))
+end
+
+# Non-mutating `svd` promotes element types LAPACK does not support, such as `Float16`.
+function _dense_svd(alg::SVDFactorization, A::Matrix)
+    alg.alg === nothing && return svd(A; full = alg.full)
+    return svd(A; full = alg.full, alg = alg.alg)
+end
+
+function _svd_cutoff(F)
+    S = F.S
+    return max(size(F.U, 1), size(F.Vt, 2)) * eps(float(real(eltype(S)))) * first(S)
+end
+
+function _static_svd_ldiv(F, b)
+    cutoff = _svd_cutoff(F)
+    Sinv = map(s -> s > cutoff ? inv(s) : zero(inv(s)), F.S)
+    return F.Vt' * (Diagonal(Sinv) * (F.U' * b))
+end
+function _static_svd_ldiv(F::LinearAlgebra.SVD, b)
+    r = isempty(F.S) ? 0 : count(>(_svd_cutoff(F)), F.S)
+    return @views F.Vt[1:r, :]' * (Diagonal(F.S[1:r]) \ (F.U[:, 1:r]' * b))
 end
 
 function do_factorization(alg::SVDFactorization, A, b, u)
@@ -1415,7 +1436,10 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     A = convert(AbstractMatrix, A)
-    return A isa StaticArray ? _static_svd(alg, A, b) : ArrayInterface.svd_instance(A)
+    A isa StaticArray || return ArrayInterface.svd_instance(A)
+    # The slot only needs the factorization's type, so `A` may hold placeholder values.
+    return _use_static_svd(alg, A, b) ? svd(zero(A)) :
+        _dense_svd(alg, Matrix{eltype(A)}(undef, 0, 0))
 end
 
 const PREALLOCATED_SVD = ArrayInterface.svd_instance(rand(1, 1))
@@ -2796,12 +2820,11 @@ defaultalg_symbol(::Type{<:GenericFactorization{typeof(ldlt!)}}) = :LDLtFactoriz
 
 defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivoted
 
-_factorization_ldiv!(alg, u, F, b) = _ldiv!(u, F, b)
-_factorization_ldiv!(::SVDFactorization, u, F::LinearAlgebra.SVD, b) = _ldiv!(u, F, b)
-_factorization_ldiv!(::SVDFactorization, u::StaticArray, F::LinearAlgebra.SVD, b) =
-    _store_static_solution(u, F \ b)
-function _factorization_ldiv!(::SVDFactorization, u, F, b)
-    return _can_write_in_place(u) ? copyto!(u, F \ b) : _static_like(u, F \ b)
+_factorization_ldiv!(alg, A, u, F, b) = _ldiv!(u, F, b)
+function _factorization_ldiv!(::SVDFactorization, A, u, F, b)
+    A isa StaticArray && return _store_static_solution(u, _static_svd_ldiv(F, b))
+    u isa StaticArray && return _store_static_solution(u, F \ b)
+    return _ldiv!(u, F, b)
 end
 
 _factorize_cache(alg, cache) = do_factorization(alg, cache.A, cache.b, cache.u)
@@ -2847,7 +2870,7 @@ end
         end
 
         y = _factorization_ldiv!(
-            alg, cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
+            alg, A, cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
             cache.b
         )
 

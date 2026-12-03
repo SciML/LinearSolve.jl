@@ -65,9 +65,9 @@ end
   - `abstol`: New absolute tolerance, or `nothing` when it is unchanged.
   - `reltol`: New relative tolerance, or `nothing` when it is unchanged.
 
-A supplied tolerance keeps the caller's numeric type, with any AD dual stripped
-to its primal value, so it can differ from the eltype of `cache.abstol` and
-`cache.reltol`.
+A supplied tolerance is passed as the caller gave it, so its type can differ
+from the eltype of `cache.abstol` and `cache.reltol`. The only exception is a
+`ForwardDiff.Dual`, which is unwrapped to its primal value.
 
 # Interface rules
 

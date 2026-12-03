@@ -44,6 +44,25 @@ function LinearSolve.update_tolerances_internal!(
     return nothing
 end
 
+# A number wrapper that `SciMLBase.value` would reduce to `value`, dropping `payload`.
+struct TaggedTol <: Real
+    value::Float64
+    payload::Symbol
+end
+SciMLBase.value(x::TaggedTol) = x.value
+Base.Float32(x::TaggedTol) = Float32(x.value)
+
+# An algorithm whose backend records the tolerances its hook receives.
+struct TaggedTolAlg <: LinearSolve.SciMLLinearSolveAlgorithm end
+LinearSolve.needs_concrete_A(::TaggedTolAlg) = true
+LinearSolve.init_cacheval(::TaggedTolAlg, args...) = Any[]
+function LinearSolve.update_tolerances_internal!(
+        cache, ::TaggedTolAlg, abstol::Nothing, reltol::TaggedTol
+    )
+    push!(cache.cacheval, (abstol, reltol))
+    return nothing
+end
+
 struct IdentityOperator{T} <: AbstractMatrix{T}
     n::Int
 end
@@ -241,6 +260,16 @@ end
     @test cache.cacheval.abstol === 1.0e-9
     @test cache.cacheval.reltol === nothing
     @test cache.reltol === 1.0f-5
+end
+
+@testset "update_tolerances! passes non-AD number wrappers to the hook unchanged" begin
+    prob = LinearProblem(rand(Float32, 4, 4), rand(Float32, 4))
+    cache = init(prob, TaggedTolAlg(); abstol = 1.0f-7)
+    reltol = TaggedTol(1.0e-5, :payload)
+    LinearSolve.update_tolerances!(cache; reltol)
+    @test only(cache.cacheval) === (nothing, reltol)
+    @test cache.reltol === 1.0f-5
+    @test cache.abstol === 1.0f-7
 end
 
 @testset "Missing required methods give actionable errors" begin

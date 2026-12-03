@@ -165,18 +165,14 @@ _solution_allfinite(y) = eltype(y) <: _FLOATLIKE ? all(isfinite, y) : true
     _is_generic_factorization_failure(e)
 
 Whether `e` is a wrapped factorization reporting failure by throwing
-(singular, not positive definite, a LAPACK failure, or LAPACK's
-non-finite-input `chkfinite` error), as opposed to a usage error.
+(singular, not positive definite, or a LAPACK failure), as opposed to a usage error.
 `GenericFactorization`'s `solve!` maps the former to
 `ReturnCode.Failure` and rethrows the latter.
 """
 function _is_generic_factorization_failure(e)
     e isa LinearAlgebra.SingularException && return true
     e isa LinearAlgebra.PosDefException && return true
-    e isa LinearAlgebra.LAPACKException && return true
-    e isa ArgumentError || return false
-    msg = e.msg
-    return msg isa AbstractString && occursin("Infs or NaNs", msg)
+    return e isa LinearAlgebra.LAPACKException
 end
 
 _ldiv!(x, A, b) = ldiv!(x, A, b)
@@ -2859,7 +2855,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
         A_original = needs_backup ? _copy_A_for_safety(cache) : A
 
         if cache.isfresh
-            if $isgeneric && !_matrix_allfinite(A)
+            if $isgeneric && (cache.generic_factorization_invalid || !_matrix_allfinite(A))
                 @SciMLMessage(
                     "Solver failed", cache.verbose,
                     :solver_failure
@@ -2870,8 +2866,10 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
             end
             fact = if $isgeneric
                 try
-                    do_factorization(alg, cache.A, cache.b, cache.u)
+                    work_A = cache.alias_A ? cache.A : copy(cache.A)
+                    do_factorization(alg, work_A, cache.b, cache.u)
                 catch e
+                    cache.alias_A && (cache.generic_factorization_invalid = true)
                     _is_generic_factorization_failure(e) || rethrow(e)
                     @SciMLMessage(
                         "Solver failed", cache.verbose,
@@ -2888,6 +2886,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
             # If factorization was not successful, return failure. Don't reset `isfresh`
             if _notsuccessful(fact)
+                $isgeneric && cache.alias_A && (cache.generic_factorization_invalid = true)
                 @SciMLMessage(
                     "Solver failed", cache.verbose,
                     :solver_failure

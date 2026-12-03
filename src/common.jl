@@ -303,6 +303,7 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     # never `nothing`). `true` means the user permitted overwriting `A`, which
     # also permits in-place refactorization (e.g. `lu!(A)`) after `cache.A = X`.
     alias_A::Bool
+    generic_factorization_invalid::Bool
 end
 
 # `@inline` is load-bearing: `name` must constant-propagate into the body so the
@@ -330,6 +331,7 @@ end
     if name === :A
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
+        setfield!(cache, :generic_factorization_invalid, false)
         if cache.cacheval isa DefaultLinearSolverInit
             # No `A_backup` refresh here: every algorithm the default can fall back from
             # snapshots `A` at solve time instead.
@@ -919,7 +921,7 @@ function __init(
         typeof(sensealg), typeof(sparse_reduction),
     }(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A
+        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A, false
     )
     return cache
 end
@@ -939,6 +941,7 @@ function SciMLBase.reinit!(
     isfresh |= cache.isfresh
     precsisfresh |= cache.precsisfresh
 
+    invalid = isnothing(A) && cache.generic_factorization_invalid
     A = isnothing(A) ? cache.A : A
     b = isnothing(b) ? cache.b : b
     u = isnothing(u) ? cache.u : u
@@ -947,6 +950,7 @@ function SciMLBase.reinit!(
     Pr = cache.Pr
 
     cache.A = A
+    cache.generic_factorization_invalid = invalid
     cache.b = b
     cache.u = u
     cache.p = p
@@ -1018,7 +1022,12 @@ end
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
-    cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
+    if cache.isfresh
+        setup = solve!(cache, cache.alg, args...; kwargs...)
+        if cache.isfresh && !SciMLBase.successful_retcode(setup.retcode)
+            return setup
+        end
+    end
     copyto!(cache.u, _adjoint_solve(cache, cache.b))
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success

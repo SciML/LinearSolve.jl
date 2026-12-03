@@ -1,5 +1,34 @@
 using LinearSolve, LinearAlgebra, RecursiveFactorization, SparseArrays, StaticArrays, Test
 
+@testset "Generic factorization failure recovery" begin
+    for alias_A in (false, true)
+        cache = init(
+            LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]),
+            GenericFactorization(lu!); alias = LinearAliasSpecifier(; alias_A)
+        )
+        @test solve!(cache).retcode == ReturnCode.Success
+        cache.A = ones(2, 2)
+        @test solve!(cache).retcode == ReturnCode.Failure
+        if !alias_A
+            @test cache.A == ones(2, 2)
+        end
+        @test solve!(cache).retcode == ReturnCode.Failure
+        cache.A = [4.0 2.0; 1.0 3.0]
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [-0.1, 0.7]
+    end
+    invalid = Ref(false)
+    factor = A -> invalid[] ? throw(ArgumentError("scaling settings contain Infs or NaNs")) : lu(A)
+    cache = init(LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]), GenericFactorization(factor))
+    @test solve!(cache).retcode == ReturnCode.Success
+    invalid[] = true
+    cache.A = [2.0 1.0; 1.0 3.0]
+    @test_throws ArgumentError("scaling settings contain Infs or NaNs") solve!(cache)
+    cache.A = [NaN 1.0; 1.0 3.0]
+    @test solve!(cache).retcode == ReturnCode.Failure
+end
+
 alglist = (
     LUFactorization,
     QRFactorization,

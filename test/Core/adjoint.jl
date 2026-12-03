@@ -21,6 +21,22 @@ n = 4
 A = rand(n, n);
 b1 = rand(n);
 
+@testset "Adjoint setup failure and recovery" begin
+    for (alg, bad) in (
+            (GenericFactorization(lu), ones(2, 2)),
+            (LUFactorization(), [NaN 1.0; 1.0 3.0]),
+        )
+        cache = init(LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]), alg)
+        @test solve!(cache).retcode == ReturnCode.Success
+        cache.A = bad
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        cache.A = [4.0 2.0; 1.0 3.0]
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.1, 0.6]
+    end
+end
+
 @testset "Adjoint factorization cache dispatch follows the solver" begin
     factorization = lu(copy(A))
     @test LinearSolve._cache_factorization(LUFactorization(), factorization) ===

@@ -1043,7 +1043,8 @@ Julia's built in `qr`. Equivalent to calling `qr!(A, pivot)` (or `qr(A, pivot)` 
   - `inplace`: whether to factorize with `qr!`, overwriting `A`, rather than the
     copying `qr`. Only affects mutable CPU matrices; `Symmetric` wrappers, sparse CSC,
     GPU arrays and immutable matrices always use the out-of-place `qr`. Defaults to
-    `true`.
+    `true`. `Tridiagonal`, `SymTridiagonal`, and `Bidiagonal` use a copying
+    factorization.
 
 The struct also carries a `blocksize` field (set to `16` by both constructors) that is
 not read by any solver path; it is kept for structural compatibility only.
@@ -1069,6 +1070,12 @@ function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = 
     return QRFactorization(pivot, 16, inplace)
 end
 
+# `qr!` stores the Householder reflectors in `A`, which these wrappers have no room
+# for (e.g. outside the band of a `Tridiagonal`), and `qr` copies them into
+# `similar(A)`, a `SparseMatrixCSC` when the bands are sparse vectors. So
+# `QRFactorization` factors a dense `Matrix` copy of them.
+const _QR_DENSE_COPY_TYPES = Union{Tridiagonal, SymTridiagonal, Bidiagonal}
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
     if ArrayInterface.can_setindex(typeof(A))
@@ -1086,6 +1093,8 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = MinNormQR(qr(copy(transpose(A))))
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
+        elseif A isa _QR_DENSE_COPY_TYPES
+            fact = qr(Matrix(A), alg.pivot)
         elseif A isa MMatrix && !alg.inplace
             fact = qr!(copy(A), alg.pivot)
         elseif alg.inplace && !(A isa Symmetric)
@@ -1123,6 +1132,14 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     return qr(convert(AbstractMatrix, A), alg.pivot)
+end
+
+function init_cacheval(
+        alg::QRFactorization, A::_QR_DENSE_COPY_TYPES, b, u,
+        Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
 const PREALLOCATED_QR_ColumnNorm = ArrayInterface.qr_instance(rand(1, 1), ColumnNorm())
@@ -2789,7 +2806,7 @@ function _factorize_cache(alg::QRFactorization, cache)
     A = cache.A
     if alg.inplace && !cache.alias_A && A isa AbstractMatrix &&
             ArrayInterface.can_setindex(typeof(A)) &&
-            !(A isa Union{GPUArraysCore.AnyGPUArray, Symmetric}) &&
+            !(A isa Union{GPUArraysCore.AnyGPUArray, Symmetric, _QR_DENSE_COPY_TYPES}) &&
             !is_cusparse(A) && !issparsematrixcsc(A)
         A = _typed_copy(A)
     end

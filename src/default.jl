@@ -199,7 +199,6 @@ end
 
 function SciMLBase.solve!(cache::LinearCache, alg::StaticLUWithSVDFallback; kwargs...)
     (; A, b, u, cacheval) = cache
-    _check_static_rhs_dimensions(A, b)
     if cache.isfresh
         A = convert(AbstractMatrix, A)
         F = lu(_static_lu_matrix(A, b); check = false)

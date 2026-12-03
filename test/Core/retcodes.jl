@@ -400,7 +400,11 @@ end
     end
 
     @testset "Non-aliased replacement matrices" begin
-        for make_A in (identity, MMatrix{2, 2}), alg in (GenericLUFactorization(), QRFactorization())
+        for (make_A, alg) in (
+                (identity, GenericLUFactorization()),
+                (MMatrix{2, 2}, GenericLUFactorization()),
+                (MMatrix{2, 2}, QRFactorization()),
+            )
             A = make_A([1.0 0; 0 2])
             prob = LinearProblem(A, MVector(3.0, 8.0))
             cache = init(prob, alg; alias = LinearAliasSpecifier(alias_A = false))
@@ -513,6 +517,54 @@ end
         end
     end
 
+    @testset "Batched RHS refresh dimensions" begin
+        A0 = [2.0 0.0; 0.0 4.0]
+        for A in (MMatrix{2, 2}(A0), SMatrix{2, 2}(A0)),
+                alg in (nothing, LUFactorization(), GenericLUFactorization())
+
+            cache = init(LinearProblem(A, [2.0 6.0; 4.0 8.0]), alg)
+            @test solve!(cache).u ≈ [1 3; 1 2]
+            for bad in ([10.0; 12.0;;], [1.0 2.0; 3.0 4.0; 5.0 6.0])
+                cache.b = bad
+                @test_throws DimensionMismatch solve!(cache)
+            end
+            cache.b = [10.0 14.0; 12.0 20.0]
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [5 7; 3 5]
+        end
+    end
+
+    @testset "Rectangular minimum-norm defaults" begin
+        for (A, b, expected) in (
+                (MMatrix{3, 2, Float16}([1 2; 2 4; 3 6]), [1, 2, 3], [1, 2] / 5),
+                (MMatrix{2, 3, Float16}([1 2 3; 2 4 6]), [1, 2], [1, 2, 3] / 14),
+            )
+            m, n = size(A)
+            for VecT in (SVector, MVector)
+                prob = LinearProblem(A, VecT{m, Float16}(b))
+                for sol in (solve(prob), solve!(init(prob)))
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u isa VecT{n, Float16}
+                    @test norm(Float64.(sol.u) - expected, Inf) <= eps(Float16)
+                end
+            end
+        end
+    end
+
+    @testset "Singular Float16 default with ordinary RHS" begin
+        prob = LinearProblem(MMatrix{2, 2, Float16}(1, 0, 2, 0), [1.0, 2.0])
+        cache = init(prob)
+        for sol in (solve(prob), solve!(cache))
+            @test sol.retcode == ReturnCode.Success
+            @test norm(sol.u - [0.2, 0.4], Inf) <= eps(Float16)
+        end
+        cache.b = [-2.0, 7.0]
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test norm(sol.u - [-0.4, -0.8], Inf) <= eps(Float16)
+    end
+
     @testset "Cached SMatrix with MVector RHS" begin
         A0 = [
             4.0 1.0 0.0 2.0
@@ -608,11 +660,13 @@ end
         for (A_raw, b_raw, expected) in (
                     (tall_A, tall_b, tall_expected),
                     (wide_A, wide_b, wide_expected),
-                ), (MatT, VecT) in ((SMatrix, SVector), (MMatrix, MVector))
+                ), (MatT, VecT) in ((SMatrix, SVector), (MMatrix, MVector)),
+                (T, tol) in ((Float64, 1.0e-13), (Float16, eps(Float16)))
+
             m, n = size(A_raw)
-            A = MatT{m, n}(A_raw)
-            b = VecT{m}(b_raw)
-            ExpectedVecT = VecT{n, Float64}
+            A = MatT{m, n, T}(A_raw)
+            b = VecT{m, T}(b_raw)
+            ExpectedVecT = VecT{n, T}
             prob = LinearProblem(A, b)
             for alg in (
                     SVDFactorization(),
@@ -623,13 +677,13 @@ end
                 sol = solve(prob, alg)
                 @test sol.retcode == ReturnCode.Success
                 @test sol.u isa ExpectedVecT
-                @test norm(sol.u - expected, Inf) < 1.0e-13
+                @test norm(Float64.(sol.u) - expected, Inf) < tol
 
                 cache = init(prob, alg)
                 solc = solve!(cache)
                 @test solc.retcode == ReturnCode.Success
                 @test solc.u isa ExpectedVecT
-                @test norm(solc.u - expected, Inf) < 1.0e-13
+                @test norm(Float64.(solc.u) - expected, Inf) < tol
                 @test size(cache.cacheval.U) == (alg.full ? (m, m) : (m, min(m, n)))
                 @test size(cache.cacheval.Vt) == (alg.full ? (n, n) : (min(m, n), n))
             end

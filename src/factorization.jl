@@ -1383,12 +1383,16 @@ SVDFactorization() = SVDFactorization(false, nothing)
 
 _use_static_svd(alg::SVDFactorization, b) = b isa StaticArray && !alg.full && alg.alg === nothing
 
+function _static_svd(alg::SVDFactorization, A, b)
+    _use_static_svd(alg, b) && return svd(A)
+    # Non-mutating `svd` promotes element types LAPACK does not support, such as `Float16`.
+    alg.alg === nothing && return svd(Matrix(A); full = alg.full)
+    return svd(Matrix(A); full = alg.full, alg = alg.alg)
+end
+
 function do_factorization(alg::SVDFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
-    if A isa StaticArray
-        _use_static_svd(alg, b) && return svd(A)
-        A = Matrix(A)
-    end
+    A isa StaticArray && return _static_svd(alg, A, b)
     return if ArrayInterface.can_setindex(typeof(A))
         if alg.alg === nothing
             return svd!(A; full = alg.full)
@@ -1411,10 +1415,7 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     A = convert(AbstractMatrix, A)
-    if A isa StaticArray && !_use_static_svd(alg, b)
-        A = Matrix(A)
-    end
-    return ArrayInterface.svd_instance(A)
+    return A isa StaticArray ? _static_svd(alg, A, b) : ArrayInterface.svd_instance(A)
 end
 
 const PREALLOCATED_SVD = ArrayInterface.svd_instance(rand(1, 1))
@@ -2806,10 +2807,8 @@ end
 _factorize_cache(alg, cache) = do_factorization(alg, cache.A, cache.b, cache.u)
 function _factorize_cache(alg::QRFactorization, cache)
     A = cache.A
-    if alg.inplace && !cache.alias_A && A isa AbstractMatrix &&
-            ArrayInterface.can_setindex(typeof(A)) &&
-            !(A isa Union{GPUArraysCore.AnyGPUArray, Symmetric, _QR_DENSE_COPY_TYPES}) &&
-            !is_cusparse(A) && !issparsematrixcsc(A)
+    if alg.inplace && !cache.alias_A && A isa StaticArray &&
+            ArrayInterface.can_setindex(typeof(A))
         A = _typed_copy(A)
     end
     return do_factorization(alg, A, cache.b, cache.u)

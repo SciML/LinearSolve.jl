@@ -550,27 +550,6 @@ end
     return (verbose_spec, verbose)
 end
 
-"""
-    __init_u0_from_Ab(A, b)
-
-Initialize the solution vector `u0` with appropriate size and type based on the 
-matrix `A` and right-hand side `b`. The solution vector is allocated with the 
-same element type as `b` and sized to match the number of columns in `A`.
-
-## Arguments
-- `A`: The matrix operator (determines solution vector size)
-- `b`: The right-hand side vector (determines element type)
-
-## Returns
-A zero-initialized vector of size `(size(A, 2),)` with element type matching `b`.
-For a matrix (batched) right-hand side `b` of size `(size(A, 1), k)`, returns a
-zero-initialized matrix of size `(size(A, 2), k)` so that each column of `u0`
-corresponds to a column of `b`.
-
-## Specializations
-- For static matrices (`SMatrix`): Returns a static vector (`SVector`)
-- For regular matrices: Returns a similar vector to `b` with appropriate size
-"""
 function _static_sol_eltype(::Type{Ta}, ::Type{Tb}) where {Ta, Tb}
     if isconcretetype(Ta) && isconcretetype(Tb)
         return typeof(oneunit(Tb) / oneunit(Ta))
@@ -628,6 +607,41 @@ end
 end
 _check_static_rhs_dimensions(A, b) = nothing
 
+@inline function _check_static_solution_dimensions(A::AbstractMatrix, b::AbstractMatrix, u)
+    size(u) == (size(A, 2), size(b, 2)) || throw(
+        DimensionMismatch(
+            "solution buffer has size $(size(u)) but `A` and `b` require $((size(A, 2), size(b, 2)))"
+        )
+    )
+    return nothing
+end
+_check_static_solution_dimensions(A, b, u) = nothing
+
+"""
+    __init_u0_from_Ab(A, b)
+
+Initialize the solution vector `u0` with appropriate size and type based on the
+matrix `A` and right-hand side `b`. The solution vector is sized to match the number
+of columns in `A`. Its element type is that of `b`, except that a static `A`
+(`SMatrix` or `MMatrix`) promotes the element types of `A` and `b`.
+
+## Arguments
+- `A`: The matrix operator (determines solution vector size)
+- `b`: The right-hand side vector (determines storage and element type)
+
+## Returns
+A zero-initialized vector of size `(size(A, 2),)`.
+For a matrix (batched) right-hand side `b` of size `(size(A, 1), k)`, returns a
+zero-initialized matrix of size `(size(A, 2), k)` so that each column of `u0`
+corresponds to a column of `b`.
+
+## Specializations
+- For static matrices with a static `b`: Returns static storage, or an `Array` when
+  mutable static storage cannot hold the promoted element type
+- For static matrices with an ordinary `b`: Returns an `SVector` for a vector `b` and an
+  `SMatrix` `A`, otherwise an array similar to `b`
+- For regular matrices: Returns a similar vector to `b` with appropriate size
+"""
 function __init_u0_from_Ab(A, b)
     u0 = similar(b, size(A, 2))
     fill!(u0, false)
@@ -1107,6 +1121,10 @@ solution is written into `cache.u` as usual.
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
+    if cache.A isa StaticArray || cache.b isa StaticArray
+        _check_static_rhs_dimensions(cache.A, cache.b)
+        _check_static_solution_dimensions(cache.A, cache.b, cache.u)
+    end
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
@@ -1143,7 +1161,8 @@ function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where 
     u, ok = __static_gesv_ldiv(A, b)
     return ok ? u : svd(A) \ b
 end
-__static_default_ldiv(A, b) = A \ b
+__static_default_ldiv(A, b) =
+    A isa MMatrix ? _materialize_static_solution(A, b, svd(A) \ b) : A \ b
 
 function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     if A isa SMatrix && N <= 3

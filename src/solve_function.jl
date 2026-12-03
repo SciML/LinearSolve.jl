@@ -45,7 +45,16 @@ struct LinearSolveFunction{F} <: AbstractSolveFunction
     solve_func::F
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::LinearSolveFunction,
+        args...; kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg, args...; kwargs...)
+end
+_checks_solve_problem_sizes(::LinearSolveFunction) = true
+
+function _solve_checked!(
         cache::LinearCache, alg::LinearSolveFunction,
         args...; kwargs...
     )
@@ -110,8 +119,15 @@ struct DirectLdiv!{cache} <: AbstractSolveFunction
     end
 end
 
+_checks_solve_problem_sizes(::DirectLdiv!) = true
+
 # Default solve! for non-caching or matrix types that don't need caching
-function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg, args...; kwargs...)
+end
+
+function _solve_checked!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
     (; A, b, u) = cache
     ldiv!(u, A, b)
     return SciMLBase.build_linear_solution(
@@ -122,7 +138,12 @@ end
 
 # For caching DirectLdiv! with general matrices, just use regular ldiv!
 # (caching is only needed for specific matrix types like Tridiagonal)
-function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{true}, args...; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{true}, args...; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg, args...; kwargs...)
+end
+
+function _solve_checked!(cache::LinearCache, alg::DirectLdiv!{true}, args...; kwargs...)
     (; A, b, u) = cache
     ldiv!(u, A, b)
     return SciMLBase.build_linear_solution(
@@ -154,7 +175,15 @@ function init_cacheval(
     return copy(A)
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache{<:Tridiagonal}, alg::DirectLdiv!{true},
+        args...; kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg, args...; kwargs...)
+end
+
+function _solve_checked!(
         cache::LinearCache{<:Tridiagonal}, alg::DirectLdiv!{true},
         args...; kwargs...
     )
@@ -171,7 +200,15 @@ function SciMLBase.solve!(
     )
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache{<:SymTridiagonal}, alg::DirectLdiv!{true},
+        args...; kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg, args...; kwargs...)
+end
+
+function _solve_checked!(
         cache::LinearCache{<:SymTridiagonal}, alg::DirectLdiv!{true},
         args...; kwargs...
     )

@@ -612,9 +612,11 @@ function SciMLBase.solve!(
         args...; assump::OperatorAssumptions = OperatorAssumptions(),
         kwargs...
     )
+    _check_solve_problem_sizes(cache, false)
     (; A, b) = cache
     return SciMLBase.solve!(cache, defaultalg(A, b, assump), args...; kwargs...)
 end
+_checks_solve_problem_sizes(::Nothing) = true
 
 function init_cacheval(
         alg::Nothing, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol,
@@ -1078,7 +1080,18 @@ end
 #
 # with one branch per DefaultAlgorithmChoice, so each branch calls solve! on a
 # concrete algorithm type instead of going through a Symbol-to-algorithm lookup.
-@generated function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::DefaultLinearSolver,
+        args...;
+        assump::OperatorAssumptions = OperatorAssumptions(),
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg, args...; assump, kwargs...)
+end
+_checks_solve_problem_sizes(::DefaultLinearSolver) = true
+
+@generated function _solve_checked!(
         cache::LinearCache, alg::DefaultLinearSolver,
         args...;
         assump::OperatorAssumptions = OperatorAssumptions(),

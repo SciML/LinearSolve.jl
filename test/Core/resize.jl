@@ -226,4 +226,36 @@ using LinearSolve, LinearAlgebra, Test
             @test solve!(cache).u ≈ expected
         end
     end
+
+    @testset "in-place resize retires resize_state for subsequent staging" begin
+        for alg in (LUFactorization(), nothing), explicit_solve in (false, true)
+            A3 = rand(3, 3) + 5I
+            b3 = rand(3)
+            cache = init(LinearProblem(copy(A3), copy(b3)), alg)
+            @test solve!(cache).retcode == ReturnCode.Success
+
+            resize!(cache, 5)
+            b5 = rand(5)
+            resize!(cache.b, 5)
+            cache.b .= b5
+            resize!(cache.u, 5)
+            A5 = rand(5, 5) + 5I
+            expected5 = A5 \ b5
+            cache.A = A5
+            sol5 = explicit_solve ? solve!(cache, cache.alg) : solve!(cache)
+            @test sol5.retcode == ReturnCode.Success
+            @test sol5.u ≈ expected5
+            @test getfield(cache, :resize_state) == 0
+
+            A4 = rand(4, 4) + 5I
+            b4 = rand(4)
+            expected4 = A4 \ b4
+            cache.A = A4
+            cache.b = b4
+            cache.u = zeros(4)
+            sol4 = explicit_solve ? solve!(cache, cache.alg) : solve!(cache)
+            @test sol4.retcode == ReturnCode.Success
+            @test sol4.u ≈ expected4
+        end
+    end
 end

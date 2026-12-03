@@ -123,8 +123,27 @@ function _check_hypre_problem_layout(A, b, u; collective::Bool = false)
     return nothing
 end
 
-LinearSolve._check_solve_problem_sizes(cache::LinearCacheHYPRE, ::Bool) =
+function _hypre_global_size(A::HYPREMatrix)
+    local_rows = max(0, Int(A.iupper - A.ilower + 1))
+    local_cols = max(0, Int(A.jupper - A.jlower + 1))
+    if is_distributed_comm(A.comm)
+        return (
+            MPI.Allreduce(local_rows, +, A.comm),
+            MPI.Allreduce(local_cols, +, A.comm),
+        )
+    end
+    return (local_rows, local_cols)
+end
+
+function LinearSolve._check_solve_problem_sizes(cache::LinearCacheHYPRE, ::Bool)
     _check_hypre_problem_layout(cache.A, cache.b, cache.u)
+    resize_state = getfield(cache, :resize_state)
+    if resize_state != 0 &&
+            LinearSolve._resize_rows(resize_state) == first(LinearSolve._cache_problem_size(cache))
+        setfield!(cache, :resize_state, 0)
+    end
+    return nothing
+end
 
 function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbol, x)
     # A distributed HYPRE wrapper only knows its local range. Reassigning the
@@ -135,13 +154,27 @@ function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbo
         _hypre_matrix_layout(x) == _hypre_matrix_layout(old_A) || throw(
             DimensionMismatch("`cache.A` must keep the current HYPRE matrix layout.")
         )
-        getfield(cache, :resize_state) == 0 && return nothing
+        resize_rows = LinearSolve._resize_rows(getfield(cache, :resize_state))
+        if resize_rows !== nothing
+            rows = first(LinearSolve._cache_problem_size(cache))
+            rows == resize_rows || throw(
+                DimensionMismatch("`cache.A` must have $resize_rows rows after resize!, got $rows.")
+            )
+        end
+        return nothing
     elseif name === :b && x isa HYPREVector
         old_b = getfield(cache, :b)
         _hypre_vector_layout(x) == _hypre_vector_layout(old_b) || throw(
             DimensionMismatch("`cache.b` must keep the current HYPRE vector layout.")
         )
-        getfield(cache, :resize_state) == 0 && return nothing
+        resize_rows = LinearSolve._resize_rows(getfield(cache, :resize_state))
+        if resize_rows !== nothing
+            rows = first(LinearSolve._cache_problem_size(cache))
+            rows == resize_rows || throw(
+                DimensionMismatch("`cache.b` must have $resize_rows rows after resize!, got $rows.")
+            )
+        end
+        return nothing
     end
     if getfield(cache, :resize_state) == 0
         if name === :A
@@ -211,6 +244,12 @@ function LinearSolve._setproperty!(
     check_size && _check_hypre_cache_assignment_size(cache, name, original_x)
     x = LinearSolve._prepare_cache_assignment(cache, name, x)
     if name === :A
+        if getfield(cache, :resize_state) == 0
+            old_A = getfield(cache, :A)
+            _hypre_matrix_layout(x) == _hypre_matrix_layout(old_A) || throw(
+                DimensionMismatch("`cache.A` must keep the current HYPRE matrix layout.")
+            )
+        end
         cache.cacheval.isfresh_A = true
         setfield!(cache, :isfresh, true)
         result = setfield!(cache, name, x)
@@ -219,12 +258,30 @@ function LinearSolve._setproperty!(
         LinearSolve._complete_cache_resize!(cache, name, original_x, new_problem_size)
         return result
     elseif name === :b
+        if getfield(cache, :resize_state) == 0
+            old_A = getfield(cache, :A)
+            (
+                (old_A.ilower, old_A.iupper) == (x.ilower, x.iupper) &&
+                    _compatible_hypre_comms(old_A.comm, x.comm)
+            ) || throw(
+                DimensionMismatch("HYPRE inputs must share a communicator and compatible owned ranges.")
+            )
+        end
         cache.cacheval.isfresh_b = true
         setfield!(cache, :isfresh, true)
         result = setfield!(cache, name, x)
         LinearSolve._complete_cache_resize!(cache, name, original_x, nothing)
         return result
     elseif name === :u
+        if getfield(cache, :resize_state) == 0
+            old_A = getfield(cache, :A)
+            (
+                (old_A.jlower, old_A.jupper) == (x.ilower, x.iupper) &&
+                    _compatible_hypre_comms(old_A.comm, x.comm)
+            ) || throw(
+                DimensionMismatch("HYPRE inputs must share a communicator and compatible owned ranges.")
+            )
+        end
         cache.cacheval.isfresh_u = true
         setfield!(cache, :isfresh, true)
         return setfield!(cache, name, x)
@@ -266,14 +323,17 @@ function SciMLBase.init(
         kwargs...
     )
     (; A, b, u0, p) = prob
-    if !(A isa HYPREMatrix || b isa HYPREVector)
-        LinearSolve._check_linear_problem_sizes(A, b)
-    end
-    problem_size = if A isa HYPREMatrix && !(b isa HYPREVector)
-        n = LinearSolve._problem_rows(b)
-        (n, n)
+    if A isa HYPREMatrix
+        problem_size = _hypre_global_size(A)
+        if !(b isa HYPREVector)
+            actual_rows = LinearSolve._problem_rows(b)
+            actual_rows == first(problem_size) || throw(
+                DimensionMismatch("`A` has $(first(problem_size)) rows, but `b` has $actual_rows rows.")
+            )
+        end
     else
-        LinearSolve._problem_size(A)
+        b isa HYPREVector || LinearSolve._check_linear_problem_sizes(A, b)
+        problem_size = LinearSolve._problem_size(A)
     end
 
     if haskey(kwargs, :alias_A) || haskey(kwargs, :alias_b)
@@ -448,7 +508,13 @@ function create_solver(alg::HYPREAlgorithm, cache::LinearCache)
 end
 
 # TODO: How are args... and kwargs... supposed to be used here?
-function SciMLBase.solve!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg, args...; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::HYPREAlgorithm) = true
+
+function LinearSolve._solve_checked!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
     # It is possible to reach here without HYPRE.Init() being called if HYPRE structures are
     # only to be created here internally (i.e. when cache.A::SparseMatrixCSC and not a
     # ::HYPREMatrix created externally by the user). Be nice to the user and call it :)

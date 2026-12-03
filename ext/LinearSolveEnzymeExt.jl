@@ -762,6 +762,7 @@ function EnzymeRules.augmented_primal(
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
+    old_resize_state = getfield(linsolve.val, :resize_state)
     res = func.val(linsolve.val; kwargs...)
 
     dres = if EnzymeRules.width(config) == 1
@@ -810,7 +811,7 @@ function EnzymeRules.augmented_primal(
 
     # No copy: the `setproperty!` rules above rewind the cache as the tape unwinds, so by
     # the time this solve's reverse runs the live cache is back to what this solve saw.
-    cache = (copy(res.u), resvals, linsolve.val, dAs, dbs)
+    cache = (copy(res.u), resvals, linsolve.val, dAs, dbs, old_resize_state)
 
     _res = EnzymeRules.needs_primal(config) ? res : nothing
     _dres = EnzymeRules.needs_shadow(config) ? dres : nothing
@@ -823,7 +824,7 @@ function EnzymeRules.reverse(
         ::Type{RT}, cache, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
-    y, dys, _linsolve, dAs, dbs = cache
+    y, dys, _linsolve, dAs, dbs, old_resize_state = cache
 
     @assert !(linsolve isa Const)
     @assert !(linsolve isa Active)
@@ -856,6 +857,7 @@ function EnzymeRules.reverse(
         dy .= eltype(dy)(0)
     end
 
+    setfield!(_linsolve, :resize_state, old_resize_state)
     return (nothing,)
 end
 

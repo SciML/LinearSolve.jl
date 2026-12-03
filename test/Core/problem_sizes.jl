@@ -3,32 +3,53 @@ using RecursiveFactorization
 
 matrix_for(alg, n, m = n) = alg isa KLUFactorization ? sparse(rand(n, m)) : rand(n, m)
 
-function check_bad_b_rejection(alg, A, b, n)
+function check_bad_b_rejection(alg, A, b, n; explicit_alg::Bool = false)
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
     old_u = cache.u
+    old_u_vals = copy(old_u)
     old_isfresh = cache.isfresh
     bad_b = rand(n)
     cache.b = bad_b
-    @test_throws DimensionMismatch solve!(cache)
+    @test_throws DimensionMismatch (explicit_alg ? solve!(cache, cache.alg) : solve!(cache))
     @test cache.b === bad_b
     @test cache.u === old_u
+    @test cache.u == old_u_vals
     @test cache.isfresh === old_isfresh
+    cache.b = copy(b)
+    sol = explicit_alg ? solve!(cache, cache.alg) : solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ Matrix(A) \ b
     return nothing
 end
 
-function check_bad_A_rejection(alg, A, b, bad_A)
+function check_bad_A_rejection(alg, A, b, bad_A; explicit_alg::Bool = false)
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
     old_b = cache.b
     old_u = cache.u
+    old_u_vals = copy(old_u)
     cache.A = bad_A
-    @test_throws DimensionMismatch solve!(cache)
+    @test_throws DimensionMismatch (explicit_alg ? solve!(cache, cache.alg) : solve!(cache))
     @test cache.A === bad_A
     @test cache.b === old_b
     @test cache.u === old_u
+    @test cache.u == old_u_vals
     @test cache.isfresh
+    cache.A = copy(A)
+    sol = explicit_alg ? solve!(cache, cache.alg) : solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ Matrix(A) \ b
     return nothing
+end
+
+function explicit_solve_allocations(cache, Awork, A)
+    copyto!(Awork, A)
+    cache.A = Awork
+    solve!(cache, cache.alg)
+    copyto!(Awork, A)
+    cache.A = Awork
+    return @allocated solve!(cache, cache.alg)
 end
 
 @testset "Linear problem and cache dimensions" begin
@@ -47,11 +68,13 @@ end
             @test_throws DimensionMismatch init(LinearProblem(AA, rand(11)), alg)
             @test_throws DimensionMismatch init(LinearProblem(AA, rand(9, 2)), alg)
 
-            check_bad_b_rejection(alg, AA, b, 9)
-            check_bad_b_rejection(alg, AA, b, 11)
-            check_bad_A_rejection(alg, AA, b, matrix_for(alg, 12))
-            check_bad_A_rejection(alg, AA, b, matrix_for(alg, 9))
-            check_bad_A_rejection(alg, AA, b, matrix_for(alg, 10, 11))
+            for explicit_alg in (false, true)
+                check_bad_b_rejection(alg, AA, b, 9; explicit_alg)
+                check_bad_b_rejection(alg, AA, b, 11; explicit_alg)
+                check_bad_A_rejection(alg, AA, b, matrix_for(alg, 12); explicit_alg)
+                check_bad_A_rejection(alg, AA, b, matrix_for(alg, 9); explicit_alg)
+                check_bad_A_rejection(alg, AA, b, matrix_for(alg, 10, 11); explicit_alg)
+            end
 
             cache = init(LinearProblem(AA, b), alg)
             cache.A = copy(AA)
@@ -178,5 +201,20 @@ end
         @test_throws DimensionMismatch (cache.A = SMatrix{12, 12}(rand(12, 12)))
         @test size(cache.b) == (10,)
         @test size(cache.A) == (10, 10)
+    end
+
+    @testset "warm explicit-algorithm solve! allocations" begin
+        A2 = rand(rng, 10, 10) + 10I
+        for alg in (nothing, LUFactorization(), GenericLUFactorization())
+            cache = init(
+                LinearProblem(copy(A), copy(b)), alg;
+                alias = LinearAliasSpecifier(alias_A = true)
+            )
+            alloc = explicit_solve_allocations(cache, cache.A, A2)
+            if VERSION >= v"1.12"
+                @test alloc == 0
+            end
+            @test cache.u ≈ A2 \ b
+        end
     end
 end

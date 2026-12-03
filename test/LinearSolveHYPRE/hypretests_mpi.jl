@@ -112,6 +112,48 @@ end
     @test_throws DimensionMismatch init(LinearProblem{true}(julia_A, shifted_b), alg)
 end
 
+@testset "native HYPRE init accepts replicated RHS updates" begin
+    r_lower, r_upper = rank == 0 ? (1, 2) : (3, 4)
+    A_nat = HYPREMatrix(comm, r_lower, r_upper)
+    b_nat = HYPREVector(comm, r_lower, r_upper)
+    assembler = HYPRE.start_assemble!(A_nat, b_nat)
+    for idx in r_lower:r_upper
+        HYPRE.assemble!(assembler, [idx], fill(2.0, 1, 1), fill(4.0, 1))
+    end
+    HYPRE.finish_assemble!(assembler)
+
+    alg_nat = HYPREAlgorithm(HYPRE.PCG; comm = comm)
+    cache_nat = init(LinearProblem(A_nat, b_nat), alg_nat)
+    sol0 = solve!(cache_nat)
+    @test sol0.retcode == SciMLBase.ReturnCode.Success
+    nat_local = Vector{Float64}(undef, 2)
+    copy!(nat_local, sol0.u)
+    @test nat_local ≈ fill(2.0, 2)
+
+    cache_nat.b = fill(12.0, 4)
+    sol1 = solve!(cache_nat)
+    @test sol1.retcode == SciMLBase.ReturnCode.Success
+    copy!(nat_local, sol1.u)
+    @test nat_local ≈ fill(6.0, 2)
+
+    SciMLBase.reinit!(cache_nat; b = fill(16.0, 4))
+    sol2 = solve!(cache_nat)
+    @test sol2.retcode == SciMLBase.ReturnCode.Success
+    copy!(nat_local, sol2.u)
+    @test nat_local ≈ fill(8.0, 2)
+
+    @test_throws DimensionMismatch (cache_nat.b = fill(12.0, 5))
+    @test_throws DimensionMismatch (cache_nat.b = fill(12.0, 2))
+    @test_throws DimensionMismatch SciMLBase.reinit!(cache_nat; b = fill(12.0, 5))
+    @test_throws DimensionMismatch SciMLBase.reinit!(cache_nat; b = fill(12.0, 2))
+
+    cache_nat.u = zeros(4)
+    sol3 = solve!(cache_nat)
+    @test sol3.retcode == SciMLBase.ReturnCode.Success
+    copy!(nat_local, sol3.u)
+    @test nat_local ≈ fill(8.0, 2)
+end
+
 A_julia, b_julia = get_julia_system(1.0)
 alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
 prob = LinearProblem(A_julia, b_julia)

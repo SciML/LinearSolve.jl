@@ -1074,3 +1074,75 @@ end
         @test ForwardDiff.jacobian(grown, q0) ≈ ForwardDiff.jacobian(dense_u, q0) rtol = 1.0e-8
     end
 end
+
+@testset "DualLinearCache rejects mismatched assignments and reinit! before mutating buffers" begin
+    d2(v, p1, p2) = ForwardDiff.Dual{Nothing}(v, p1, p2)
+    D = typeof(d2(0.0, 0.0, 0.0))
+    A = [
+        d2(2.0, 1.0, 0.0) d2(0.0, 0.0, 0.0) d2(0.0, 0.0, 0.0)
+        d2(0.0, 0.0, 0.0) d2(2.0, 0.0, 1.0) d2(0.0, 0.0, 0.0)
+        d2(0.0, 0.0, 0.0) d2(0.0, 0.0, 0.0) d2(2.0, 1.0, 1.0)
+    ]
+    b = [d2(4.0, 1.0, 0.0), d2(4.0, 0.0, 1.0), d2(4.0, 1.0, 1.0)]
+    expected = A \ b
+
+    for alg in (LUFactorization(), GenericLUFactorization())
+        @testset "$(nameof(typeof(alg)))" begin
+            cache = init(LinearProblem(copy(A), copy(b)), alg)
+            @test dual_isapprox(solve!(cache).u, expected; rtol = 1.0e-10)
+
+            lc = getfield(cache, :linear_cache)
+            dlc = getfield(cache, :dual_linear_cache)
+            old_dual_A, old_dual_b, old_dual_u = cache.A, cache.b, cache.u
+            old_A_vals, old_b_vals, old_u_vals = copy(old_dual_A), copy(old_dual_b), copy(old_dual_u)
+            old_primal_A, old_primal_b, old_primal_u = copy(lc.A), copy(lc.b), copy(lc.u)
+            old_pA = copy(getfield(cache, :partials_A))
+            old_pb = copy(getfield(cache, :partials_b))
+            old_pu = copy(getfield(cache, :partials_u))
+            old_isfresh = lc.isfresh
+            old_dlc_state = dlc === nothing ? nothing : (copy(dlc.A), copy(dlc.b), copy(dlc.u))
+
+            bad_short_b = [d2(100.0, 5.0, 6.0), d2(100.0, 7.0, 8.0)]
+            bad_long_b = vcat(b, d2(9.0, 1.0, 1.0))
+            bad_short_A = A[1:2, 1:2]
+            bad_long_A = zeros(D, 4, 4)
+            bad_rect_A = A[1:2, :]
+            bad_short_u = old_u_vals[1:2]
+            bad_long_u = vcat(old_u_vals, d2(0.0, 0.0, 0.0))
+
+            invalid_ops = (
+                () -> (cache.b = bad_short_b),
+                () -> (cache.b = bad_long_b),
+                () -> (cache.A = bad_short_A),
+                () -> (cache.A = bad_long_A),
+                () -> (cache.A = bad_rect_A),
+                () -> (cache.u = bad_short_u),
+                () -> (cache.u = bad_long_u),
+                () -> reinit!(cache; A = copy(A) .* 1.5, b = bad_short_b),
+                () -> reinit!(cache; A = copy(A) .* 1.5, b = bad_long_b),
+                () -> reinit!(cache; A = bad_short_A, b = copy(b) .* 2.0),
+                () -> reinit!(cache; A = copy(A) .* 1.5, b = copy(b) .* 2.0, u = bad_short_u),
+            )
+            for op in invalid_ops
+                @test_throws DimensionMismatch op()
+                @test cache.A === old_dual_A && cache.A == old_A_vals
+                @test cache.b === old_dual_b && cache.b == old_b_vals
+                @test cache.u === old_dual_u && cache.u == old_u_vals
+                @test lc.A == old_primal_A
+                @test lc.b == old_primal_b
+                @test lc.u == old_primal_u
+                @test getfield(cache, :partials_A) == old_pA
+                @test getfield(cache, :partials_b) == old_pb
+                @test getfield(cache, :partials_u) == old_pu
+                @test lc.isfresh == old_isfresh
+                if dlc !== nothing
+                    @test dlc.A == old_dlc_state[1]
+                    @test dlc.b == old_dlc_state[2]
+                    @test dlc.u == old_dlc_state[3]
+                end
+            end
+
+            @test dual_isapprox(solve!(cache).u, expected; rtol = 1.0e-10)
+        end
+    end
+end

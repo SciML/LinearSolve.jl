@@ -403,7 +403,15 @@ end
             lu(S; check = false, control = control)
     end
 
-    function SciMLBase.solve!(
+    @inline function SciMLBase.solve!(
+            cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
+        )
+        LinearSolve._check_solve_problem_sizes(cache, false)
+        return LinearSolve._solve_checked!(cache, alg; kwargs...)
+    end
+    LinearSolve._checks_solve_problem_sizes(::UMFPACKFactorization) = true
+
+    function LinearSolve._solve_checked!(
             cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
         )
         A = cache.A
@@ -455,7 +463,15 @@ end
     end
 
 else
-    function SciMLBase.solve!(
+    @inline function SciMLBase.solve!(
+            cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
+        )
+        LinearSolve._check_solve_problem_sizes(cache, false)
+        return LinearSolve._solve_checked!(cache, alg; kwargs...)
+    end
+    LinearSolve._checks_solve_problem_sizes(::UMFPACKFactorization) = true
+
+    function LinearSolve._solve_checked!(
             cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
         )
         error("UMFPACKFactorization requires GPL libraries (UMFPACK). Rebuild Julia with USE_GPL_LIBS=1 or use an alternative algorithm like SparspakFactorization")
@@ -598,7 +614,13 @@ function LinearSolve.init_cacheval(
     end
 end
 
-function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization; kwargs...)
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::KLUFactorization) = true
+
+function LinearSolve._solve_checked!(cache::LinearSolve.LinearCache, alg::KLUFactorization; kwargs...)
     A = cache.A
     # Drop persistent nonstructural zeros when the assumption requests it; a no-op
     # (returns `A`) for the default solver and when no reduction is active.
@@ -771,7 +793,15 @@ function LinearSolve.init_cacheval(
     end
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::PureKLUFactorization; kwargs...
+    )
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::PureKLUFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::PureKLUFactorization; kwargs...
     )
     A = cache.A
@@ -925,7 +955,15 @@ function _snlu_backward_error(F, y::AbstractVector, b::AbstractVector)
     return iszero(denom) ? zero(real(eltype(r))) : LinearAlgebra.norm(r) / denom
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
+    )
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::SupernodalLUFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
     A = cache.A
@@ -1072,7 +1110,15 @@ function LinearSolve.init_cacheval(
     end
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::SparseColumnPivotedQRFactorization; kwargs...
+    )
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::SparseColumnPivotedQRFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::SparseColumnPivotedQRFactorization; kwargs...
     )
     A = cache.A

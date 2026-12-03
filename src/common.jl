@@ -712,8 +712,16 @@ end
     if _problem_rows(u) != solution_rows || size(u, 2) != size(b, 2)
         throw(DimensionMismatch("`cache.u` must have $solution_rows rows and $(size(b, 2)) columns for this solve."))
     end
+    resize_state = getfield(cache, :resize_state)
+    if resize_state != 0 && _resize_rows(resize_state) == m
+        setfield!(cache, :resize_state, 0)
+    end
     return nothing
 end
+
+_checks_solve_problem_sizes(::Any) = false
+@inline _solve_checked!(cache::LinearCache, alg, args...; kwargs...) =
+    SciMLBase.solve!(cache, alg, args...; kwargs...)
 
 """
     _check_batched_rhs_support(alg, b)
@@ -1163,8 +1171,11 @@ solution is written into `cache.u` as usual.
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
-    _check_solve_problem_sizes(cache, adjoint)
-    adjoint && return _solve_adjoint!(cache, args...; kwargs...)
+    if adjoint
+        _check_solve_problem_sizes(cache, true)
+        return _solve_adjoint!(cache, args...; kwargs...)
+    end
+    _checks_solve_problem_sizes(cache.alg) || _check_solve_problem_sizes(cache, false)
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
@@ -1175,7 +1186,7 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
         # A rectangular adjoint RHS cannot populate the forward factorization via solve!.
         _fresh_rectangular_adjoint_solve(cache)
     else
-        cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
+        cache.isfresh && SciMLBase.solve!(cache, cache.alg, args...; kwargs...)
         _adjoint_solve(cache, cache.b)
     end
     copyto!(cache.u, u)

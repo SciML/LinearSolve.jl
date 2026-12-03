@@ -49,6 +49,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::LinearSolveFunction,
         args...; kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     (; A, b, u, p, isfresh, Pl, Pr, cacheval) = cache
     (; solve_func) = alg
 
@@ -112,6 +113,7 @@ end
 
 # Default solve! for non-caching or matrix types that don't need caching
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     (; A, b, u) = cache
     ldiv!(u, A, b)
     return SciMLBase.build_linear_solution(
@@ -123,6 +125,7 @@ end
 # For caching DirectLdiv! with general matrices, just use regular ldiv!
 # (caching is only needed for specific matrix types like Tridiagonal)
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{true}, args...; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     (; A, b, u) = cache
     ldiv!(u, A, b)
     return SciMLBase.build_linear_solution(
@@ -158,6 +161,7 @@ function SciMLBase.solve!(
         cache::LinearCache{<:Tridiagonal}, alg::DirectLdiv!{true},
         args...; kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     (; A, b, u, cacheval) = cache
     # Copy current A values into the cached workspace (non-allocating)
     copyto!(cacheval.dl, A.dl)
@@ -175,6 +179,7 @@ function SciMLBase.solve!(
         cache::LinearCache{<:SymTridiagonal}, alg::DirectLdiv!{true},
         args...; kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     (; A, b, u, cacheval) = cache
     # Copy current A values into the cached workspace (non-allocating)
     copyto!(cacheval.dv, A.dv)

@@ -22,6 +22,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::AlgebraicMultigridJL; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if cache.isfresh
         cache.cacheval = LinearSolve.init_cacheval(
             alg, cache.A, cache.b, cache.u, cache.Pl, cache.Pr,

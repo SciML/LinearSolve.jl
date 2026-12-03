@@ -26,6 +26,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::MetalLUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
@@ -63,6 +64,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::MetalOffload32MixedLUFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh

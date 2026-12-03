@@ -406,6 +406,7 @@ end
     function SciMLBase.solve!(
             cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
         )
+        _check_cache_solve_sizes!(cache, false)
         A = cache.A
         A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
         A = convert(AbstractMatrix, A)
@@ -458,6 +459,7 @@ else
     function SciMLBase.solve!(
             cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
         )
+        _check_cache_solve_sizes!(cache, false)
         error("UMFPACKFactorization requires GPL libraries (UMFPACK). Rebuild Julia with USE_GPL_LIBS=1 or use an alternative algorithm like SparspakFactorization")
     end
 end # @static if Base.USE_GPL_LIBS
@@ -599,6 +601,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     # Drop persistent nonstructural zeros when the assumption requests it; a no-op
     # (returns `A`) for the default solver and when no reduction is active.
@@ -774,6 +777,7 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::PureKLUFactorization; kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
     A = convert(AbstractMatrix, A)
@@ -928,6 +932,7 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
     A = convert(AbstractMatrix, A)
@@ -1075,6 +1080,7 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SparseColumnPivotedQRFactorization; kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
     A = convert(AbstractMatrix, A)

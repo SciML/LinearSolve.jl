@@ -59,6 +59,12 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         cos.([0.1i + 0.33j for i in 1:n, j in 1:m])
     )
     p = params()
+    short_params() = Parameters(
+        [SubproblemParameters(0.1i, 0.2i, 0.3i) for i in 1:(n - 1)], zeros(n - 1, m)
+    )
+    long_params() = Parameters(
+        [SubproblemParameters(0.1i, 0.2i, 0.3i) for i in 1:(n + 1)], zeros(n + 1, m)
+    )
     N = length(flatten(p))
     A = rand(N, N) + N * I
     reference = A \ flatten(p)
@@ -111,6 +117,24 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         # Forwarded from the inner flat cache.
         @test cache.maxiters == N
         @test cache.abstol isa Real
+    end
+
+    @testset "dimension mismatches are rejected at init and solve" begin
+        for bad in (short_params(), long_params())
+            @test_throws DimensionMismatch solve(LinearProblem(A, bad))
+            @test_throws DimensionMismatch init(LinearProblem(A, bad), LUFactorization())
+        end
+
+        cache = init(LinearProblem(A, params()), LUFactorization())
+        old_b = cache.b
+        old_A = cache.A
+        cache.b = short_params()
+        @test_throws DimensionMismatch solve!(cache)
+        cache.b = old_b
+        cache.A = rand(N + 1, N + 1)
+        @test_throws DimensionMismatch solve!(cache)
+        cache.A = old_A
+        @test flatten(solve!(cache).u) ≈ reference
     end
 
     # Array right-hand sides must not be diverted through this path.

@@ -758,6 +758,7 @@ structural fingerprint:
     Only the RHS is updated; all PETSc objects are reused as-is.
 """
 function SciMLBase.solve!(cache::LinearCache, alg::PETScAlgorithm; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
 
     pcache = cache.cacheval
     comm = get_comm(alg, cache.A)

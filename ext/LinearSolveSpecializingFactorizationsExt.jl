@@ -18,6 +18,7 @@ end
 function SciMLBase.solve!(
         cache::LinearCache, alg::SpecializedLUFactorization; kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     F = @get_cacheval(cache, :SpecializedLUFactorization)
     if cache.isfresh
@@ -52,6 +53,7 @@ end
 function SciMLBase.solve!(
         cache::LinearCache, alg::SpecializedQRFactorization; kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     F = @get_cacheval(cache, :SpecializedQRFactorization)
     if cache.isfresh

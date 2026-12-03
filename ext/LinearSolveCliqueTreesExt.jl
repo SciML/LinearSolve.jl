@@ -30,6 +30,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::CliqueTreesFactorization; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     u = cache.u
     b = cache.b

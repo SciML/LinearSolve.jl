@@ -52,6 +52,7 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SparspakFactorization; kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     if cache.isfresh
         cached = LinearSolve.@get_cacheval(cache, :SparspakFactorization)

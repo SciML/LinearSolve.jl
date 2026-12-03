@@ -596,6 +596,9 @@ function SciMLBase.init(
         assumptions = OperatorAssumptions(issquare(prob.A)),
         kwargs...
     )
+    # Validate before default algorithm selection, which may inspect b's size.
+    # Structured right-hand sides are checked after canonicalization instead.
+    _is_structure_rhs(prob.b) || _check_linear_problem_sizes(prob.A, prob.b)
     # Promote integer-eltype problems before choosing the algorithm, so the choice
     # and the cache agree on the types; see `__promote_int_problem` in common.jl.
     prob = __promote_int_problem(prob, nothing)
@@ -609,6 +612,7 @@ function SciMLBase.solve!(
         args...; assump::OperatorAssumptions = OperatorAssumptions(),
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     (; A, b) = cache
     return SciMLBase.solve!(cache, defaultalg(A, b, assump), args...; kwargs...)
 end
@@ -1264,6 +1268,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
+        _check_cache_solve_sizes!(cache, false)
         if cache.cacheval isa DefaultLinearSolverInit &&
                 cache.cacheval.fell_back_to_qr && !cache.isfresh
             if _used_sparse_qr_fallback(alg)

@@ -32,6 +32,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::LinearSolve.CUSOLVERRFFactorization; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
 
     # Convert to appropriate GPU format if needed

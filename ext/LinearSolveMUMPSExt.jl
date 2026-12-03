@@ -110,6 +110,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::LinearSolve.MUMPSFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     A_sparse = A isa SparseMatrixCSC ? A : sparse(A)
     mumps_cache = LinearSolve.@get_cacheval(cache, :MUMPSFactorization)

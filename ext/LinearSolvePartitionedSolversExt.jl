@@ -144,6 +144,7 @@ function partitionedsolvers_result_metadata(solver)
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::PartitionedSolversAlgorithm, args...; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     problem = partitionedsolvers_problem(cache)
     solver = update_partitionedsolvers_solver(cache, alg, cache.cacheval.solver, problem)
     solver = PartitionedSolvers.solve(solver)

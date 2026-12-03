@@ -139,14 +139,16 @@ using LinearSolve, LinearAlgebra, Test
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
 
-        # Set A to a new larger matrix
+        # Set A to a new larger matrix.
         A_new = rand(5, 5) + 5I
         b_new = rand(5)
+        expected = A_new \ b_new
         cache.A = A_new
         cache.b = b_new
         cache.u = zeros(5)
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
 
         # Set A to the same object again (in-place mutation + re-assignment)
         A_new .= rand(5, 5) + 5I
@@ -158,6 +160,116 @@ using LinearSolve, LinearAlgebra, Test
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ expected
+    end
+
+    @testset "staged direct cache assignments" begin
+        A = [2.0 0.0; 0.0 3.0]
+        A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
+        expected = [1.0, 2.0, 3.0]
+        for alg in (nothing, LUFactorization(), GenericLUFactorization()), first_field in (:A, :b)
+            cache = init(LinearProblem(A, [2.0, 6.0]), alg; alias = false)
+            @test solve!(cache).u ≈ [1.0, 2.0]
+            b_new = A_new * expected
+            if first_field === :A
+                cache.A = copy(A_new)
+                @test_throws DimensionMismatch solve!(cache)
+                cache.b = b_new
+            else
+                cache.b = b_new
+                @test_throws DimensionMismatch solve!(cache)
+                cache.A = copy(A_new)
+            end
+            @test_throws DimensionMismatch solve!(cache)
+            cache.u = zeros(3)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ expected
+        end
+    end
+
+    @testset "rectangular cache RHS follows the solve direction" begin
+        A = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]), SVDFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+        @test_throws DimensionMismatch solve!(cache; adjoint = true)
+
+        cache.b = [2.0, 6.0, 0.0]
+        @test_throws DimensionMismatch solve!(cache)
+        cache.u = zeros(2)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [1.0, 2.0]
+    end
+
+    @testset "reinit! of a rectangular cache accepts an adjoint RHS" begin
+        A = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]), SVDFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+        @test_throws DimensionMismatch reinit!(cache; b = ones(4), u = zeros(2))
+        reinit!(cache; b = [2.0, 6.0, 0.0], u = zeros(2))
+        @test_throws DimensionMismatch solve!(cache)
+        @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
+    end
+
+    @testset "RHS-only reinit! keeps the matrix replacement pending" begin
+        cache = init(LinearProblem([2.0 0.0; 0.0 3.0], [2.0, 6.0]), LUFactorization())
+        old_A = cache.A
+        resize!(cache, 3)
+        A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
+        expected = [1.0, 2.0, 3.0]
+
+        reinit!(cache; b = A_new * expected, u = zeros(3))
+        @test cache.A === old_A
+        @test getfield(cache, :resize_state) != 0
+        @test_throws DimensionMismatch solve!(cache)
+        @test_throws DimensionMismatch (cache.A = Matrix{Float64}(I, 4, 4))
+        cache.A = A_new
+        @test getfield(cache, :resize_state) == 0
+        @test solve!(cache).u ≈ expected
+    end
+
+    @testset "LinearSolveFunction owns its workspace shape" begin
+        callback = LinearSolveFunction(
+            (A, b, u, args...) -> begin
+                u[3] = sum(b)
+                return A \ b
+            end
+        )
+        A = [2.0 0.0; 0.0 3.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]; u0 = zeros(3)), callback)
+        @test solve!(cache).u ≈ [1.0, 2.0]
+        @test cache.u == [0.0, 0.0, 8.0]
+        cache.b = [2.0, 6.0, 8.0]
+        @test_throws DimensionMismatch solve!(cache)
+        @test cache.u[3] == 8.0
+    end
+
+    @testset "announced resize is checked and can finish with in-place vectors" begin
+        A = [2.0 0.0; 0.0 3.0]
+        cache = init(LinearProblem(A, [2.0, 6.0]), GenericLUFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0]
+
+        resize!(cache, 3)
+        pending = getfield(cache, :resize_state)
+        @test_throws DimensionMismatch solve!(cache)
+        @test_throws DimensionMismatch solve!(cache, cache.alg)
+        @test getfield(cache, :resize_state) == pending
+
+        A_new = [4.0 1.0 0.0; 1.0 5.0 1.0; 0.0 1.0 6.0]
+        expected = [1.0, 2.0, 3.0]
+        cache.A = A_new
+        @test_throws DimensionMismatch solve!(cache)
+        @test_throws DimensionMismatch solve!(cache, cache.alg)
+        resize!(cache.b, 3)
+        resize!(cache.u, 3)
+        cache.b .= A_new * expected
+        @test solve!(cache).u ≈ expected
+        @test getfield(cache, :resize_state) == 0
+
+        cache.A = Matrix{Float64}(I, 4, 4)
+        cache.b = [1.0, 2.0, 3.0, 4.0]
+        cache.u = zeros(4)
+        @test solve!(cache).u ≈ [1.0, 2.0, 3.0, 4.0]
     end
 
     @testset "multiple resizes" begin
@@ -206,6 +318,23 @@ using LinearSolve, LinearAlgebra, Test
             cache = init(LinearProblem(A, b), alg)
             @test solve!(cache).u ≈ [0.2, 0.4, 3.0]
             @test length(resize!(cache.u, 4)) == 4
+        end
+    end
+
+    @testset "rectangular problem after resize!" begin
+        for alg in (QRFactorization(ColumnNorm()), SVDFactorization()), (m, n) in ((12, 8), (8, 12))
+            cache = init(
+                LinearProblem(rand(10, 10) + 10I, rand(10)), alg
+            )
+            resize!(cache, m)
+            A_new = rand(m, n)
+            A_new[diagind(A_new)] .+= m
+            b_new = rand(m)
+            expected = A_new \ b_new
+            cache.A = A_new
+            cache.b = b_new
+            cache.u = zeros(n)
+            @test solve!(cache).u ≈ expected
         end
     end
 end

@@ -204,6 +204,7 @@ function SciMLBase.solve!(
         alg::LinearSolve.STRUMPACKFactorization;
         kwargs...
     )
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     if _libstrumpack[] === nothing
         error("STRUMPACKFactorization requires `using SparseArrays` and loading `STRUMPACK_jll` (for example `import STRUMPACK_jll`)")
     end

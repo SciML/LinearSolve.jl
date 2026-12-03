@@ -319,6 +319,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::MKLLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     __mkl_isavailable() ||
         error("Error, MKL binary is missing but solve is being called. Report this issue")
     A = cache.A
@@ -453,6 +454,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::MKL32MixedLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     __mkl_isavailable() ||
         error("Error, MKL binary is missing but solve is being called. Report this issue")
     A = cache.A

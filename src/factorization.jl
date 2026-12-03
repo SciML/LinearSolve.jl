@@ -617,6 +617,7 @@ else
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     _check_woperator_convertible(alg, A)
     A = convert(AbstractMatrix, A)
@@ -760,6 +761,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::GenericLUFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     check_safety = alg.residualsafety && cache.isfresh
@@ -936,6 +938,7 @@ function init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     luf = @get_cacheval(cache, :GESVFactorization)
     if cache.isfresh
@@ -2194,6 +2197,7 @@ function init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
 
@@ -2302,6 +2306,7 @@ function init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; kwargs...)
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
@@ -2371,6 +2376,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::NormalBunchKaufmanFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
@@ -2405,6 +2411,7 @@ function SciMLBase.solve!(
         cache::LinearCache, alg::DiagonalFactorization;
         kwargs...
     )
+    _check_cache_solve_sizes!(cache, false)
     A = convert(AbstractMatrix, cache.A)
     if cache.u isa Vector && cache.b isa Vector
         @simd ivdep for i in eachindex(cache.u)
@@ -2727,6 +2734,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
         kwargs...
     )
     return quote
+        _check_cache_solve_sizes!(cache, false)
         A = convert(AbstractMatrix, cache.A)
         check_safety = _get_residualsafety(alg) && cache.isfresh
         # Back up A before in-place LU when:

@@ -196,6 +196,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::PardisoJL; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     (; A, b, u) = cache
     A = convert(AbstractMatrix, A)
     if cache.isfresh

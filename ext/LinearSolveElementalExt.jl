@@ -71,6 +71,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::ElementalJL; kwargs...)
+    LinearSolve._check_cache_solve_sizes!(cache, false)
     A = cache.A
     T = _elemental_eltype(A)
 

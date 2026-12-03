@@ -543,6 +543,23 @@ end
     @test dA16 == Float16[0 0; 0 -256; 0 256]
     @test db16 == Float16[0, 256, 0]
 
+    # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
+    A_row = Float16[1 // 128 1 // 64]
+    g = Float16[26.25, -3.75]
+    for alg in (pivoted, nothing)
+        dA, db = Zygote.gradient(A_row, Float16[1]) do A, b
+            dot(g, solve(LinearProblem(A, b), alg).u)
+        end
+        @test dA == Float16[61440 -61440]
+        @test db == Float16[480]
+    end
+    # The default solves a tall system with unpivoted QR, so only `pivoted` here.
+    dA, db = Zygote.gradient(permutedims(A_row), g) do A, b
+        solve(LinearProblem(A, b), pivoted).u[1]
+    end
+    @test dA == Float16[61440; -61440;;]
+    @test db == Float16[128 // 5, 256 // 5]
+
     rng = MersenneTwister(6)
     h = big"1e-25"
     for T in (BigFloat, Complex{BigFloat}),

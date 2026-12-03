@@ -207,10 +207,15 @@ end
 """
     _pinv_cotangent(cache, λ, ū, x)
 
-The part of the cotangent of `A` that `-λ xᴴ` misses when `x = pinv(A) b` and the range
-or row space of `A` moves with `A`, or `nothing` when there is none. With
-`λ = pinv(A)ᴴ ū`, the constant-rank differential of `pinv(A)` gives
-`(b - A x) (pinv(A) λ)ᴴ + (pinv(A)ᴴ x) (ū - pinv(A) A ū)ᴴ`.
+The whole cotangent of `A` for `x = pinv(A) b` when the range or row space of `A` moves
+with `A`, or `nothing` when `-λ xᴴ` alone is the cotangent. With `λ = pinv(A)ᴴ ū`, the
+constant-rank differential of `pinv(A)` gives
+`-λ xᴴ + (b - A x) (pinv(A) λ)ᴴ + (pinv(A)ᴴ x) (ū - pinv(A) A ū)ᴴ`.
+
+The terms are summed in the working precision of the factorization, with `x` solved
+again at that precision, because they can cancel from values that overflow the input
+element type. Only the sum is converted, to the element type that `ū`, `x` and the
+factorization promote to.
 """
 function _pinv_cotangent(cache, λ, ū, x)
     F = _rank_revealing_factorization(cache)
@@ -218,13 +223,14 @@ function _pinv_cotangent(cache, λ, ū, x)
     W = eltype(F.qr)
     bw = _to_eltype(promote_type(W, eltype(cache.b)), cache.b)
     λw = _to_eltype(promote_type(W, eltype(λ)), λ)
+    xw = _rank_revealing_solve(F, bw)
     residual = _orthogonal_complement(F.qr.Q, F.rank, bw)
     ∂A = residual * _rank_revealing_solve(F, λw)'
+    ∂A .-= λw * xw'
     if F.rank < size(F, 2)
         p = F.qr.p
         ūw = _to_eltype(promote_type(W, eltype(ū)), copy(selectdim(ū, 1, p)))
         null = _orthogonal_complement(F.row_space.Q, F.rank, ūw)
-        xw = _to_eltype(promote_type(W, eltype(x)), x)
         selectdim(∂A, 2, p) .+= _rank_revealing_adjoint_solve(F, xw) * null'
     end
     return _to_eltype(promote_type(eltype(F), eltype(ū), eltype(x)), ∂A)

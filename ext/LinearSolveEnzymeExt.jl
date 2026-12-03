@@ -34,23 +34,27 @@ function _safe_add!(dst::AbstractArray, src::AbstractArray)
     return dst
 end
 
+# The unused triangle of a shadow can hold uninitialized values.
+_stored_triangle(dst, src) =
+    dst.uplo == 'U' ? LinearAlgebra.triu(src) : LinearAlgebra.tril(src)
+
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
-    parent(dst) .+= parent(src)
+    parent(dst) .+= _stored_triangle(dst, parent(src))
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= _stored_triangle(dst, src)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Hermitian, src::LinearAlgebra.Hermitian)
-    parent(dst) .+= parent(src)
+    parent(dst) .+= _stored_triangle(dst, parent(src))
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Hermitian, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= _stored_triangle(dst, src)
     return dst
 end
 
@@ -481,12 +485,56 @@ _sym_offdiag(::LinearAlgebra.Hermitian, a, b) = a + conj(b)
 _sym_diag(::LinearAlgebra.Symmetric, a) = a
 _sym_diag(::LinearAlgebra.Hermitian, a) = real(a)
 
-function _accumulate_pinv_cotangent!(dA::AbstractArray, src::AbstractArray)
+function _accumulate_cotangent!(dA::AbstractArray, src::AbstractArray)
     dA .+= src
     return dA
 end
 
-function _accumulate_pinv_cotangent!(
+function _accumulate_cotangent!(dA::LinearAlgebra.Diagonal, src::AbstractMatrix)
+    dA.diag .+= diag(src)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.Bidiagonal, src::AbstractMatrix)
+    dA.dv .+= diag(src)
+    dA.ev .+= diag(src, dA.uplo == 'U' ? 1 : -1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.Tridiagonal, src::AbstractMatrix)
+    dA.dl .+= diag(src, -1)
+    dA.d .+= diag(src)
+    dA.du .+= diag(src, 1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.SymTridiagonal, src::AbstractMatrix)
+    dA.dv .+= diag(src)
+    dA.ev .+= diag(src, 1) .+ diag(src, -1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.UpperTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.triu(src)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.LowerTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.tril(src)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.UnitUpperTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.triu(src, 1)
+    return dA
+end
+
+function _accumulate_cotangent!(dA::LinearAlgebra.UnitLowerTriangular, src::AbstractMatrix)
+    parent(dA) .+= LinearAlgebra.tril(src, -1)
+    return dA
+end
+
+function _accumulate_cotangent!(
         dA::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::AbstractMatrix
     )
     A_parent = parent(dA)
@@ -876,13 +924,16 @@ function EnzymeRules.reverse(
 
         # Same route as `solve!(cache; adjoint = true)`. The cache is the one this solve
         # ran against, so `A` is read from it rather than passed separately.
-        z, dA_pinv = LinearSolve._adjoint_solve(
+        z, dA_full = LinearSolve._adjoint_solve(
             _linsolve, dy, _linsolve.A, y; linsolve = missing
         )
 
-        # Use sparse-safe outer product subtraction to preserve sparsity pattern
-        _sparse_outer_sub!(dA, z, y)
-        dA_pinv === nothing || _accumulate_pinv_cotangent!(dA, dA_pinv)
+        if dA_full === nothing
+            # Use sparse-safe outer product subtraction to preserve sparsity pattern
+            _sparse_outer_sub!(dA, z, y)
+        else
+            _accumulate_cotangent!(dA, dA_full)
+        end
         db .+= z
         dy .= eltype(dy)(0)
     end

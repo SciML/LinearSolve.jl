@@ -56,13 +56,11 @@ function CRC.rrule(
         ∂u = hasproperty(∂sol, :u) ? ∂sol.u : ∂sol
         # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
         # above when the factorization may have overwritten `cache.A`.
-        λ, ∂A_pinv = LinearSolve._adjoint_solve(
+        λ, ∂A_full = LinearSolve._adjoint_solve(
             cache, ∂u, A_ === nothing ? cache.A : A_, sol.u
         )
 
-        tu = adjoint(sol.u)
-        ∂A = .-(λ .* tu)
-        ∂A_pinv === nothing || (∂A = ∂A .+ ∂A_pinv)
+        ∂A = ∂A_full === nothing ? .-(λ .* adjoint(sol.u)) : ∂A_full
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

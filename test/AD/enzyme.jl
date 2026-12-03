@@ -58,7 +58,7 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
         Reverse, symL_second_component, Active,
         Duplicated(copy(A), dA_symL), Duplicated(copy(b), db_symL)
     )
-    @test tril(dA_symL) == Float16[0 0; 1 0]
+    @test dA_symL == Float16[0 0; 1 0]
     @test db_symL == Float16[0, 0]
 
     dA_shift, db_shift = zero(A), zero(b)
@@ -70,6 +70,49 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
     )
     @test dA_shift == Float16[-2 2; 0 0]
     @test db_shift == Float16[2, 0]
+
+    # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
+    A_row = Float16[1 // 128 1 // 64]
+    dA_row, db_row = zero(A_row), Float16[0]
+    row_objective(A, b) = dot(
+        Float16[26.25, -3.75],
+        solve!(init(LinearProblem(A, b), QRFactorization(ColumnNorm()))).u
+    )
+    Enzyme.autodiff(
+        set_runtime_activity(Reverse), row_objective, Active,
+        Duplicated(copy(A_row), dA_row), Duplicated(Float16[1], db_row)
+    )
+    @test dA_row == Float16[61440 -61440]
+    @test db_row == Float16[480]
+
+    # Structured shadows keep the entries of the cotangent that they store.
+    total(A, b) = sum(solve!(init(LinearProblem(A, b), QRFactorization(ColumnNorm()))).u)
+    for (S, expected) in (
+            (Diagonal(Float16[1, 0]), Float16[-1 0; 0 0]),
+            (Bidiagonal(Float16[1, 0], Float16[0], :U), Float16[-1 1; 0 0]),
+            (Tridiagonal(Float16[0], Float16[1, 0], Float16[0]), Float16[-1 1; 1 0]),
+            (SymTridiagonal(Float16[1, 0], Float16[0]), Float16[-1 2; 2 0]),
+        )
+        dS = Enzyme.make_zero(S)
+        Enzyme.autodiff(
+            Reverse, total, Active,
+            Duplicated(copy(S), dS), Duplicated(Float16[1, 1], Float16[0, 0])
+        )
+        @test dS == expected
+    end
+
+    # The unused triangle of a source shadow can hold anything.
+    ext = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)
+    for wrapper in (Symmetric, Hermitian), uplo in (:U, :L)
+        src = fill(NaN16, 2, 2)
+        stored = uplo == :U ? triu(ones(Float16, 2, 2)) : tril(ones(Float16, 2, 2))
+        src[stored .== 1] .= 1
+        for source in (wrapper(src, uplo), src)
+            dst = wrapper(zeros(Float16, 2, 2), uplo)
+            ext._safe_add!(dst, source)
+            @test parent(dst) == stored
+        end
+    end
 end
 
 @testset "OpenBLAS solve! reverse rule" begin

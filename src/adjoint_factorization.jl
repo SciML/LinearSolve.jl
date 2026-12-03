@@ -323,8 +323,9 @@ end
     _adjoint_solve(cache::LinearCache, ū, A, x; linsolve = cache.sensealg.linsolve)
 
 Pull the cotangent `ū` of the solution `x` back through the solve. Returns `(λ, ∂A)`,
-where `λ` is the cotangent of `b` and the cotangent of `A` is `-λ xᴴ + ∂A`, with
-`∂A === nothing` for a solve that has no such term (see `_pinv_cotangent`).
+where `λ` is the cotangent of `b`. `∂A` is the whole cotangent of `A`, summed in working
+precision (see `_pinv_cotangent`), or `nothing` when that cotangent is `-λ xᴴ`, which the
+caller then forms in the storage of its own shadow.
 `linsolve === missing` reuses the cached factorization for the adjoint solve.
 """
 function _adjoint_solve(

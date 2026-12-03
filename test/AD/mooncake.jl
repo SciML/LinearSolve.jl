@@ -240,6 +240,19 @@ end
     )
     @test dA2 == Float16[0 1; 0 0]
     @test db2 == Float16[0, 0]
+
+    # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
+    function row_objective(A, b)
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        return dot(Float16[26.25, -3.75], solve!(cache).u)
+    end
+    A_row, b_row = Float16[1 // 128 1 // 64], Float16[1]
+    rule3 = Mooncake.build_rrule(row_objective, copy(A_row), copy(b_row))
+    _, (_, dA3, db3) = Mooncake.value_and_pullback!!(
+        rule3, one(Float16), row_objective, copy(A_row), copy(b_row)
+    )
+    @test dA3 == Float16[61440 -61440]
+    @test db3 == Float16[480]
 end
 
 n = 4

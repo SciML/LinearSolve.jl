@@ -28,6 +28,21 @@ Base.size(A::NonCSCMatrix) = size(A.data)
 Base.getindex(A::NonCSCMatrix, i::Int, j::Int) = A.data[i, j]
 SparseArrays.nonzeros(A::NonCSCMatrix) = nonzeros(A.data)
 
+struct ForwardingCSCMatrix{T, Ti} <: SparseArrays.AbstractSparseMatrix{T, Ti}
+    data::SparseMatrixCSC{T, Ti}
+end
+
+Base.size(A::ForwardingCSCMatrix) = size(A.data)
+Base.getindex(A::ForwardingCSCMatrix, i::Int, j::Int) = A.data[i, j]
+SparseArrays.getcolptr(A::ForwardingCSCMatrix) = SparseArrays.getcolptr(A.data)
+SparseArrays.rowvals(A::ForwardingCSCMatrix) = SparseArrays.rowvals(A.data)
+SparseArrays.nonzeros(A::ForwardingCSCMatrix) = SparseArrays.nonzeros(A.data)
+
+function _klu_warm_solve_allocs(cache)
+    solve!(cache)
+    return @allocated solve!(cache)
+end
+
 @testset "KLU solve inputs and outputs" begin
     @testset "KLU solves into padded matrix views" begin
         expected = [2.0 4.0; -1.0 -2.0]
@@ -58,7 +73,7 @@ SparseArrays.nonzeros(A::NonCSCMatrix) = nonzeros(A.data)
     end
 
     @testset "KLU requires CSC storage" begin
-        for T in (Float32, ComplexF32)
+        for T in (Float32, Float64, ComplexF32)
             A = sparse(T[3 1; 2 5])
             b = T[5, -1]
             @test_throws ArgumentError init(LinearProblem(NonCSCMatrix(A), b), KLUFactorization())
@@ -66,6 +81,90 @@ SparseArrays.nonzeros(A::NonCSCMatrix) = nonzeros(A.data)
             @test SciMLBase.successful_retcode(sol)
             @test sol.u ≈ T[2, -1]
         end
+
+        @test_throws ArgumentError init(
+            LinearProblem(ForwardingCSCMatrix(sparse(Float32[2 0; 0 4])), Float32[6, 12]),
+            KLUFactorization()
+        )
+
+        for T in (Float64, ComplexF64), reuse_symbolic in (true, false)
+            A = ForwardingCSCMatrix(sparse(T[2 0; 0 4]))
+            b = T[6, 12]
+            expected = T[3, 3]
+            sol = solve(LinearProblem(A, b), KLUFactorization(; reuse_symbolic))
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ expected
+        end
+
+        cache = init(
+            LinearProblem(ForwardingCSCMatrix(sparse([2.0 0.0; 0.0 4.0])), [6.0, 12.0]),
+            KLUFactorization(; reuse_symbolic = true)
+        )
+        @test SciMLBase.successful_retcode(solve!(cache))
+        cache.A = ForwardingCSCMatrix(sparse([4.0 0.0; 0.0 8.0]))
+        sol_refactor = solve!(cache)
+        @test SciMLBase.successful_retcode(sol_refactor)
+        @test sol_refactor.u ≈ [1.5, 1.5]
+    end
+
+    @testset "KLU rejects mismatched RHS and destination dimensions" begin
+        A = sparse([2.0 0.0; 0.0 4.0])
+        b = [6.0, 12.0]
+        storage = fill(-99.0, 6)
+        u0 = view(storage, 1:2:5)
+        @test_throws DimensionMismatch solve(LinearProblem(A, b; u0), KLUFactorization())
+        @test storage == fill(-99.0, 6)
+
+        for T in (Float32, Float64)
+            AT = sparse(T[2 0; 0 4])
+            bT = ones(T, 2, 1)
+            u_extra = fill(T(-99), 2, 2)
+            @test_throws DimensionMismatch solve(
+                LinearProblem(AT, bT; u0 = u_extra), KLUFactorization()
+            )
+            @test u_extra == fill(T(-99), 2, 2)
+        end
+
+        A32 = sparse(Float32[2 0; 0 4])
+        cache = init(LinearProblem(A32, Float32[6 20; 12 24]), KLUFactorization())
+        sol1 = solve!(cache)
+        @test SciMLBase.successful_retcode(sol1)
+        @test sol1.u ≈ Float32[3 10; 3 6]
+
+        prev_u = copy(cache.u)
+        cache.b = ones(Float32, 2, 1)
+        @test_throws DimensionMismatch solve!(cache)
+        @test cache.u == prev_u
+
+        cache.u = zeros(Float32, 2, 1)
+        sol2 = solve!(cache)
+        @test SciMLBase.successful_retcode(sol2)
+        @test size(sol2.u) == (2, 1)
+        @test sol2.u ≈ Float32[0.5; 0.25;;]
+
+        cache.b = ones(Float32, 3, 1)
+        cache.u = fill(Float32(-99), 3, 1)
+        @test_throws DimensionMismatch solve!(cache)
+        @test cache.u == fill(Float32(-99), 3, 1)
+    end
+
+    @testset "KLU warm solve allocations" begin
+        A = sparse([2.0 0.0; 0.0 4.0])
+        cache_vec = init(LinearProblem(A, [6.0, 12.0]), KLUFactorization())
+        @test _klu_warm_solve_allocs(cache_vec) == 0
+        @test cache_vec.u ≈ [3.0, 3.0]
+
+        cache_mat = init(LinearProblem(A, [6.0 20.0; 12.0 24.0]), KLUFactorization())
+        @test _klu_warm_solve_allocs(cache_mat) == 0
+        @test cache_mat.u ≈ [3.0 10.0; 3.0 6.0]
+
+        parent_u = fill(-99.0, 3, 1)
+        u0 = view(parent_u, 1:2, :)
+        cache_pad = init(LinearProblem(A, [6.0; 12.0;;]; u0), KLUFactorization())
+        @test _klu_warm_solve_allocs(cache_pad) == 0
+        @test cache_pad.u === u0
+        @test cache_pad.u ≈ [3.0; 3.0;;]
+        @test parent_u[3, 1] == -99.0
     end
 
     @testset "KLU solves complex systems with real right-hand sides" begin

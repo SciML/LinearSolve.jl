@@ -219,6 +219,13 @@ function LinearSolve.init_cacheval(
 end
 
 function LinearSolve.init_cacheval(
+        ::KLUFactorization, A::cuSPARSE.CuSparseMatrixCSC, b, u,
+        Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+    )
+    return nothing
+end
+
+function LinearSolve.init_cacheval(
         ::UMFPACKFactorization, A::cuSPARSE.CuSparseMatrixCSR, b, u,
         Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )

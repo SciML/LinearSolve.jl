@@ -18,15 +18,98 @@ using LinearSolve, LinearAlgebra, RecursiveFactorization, SparseArrays, StaticAr
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ [-0.1, 0.7]
     end
-    invalid = Ref(false)
-    factor = A -> invalid[] ? throw(ArgumentError("scaling settings contain Infs or NaNs")) : lu(A)
-    cache = init(LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]), GenericFactorization(factor))
+    @testset "Callback with alias_A = $alias_A" for alias_A in (false, true)
+        invalid = Ref(false)
+        settings_error = ArgumentError("scaling settings contain Infs or NaNs")
+        factor = function (A)
+            if invalid[]
+                A[1, 1] = 0
+                throw(settings_error)
+            end
+            return lu!(A)
+        end
+        A = [2.0 1.0; 1.0 3.0]
+        cache = init(
+            LinearProblem(A, [1.0, 2.0]), GenericFactorization(factor);
+            alias = LinearAliasSpecifier(; alias_A)
+        )
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.2, 0.6]
+        @test A == [2.0 1.0; 1.0 3.0]
+
+        invalid[] = true
+        cache.A = [4.0 2.0; 1.0 3.0]
+        @test_throws settings_error solve!(cache)
+        @test_throws settings_error solve!(cache)
+        @test cache.A == [4.0 2.0; 1.0 3.0]
+        invalid[] = false
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [-0.1, 0.7]
+        cache.A = [NaN 1.0; 1.0 3.0]
+        @test solve!(cache).retcode == ReturnCode.Failure
+    end
+end
+
+@testset "Generic factorization preserves matrix wrappers" begin
+    factor = (W::Union{Transpose, Adjoint}) -> factorize(W)
+    @testset "$wrapper" for (wrapper, data, b) in (
+            (transpose, [4.0 2.0; 1.0 3.0], [6.0, 8.0]),
+            (adjoint, ComplexF64[4 + im 2 - im; 1 + im 3], ComplexF64[6 - 3im, 8 + im]),
+        )
+        A = wrapper(copy(data))
+        @testset "$(typeof(alg.fact_alg))" for alg in (GenericFactorization(), GenericFactorization(factor))
+            cache = init(LinearProblem(A, b), alg)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [1, 2]
+            @test parent(A) == parent(cache.A) == data
+
+            A2 = wrapper(2 .* data)
+            cache.A = A2
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [0.5, 1]
+            @test parent(A2) == parent(cache.A) == 2 .* data
+        end
+    end
+end
+
+@testset "Generic LDLt zero pivot and recovery" begin
+    A = SymTridiagonal([2.0, 3.0], [1.0])
+    cache = init(LinearProblem(A, [1.0, 2.0]), GenericFactorization(ldlt))
     @test solve!(cache).retcode == ReturnCode.Success
-    invalid[] = true
-    cache.A = [2.0 1.0; 1.0 3.0]
-    @test_throws ArgumentError("scaling settings contain Infs or NaNs") solve!(cache)
-    cache.A = [NaN 1.0; 1.0 3.0]
+    cache.A = SymTridiagonal([0.0, 1.0], [1.0])
     @test solve!(cache).retcode == ReturnCode.Failure
+    cache.A = A
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [0.2, 0.6]
+end
+
+@testset "Triangular and CSC finiteness" begin
+    b = [1.0, 2.0]
+    @testset "$wrapper" for (wrapper, good, bad, expected) in (
+            (UpperTriangular, [4.0 1.0; NaN 2.0], [Inf 1.0; NaN 2.0], [0.0, 1.0]),
+            (LowerTriangular, [2.0 NaN; 1.0 3.0], [Inf NaN; 1.0 3.0], [0.5, 0.5]),
+            (UnitUpperTriangular, [NaN 1.0; NaN Inf], [NaN Inf; NaN Inf], [-1.0, 2.0]),
+            (UnitLowerTriangular, [NaN NaN; 1.0 Inf], [NaN NaN; Inf Inf], [1.0, 1.0]),
+            (sparse, [4.0 1.0; 0.0 2.0], [Inf 1.0; 0.0 2.0], [0.0, 1.0]),
+        )
+        cache = init(LinearProblem(wrapper(good), b), GenericFactorization())
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
+        cache.A = wrapper(bad)
+        @test solve!(cache).retcode == ReturnCode.Failure
+        cache.A = wrapper(good)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
+    end
+    @test solve(LinearProblem(sparse([Inf 1.0; 0.0 2.0]), b), GenericFactorization()).retcode ==
+        ReturnCode.Failure
 end
 
 alglist = (

@@ -304,6 +304,7 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     # also permits in-place refactorization (e.g. `lu!(A)`) after `cache.A = X`.
     alias_A::Bool
     generic_factorization_invalid::Bool
+    generic_factorization_work::Union{Nothing, TA}
 end
 
 # `@inline` is load-bearing: `name` must constant-propagate into the body so the
@@ -921,7 +922,7 @@ function __init(
         typeof(sensealg), typeof(sparse_reduction),
     }(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A, false
+        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A, false, nothing
     )
     return cache
 end

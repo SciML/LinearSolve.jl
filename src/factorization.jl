@@ -108,6 +108,21 @@ end
 
 const _FLOATLIKE = Union{AbstractFloat, Complex{<:AbstractFloat}}
 
+function _csc_triangle_allfinite(A, upper; unit = false, real_diagonal = false)
+    rows = rowvals(A)
+    values = nonzeros(A)
+    for j in axes(A, 2), k in SparseArrays.nzrange(A, j)
+        i = rows[k]
+        if i == j
+            unit && continue
+            isfinite(real_diagonal ? real(values[k]) : values[k]) || return false
+        elseif upper ? i < j : i > j
+            isfinite(values[k]) || return false
+        end
+    end
+    return true
+end
+
 """
     _matrix_allfinite(A)
 
@@ -115,10 +130,10 @@ const _FLOATLIKE = Union{AbstractFloat, Complex{<:AbstractFloat}}
 can report `ReturnCode.Failure` instead of factorizing garbage: LAPACK's
 `getrf!` with `check = false` reports success (`info == 0`) on a non-finite
 matrix, so `issuccess` alone cannot detect it. Only matrix types whose stored
-entries are cheap to scan are checked (dense/strided matrices, symmetric wrappers
-with dense or sparse storage, and the banded storage of
-`Diagonal`/`Tridiagonal`/`SymTridiagonal`); other types
-return `true` and rely on the factorization or the solution check.
+entries are cheap to scan are checked: dense/strided and CSC matrices, symmetric
+and triangular wrappers with dense or CSC storage, and the banded storage of
+`Diagonal`/`Tridiagonal`/`SymTridiagonal`. Other types return `true` and
+rely on the factorization or the solution check.
 Non-floating-point element types are always finite for this purpose.
 """
 function _matrix_allfinite(A::AbstractMatrix)
@@ -126,19 +141,26 @@ function _matrix_allfinite(A::AbstractMatrix)
     if A isa Union{Symmetric, Hermitian}
         P = parent(A)
         if P isa AbstractSparseMatrixCSC
-            rows = rowvals(P)
-            values = nonzeros(P)
-            for j in axes(P, 2), k in SparseArrays.nzrange(P, j)
-                i = rows[k]
-                if A.uplo == 'U' ? i <= j : i >= j
-                    value = A isa Hermitian && i == j ? real(values[k]) : values[k]
-                    isfinite(value) || return false
-                end
-            end
-            return true
+            return _csc_triangle_allfinite(P, A.uplo == 'U'; real_diagonal = A isa Hermitian)
         elseif P isa Union{DenseMatrix, StridedMatrix}
             return all(isfinite, A)
         end
+    elseif A isa Union{UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular}
+        P = parent(A)
+        upper = A isa Union{UpperTriangular, UnitUpperTriangular}
+        unit = A isa Union{UnitUpperTriangular, UnitLowerTriangular}
+        if P isa AbstractSparseMatrixCSC
+            return _csc_triangle_allfinite(P, upper; unit)
+        elseif P isa Union{DenseMatrix, StridedMatrix}
+            for j in axes(P, 2)
+                rows = upper ? (firstindex(P, 1):(j - unit)) : ((j + unit):lastindex(P, 1))
+                for i in rows
+                    isfinite(P[i, j]) || return false
+                end
+            end
+        end
+    elseif A isa AbstractSparseMatrixCSC
+        return all(isfinite, @view(nonzeros(A)[1:nnz(A)]))
     elseif A isa Union{DenseMatrix, StridedMatrix}
         return all(isfinite, A)
     elseif A isa Diagonal
@@ -165,13 +187,14 @@ _solution_allfinite(y) = eltype(y) <: _FLOATLIKE ? all(isfinite, y) : true
     _is_generic_factorization_failure(e)
 
 Whether `e` is a wrapped factorization reporting failure by throwing
-(singular, not positive definite, or a LAPACK failure), as opposed to a usage error.
+(singular, not positive definite, zero pivot, or a LAPACK failure), as opposed to a usage error.
 `GenericFactorization`'s `solve!` maps the former to
 `ReturnCode.Failure` and rethrows the latter.
 """
 function _is_generic_factorization_failure(e)
     e isa LinearAlgebra.SingularException && return true
     e isa LinearAlgebra.PosDefException && return true
+    e isa LinearAlgebra.ZeroPivotException && return true
     return e isa LinearAlgebra.LAPACKException
 end
 
@@ -348,8 +371,8 @@ overhead at those sizes; larger vectors and matrix right-hand sides use `ldiv!`
     against a copy of the original `A` and return `ReturnCode.APosterioriSafetyFailure`
     if its norm exceeds `abstol + reltol * norm(b)`. Defaults to `false`.
 
-A singular or non-finite matrix, or a non-finite solution, is reported as
-`ReturnCode.Failure` rather than thrown or returned as a successful solve.
+Cache-based forward solves report a failed factorization or a non-finite computed solution as
+`ReturnCode.Failure`.
 """
 Base.@kwdef struct LUFactorization{P} <: AbstractDenseFactorization
     pivot::P = LinearAlgebra.RowMaximum()
@@ -1566,6 +1589,31 @@ end
 
 GenericFactorization(; fact_alg = LinearAlgebra.factorize) = GenericFactorization(fact_alg)
 
+_generic_factorization_readonly(alg) = alg.fact_alg isa Union{
+    typeof(LinearAlgebra.factorize), typeof(lu), typeof(qr), typeof(svd), typeof(cholesky),
+    typeof(LinearAlgebra.ldlt), typeof(bunchkaufman),
+}
+
+_generic_factorization_inplace(alg) = alg.fact_alg isa Union{
+    typeof(lu!), typeof(qr!), typeof(svd!), typeof(cholesky!), typeof(ldlt!), typeof(bunchkaufman!),
+}
+
+function _generic_factorization_input(cache, alg, A)
+    _generic_factorization_readonly(alg) && return A
+    if alg.fact_alg === lu!
+        work = cache.generic_factorization_work
+        if work !== nothing && axes(work) == axes(A)
+            return copyto!(work, A)
+        end
+        work = _typed_copy(A)
+        if work isa typeof(cache.A)
+            cache.generic_factorization_work = work
+        end
+        return work
+    end
+    return _typed_copy(A)
+end
+
 function do_factorization(alg::GenericFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
     fact = alg.fact_alg(A)
@@ -1831,7 +1879,8 @@ function init_cacheval(
         maxiters::Int,
         abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
-    return do_factorization(alg, A, b, u)
+    work = _generic_factorization_readonly(alg) ? A : _typed_copy(A)
+    return do_factorization(alg, work, b, u)
 end
 
 function init_cacheval(
@@ -2864,12 +2913,13 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
                     alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
                 )
             end
+            aliases_A = $isgeneric && cache.alias_A && _generic_factorization_inplace(alg)
             fact = if $isgeneric
+                work_A = aliases_A ? A : _generic_factorization_input(cache, alg, A)
                 try
-                    work_A = cache.alias_A ? cache.A : copy(cache.A)
                     do_factorization(alg, work_A, cache.b, cache.u)
                 catch e
-                    cache.alias_A && (cache.generic_factorization_invalid = true)
+                    aliases_A && (cache.generic_factorization_invalid = true)
                     _is_generic_factorization_failure(e) || rethrow(e)
                     @SciMLMessage(
                         "Solver failed", cache.verbose,
@@ -2886,7 +2936,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
             # If factorization was not successful, return failure. Don't reset `isfresh`
             if _notsuccessful(fact)
-                $isgeneric && cache.alias_A && (cache.generic_factorization_invalid = true)
+                aliases_A && (cache.generic_factorization_invalid = true)
                 @SciMLMessage(
                     "Solver failed", cache.verbose,
                     :solver_failure

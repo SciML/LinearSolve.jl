@@ -297,7 +297,7 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj = y[j]
@@ -330,7 +330,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj_c = conj(y[j])
@@ -435,7 +435,7 @@ function _sparse_outer_sub!(
     @inbounds for i in 1:n
         dA.dv[i] -= z[i] * y[i]
     end
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for i in 1:(n - 1)
             dA.ev[i] -= z[i] * y[i + 1]
         end
@@ -476,6 +476,39 @@ function _sparse_outer_sub!(
     end
     return dA
 end
+_sym_offdiag(::LinearAlgebra.Symmetric, a, b) = a + b
+_sym_offdiag(::LinearAlgebra.Hermitian, a, b) = a + conj(b)
+_sym_diag(::LinearAlgebra.Symmetric, a) = a
+_sym_diag(::LinearAlgebra.Hermitian, a) = real(a)
+
+function _accumulate_pinv_cotangent!(dA::AbstractArray, src::AbstractArray)
+    dA .+= src
+    return dA
+end
+
+function _accumulate_pinv_cotangent!(
+        dA::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::AbstractMatrix
+    )
+    A_parent = parent(dA)
+    n = size(A_parent, 1)
+    if dA.uplo == 'U'
+        @inbounds for j in 1:n
+            for i in 1:(j - 1)
+                A_parent[i, j] += _sym_offdiag(dA, src[i, j], src[j, i])
+            end
+            A_parent[j, j] += _sym_diag(dA, src[j, j])
+        end
+    else
+        @inbounds for j in 1:n
+            A_parent[j, j] += _sym_diag(dA, src[j, j])
+            for i in (j + 1):n
+                A_parent[i, j] += _sym_offdiag(dA, src[i, j], src[j, i])
+            end
+        end
+    end
+    return dA
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},
@@ -849,7 +882,7 @@ function EnzymeRules.reverse(
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
         _sparse_outer_sub!(dA, z, y)
-        dA_pinv === nothing || (dA .+= dA_pinv)
+        dA_pinv === nothing || _accumulate_pinv_cotangent!(dA, dA_pinv)
         db .+= z
         dy .= eltype(dy)(0)
     end

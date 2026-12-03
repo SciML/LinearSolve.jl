@@ -229,6 +229,17 @@ end
     # u == [1, t] / (1 + t^2) for A = [1 t; 0 0]
     @test dA ≈ [-2 2; 0 0]
     @test db ≈ [2, 0]
+
+    function second_component(A, b)
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm()))
+        return solve!(cache).u[2]
+    end
+    rule2 = Mooncake.build_rrule(second_component, copy(A), copy(b))
+    _, (_, dA2, db2) = Mooncake.value_and_pullback!!(
+        rule2, one(Float16), second_component, copy(A), copy(b)
+    )
+    @test dA2 == Float16[0 1; 0 0]
+    @test db2 == Float16[0, 0]
 end
 
 n = 4

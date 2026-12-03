@@ -534,6 +534,15 @@ end
         @test db ≈ [0, 0] atol = 1.0e-30
     end
 
+    A16 = Float16[1 0; 0 1 // 256; 0 0]
+    b16 = Float16[0, 1 // 256, 1 // 256]
+    dA16, db16 = Zygote.gradient(A16, b16) do A, b
+        solve(LinearProblem(A, b), pivoted).u[2]
+    end
+    @test all(isfinite, dA16)
+    @test dA16 == Float16[0 0; 0 -256; 0 256]
+    @test db16 == Float16[0, 256, 0]
+
     rng = MersenneTwister(6)
     h = big"1e-25"
     for T in (BigFloat, Complex{BigFloat}),

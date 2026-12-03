@@ -1023,6 +1023,26 @@ end
             @test sol.retcode === ReturnCode.Success
             @test sol.u ≈ Float16[1, 2] / 5
         end
+        @test LinearSolve.RankRevealingQR(Float16[1 2; 2 4]).rank == 1
+
+        for T in (Float16, ComplexF16)
+            m = 32
+            A = hcat(Matrix{T}(I, m, m), zeros(T, m))
+            A[1, 1] = T(128)
+            A[m, m] = T(1 // 4096)
+            b = zeros(T, m)
+            b[m] = one(T)
+            ref = zeros(T, m + 1)
+            ref[m] = T(4096)
+            for alg in (QRFactorization(ColumnNorm()), nothing)
+                sol = solve(LinearProblem(copy(A), copy(b)), alg)
+                @test sol.retcode === ReturnCode.Success
+                @test eltype(sol.u) === T
+                @test sol.u[m] == T(4096)
+                @test sol.u == ref
+                @test A * sol.u == b
+            end
+        end
     end
 
     @testset "pivoted QR reuses both factorizations" begin

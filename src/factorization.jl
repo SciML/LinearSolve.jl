@@ -116,8 +116,9 @@ retained rows of `R`, whose `Q` spans the row space of `A`. It solves for the
 minimum-norm least-squares solution `pinv(A) b` and its adjoint, like LAPACK's
 pivoted QR does for BLAS element types.
 
-`T` is the element type of `A`. The factors use at least `Float32` precision, since
-a rank cutoff of `min(m, n) * eps` in lower precision exceeds well-resolved pivots.
+`T` is the element type of `A`. The factors use at least `Float64` precision (`Float64` or
+`ComplexF64` for half-precision inputs), since a rank cutoff of `min(m, n) * eps`
+in lower precision exceeds well-resolved pivots.
 """
 struct RankRevealingQR{T, F, G} <: LinearAlgebra.Factorization{T}
     qr::F
@@ -127,7 +128,9 @@ end
 
 _qr_working_eltype(::Type{T}) where {T} = T
 _qr_working_eltype(::Type{T}) where {T <: Union{AbstractFloat, Complex{<:AbstractFloat}}} =
-    promote_type(T, Float32)
+    promote_type(T, Float64)
+
+_to_eltype(::Type{T}, a) where {T} = eltype(a) == T ? a : convert(AbstractArray{T}, a)
 
 function RankRevealingQR(A::AbstractMatrix)
     T = float(eltype(A))
@@ -148,29 +151,42 @@ Base.size(F::RankRevealingQR, i::Integer) = size(F.qr, i)
 
 _leading_triangle(F, r) = UpperTriangular(view(F.factors, 1:r, 1:r))
 
-function _factorization_solve(F::RankRevealingQR{T}, b) where {T}
+function _rank_revealing_solve(F::RankRevealingQR, b)
     m, n = size(F)
     r = F.rank
-    size(b, 1) == m || throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $m"))
-    x = zeros(promote_type(T, eltype(b)), n, size(b)[2:end]...)
+    size(b, 1) == m ||
+        throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $m"))
+    W = promote_type(eltype(F.qr), eltype(b))
+    x = zeros(W, n, size(b)[2:end]...)
     r == 0 && return x
-    c = selectdim(F.qr.Q' * b, 1, 1:r)
+    bw = _to_eltype(W, b)
+    c = selectdim(F.qr.Q' * bw, 1, 1:r)
     selectdim(x, 1, F.qr.p) .= r == n ? _leading_triangle(F.qr, r) \ c :
         F.row_space.Q * (_leading_triangle(F.row_space, r)' \ c)
     return x
 end
 
-function _factorization_adjoint_solve(F::RankRevealingQR{T}, b) where {T}
+function _rank_revealing_adjoint_solve(F::RankRevealingQR, b)
     m, n = size(F)
     r = F.rank
-    size(b, 1) == n || throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $n"))
-    z = zeros(promote_type(eltype(F.qr), eltype(b)), m, size(b)[2:end]...)
+    size(b, 1) == n ||
+        throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $n"))
+    W = promote_type(eltype(F.qr), eltype(b))
+    z = zeros(W, m, size(b)[2:end]...)
     if r > 0
-        bp = copy(selectdim(b, 1, F.qr.p))
+        bp = _to_eltype(W, copy(selectdim(b, 1, F.qr.p)))
         selectdim(z, 1, 1:r) .= r == n ? _leading_triangle(F.qr, r)' \ bp :
             _leading_triangle(F.row_space, r) \ selectdim(F.row_space.Q' * bp, 1, 1:r)
     end
-    return convert(AbstractArray{promote_type(T, eltype(b))}, F.qr.Q * z)
+    return F.qr.Q * z
+end
+
+function _factorization_solve(F::RankRevealingQR{T}, b) where {T}
+    return _to_eltype(promote_type(T, eltype(b)), _rank_revealing_solve(F, b))
+end
+
+function _factorization_adjoint_solve(F::RankRevealingQR{T}, b) where {T}
+    return _to_eltype(promote_type(T, eltype(b)), _rank_revealing_adjoint_solve(F, b))
 end
 
 _factorization_solve(F, b) = F \ b
@@ -199,14 +215,19 @@ or row space of `A` moves with `A`, or `nothing` when there is none. With
 function _pinv_cotangent(cache, λ, ū, x)
     F = _rank_revealing_factorization(cache)
     (F === nothing || F.rank == size(F, 1) == size(F, 2)) && return nothing
-    residual = _orthogonal_complement(F.qr.Q, F.rank, cache.b)
-    ∂A = residual * _factorization_solve(F, λ)'
+    W = eltype(F.qr)
+    bw = _to_eltype(promote_type(W, eltype(cache.b)), cache.b)
+    λw = _to_eltype(promote_type(W, eltype(λ)), λ)
+    residual = _orthogonal_complement(F.qr.Q, F.rank, bw)
+    ∂A = residual * _rank_revealing_solve(F, λw)'
     if F.rank < size(F, 2)
         p = F.qr.p
-        null = _orthogonal_complement(F.row_space.Q, F.rank, copy(selectdim(ū, 1, p)))
-        selectdim(∂A, 2, p) .+= _factorization_adjoint_solve(F, x) * null'
+        ūw = _to_eltype(promote_type(W, eltype(ū)), copy(selectdim(ū, 1, p)))
+        null = _orthogonal_complement(F.row_space.Q, F.rank, ūw)
+        xw = _to_eltype(promote_type(W, eltype(x)), x)
+        selectdim(∂A, 2, p) .+= _rank_revealing_adjoint_solve(F, xw) * null'
     end
-    return ∂A
+    return _to_eltype(promote_type(eltype(F), eltype(ū), eltype(x)), ∂A)
 end
 
 function _rank_revealing_factorization(cache)
@@ -1117,11 +1138,11 @@ rank-deficient (least-squares) system: it reports `ReturnCode.Failure` when a
 diagonal entry of `R` is exactly zero, and can return an overflowing solution
 when one is merely negligible. Pass `ColumnNorm()` for a rank-revealing
 factorization that truncates the rank the way `A \\ b` does. Element types that
-LAPACK does not support are factored in a copy with at least `Float32` precision, and
-pivots up to `min(size(A)...) * eps` of that precision, relative to the largest one,
-are truncated. The default algorithm handles this automatically — it starts with the
-cheaper unpivoted QR and re-solves with `QRFactorization(ColumnNorm())` if `A` turns
-out to be rank-deficient.
+LAPACK does not support are factored in a copy with at least `Float64` precision (`Float64` or
+`ComplexF64` for half-precision inputs), and pivots up to `min(size(A)...) * eps` of that
+precision, relative to the largest one, are truncated. The default algorithm handles this
+automatically — it starts with the cheaper unpivoted QR and re-solves with
+`QRFactorization(ColumnNorm())` if `A` turns out to be rank-deficient.
 """
 struct QRFactorization{P} <: AbstractDenseFactorization
     pivot::P

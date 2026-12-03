@@ -330,12 +330,19 @@ where `λ` is the cotangent of `b` and the cotangent of `A` is `-λ xᴴ + ∂A`
 function _adjoint_solve(
         cache::LinearCache, ū, A, x; linsolve = cache.sensealg.linsolve
     )
-    λ = if linsolve === missing
-        _adjoint_solve(cache, ū, A)
+    if linsolve === missing
+        F = _rank_revealing_factorization(cache)
+        if F !== nothing
+            λw = _rank_revealing_adjoint_solve(F, ū)
+            ∂A = _pinv_cotangent(cache, λw, ū, x)
+            λ = _to_eltype(promote_type(eltype(F), eltype(ū)), λw)
+            return λ, ∂A
+        end
+        λ = _adjoint_solve(cache, ū, A)
     else
         Pl, Pr = _adjoint_precs(linsolve, cache.sensealg, cache.Pl, cache.Pr)
         invprob = LinearProblem(adjoint(A), ū)
-        solve(invprob, linsolve; cache.abstol, cache.reltol, cache.verbose, Pl, Pr).u
+        λ = solve(invprob, linsolve; cache.abstol, cache.reltol, cache.verbose, Pl, Pr).u
     end
     return λ, _pinv_cotangent(cache, λ, ū, x)
 end

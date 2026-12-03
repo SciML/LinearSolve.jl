@@ -94,6 +94,10 @@ function Mooncake.rrule!!(
         ∂∅ = NoRData()
         ∂u = sol.dx.data.u
 
+        if !iszero(fdata(_cache.dx).fields.u)
+            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
+        end
+
         # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
         # above when the factorization may have overwritten `cache.A`.
         λ, ∂A_pinv = LinearSolve._adjoint_solve(
@@ -105,13 +109,8 @@ function Mooncake.rrule!!(
         ∂A_pinv === nothing || (∂A = ∂A .+ ∂A_pinv)
         ∂b = λ
 
-        if (iszero(∂b) || iszero(∂A)) && !iszero(tu)
-            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
-        end
-
         fdata(_cache.dx).fields.A .+= ∂A
         fdata(_cache.dx).fields.b .+= ∂b
-        fdata(_cache.dx).fields.u .+= ∂u
 
         # rdata for cache is a struct with NoRdata field values
         return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)

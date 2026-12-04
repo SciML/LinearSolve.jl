@@ -257,7 +257,8 @@ calling the constructor directly.
   - `assumptions::OperatorAssumptions{issq}`: Properties promised about `A`.
   - `sensealg::S`: Sensitivity algorithm associated with the solve.
   - `sparse_reduction::Tred`: State for persistent sparse-pattern reduction, or `nothing`.
-  - `alias_A::Bool`: Whether the caller permits replacing or mutating `A`.
+  - `alias_A::Bool`: Whether the solver may use the caller's coefficient matrix directly,
+    including for in-place factorization when supported by the algorithm.
 
 # Interface rules
 

@@ -22,11 +22,8 @@ using LinearSolve, LinearAlgebra, RecursiveFactorization, SparseArrays, StaticAr
         invalid = Ref(false)
         settings_error = ArgumentError("scaling settings contain Infs or NaNs")
         factor = function (A)
-            if invalid[]
-                A[1, 1] = 0
-                throw(settings_error)
-            end
-            return lu!(A)
+            invalid[] && throw(settings_error)
+            return lu(A)
         end
         A = [2.0 1.0; 1.0 3.0]
         cache = init(
@@ -73,6 +70,47 @@ end
             @test sol.u ≈ [0.5, 1]
             @test parent(A2) == parent(cache.A) == 2 .* data
         end
+    end
+end
+
+@testset "Generic factorization dispatches on an aliased view" begin
+    M = [4.0 2.0 9.0; 1.0 3.0 9.0; 8.0 8.0 9.0]
+    A = view(M, 1:2, 1:2)
+    f(A::SubArray) = lu(A)
+    cache = init(
+        LinearProblem(A, [1.0, 2.0]), GenericFactorization(f);
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [-0.1, 0.7]
+
+    M[1, 1] = 2
+    cache.A = A
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [-0.25, 0.75]
+end
+
+@testset "Configured in-place factorization receives the aliased matrix" begin
+    operand = Ref{Matrix{Float64}}()
+    function f(A)
+        operand[] = A
+        return lu!(A; check = false)
+    end
+    W = [2.0 1.0; 1.0 3.0]
+    cache = init(
+        LinearProblem(W, [1.0, 2.0]), GenericFactorization(f);
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    @test operand[] === W
+    for (A, expected) in (([4.0 2.0; 1.0 3.0], [-0.1, 0.7]), ([2.0 2.0; 1.0 3.0], [-0.25, 0.75]))
+        copyto!(W, A)
+        cache.A = W
+        sol = solve!(cache)
+        @test operand[] === W
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
     end
 end
 

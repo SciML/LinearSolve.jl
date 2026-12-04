@@ -1577,11 +1577,16 @@ factorization API. Quoting from Base:
   - fact_alg: the factorization algorithm to use. Defaults to `LinearAlgebra.factorize`, but can be
     swapped to choices like `lu`, `qr`
 
-A factorization that fails — a singular or non-finite matrix, or a wrapped
-`fact_alg` such as `lu!`/`cholesky` that reports failure by throwing
-`SingularException`/`PosDefException` — is not thrown from `solve!`; the
-solution carries `ReturnCode.Failure`, so callers such as ODE solvers can
-reject the step. Usage errors from `fact_alg` still throw.
+With `LinearAliasSpecifier(alias_A = true)`, `fact_alg` can operate on the
+supplied matrix directly, including during cache initialization. Refill or
+replace the matrix before refactorizing if the callable overwrites it.
+With `alias_A = false`, the bare `lu!` callable uses a private work buffer for
+cached refactorizations.
+
+During `solve!`, non-finite coefficient matrices and numerical factorization
+failures such as `SingularException` and `PosDefException` produce
+`ReturnCode.Failure`. Usage errors from `fact_alg` propagate. A callable
+evaluated during cache initialization can throw from `init`.
 """
 struct GenericFactorization{F} <: AbstractDenseFactorization
     fact_alg::F
@@ -1589,29 +1594,16 @@ end
 
 GenericFactorization(; fact_alg = LinearAlgebra.factorize) = GenericFactorization(fact_alg)
 
-_generic_factorization_readonly(alg) = alg.fact_alg isa Union{
-    typeof(LinearAlgebra.factorize), typeof(lu), typeof(qr), typeof(svd), typeof(cholesky),
-    typeof(LinearAlgebra.ldlt), typeof(bunchkaufman),
-}
-
-_generic_factorization_inplace(alg) = alg.fact_alg isa Union{
-    typeof(lu!), typeof(qr!), typeof(svd!), typeof(cholesky!), typeof(ldlt!), typeof(bunchkaufman!),
-}
-
-function _generic_factorization_input(cache, alg, A)
-    _generic_factorization_readonly(alg) && return A
-    if alg.fact_alg === lu!
-        work = cache.generic_factorization_work
-        if work !== nothing && axes(work) == axes(A)
-            return copyto!(work, A)
-        end
-        work = _typed_copy(A)
-        if work isa typeof(cache.A)
-            cache.generic_factorization_work = work
-        end
-        return work
+function _generic_lu_work(cache, A)
+    work = cache.generic_factorization_work
+    if work !== nothing && axes(work) == axes(A)
+        return copyto!(work, A)
     end
-    return _typed_copy(A)
+    work = _typed_copy(A)
+    if work isa typeof(cache.A)
+        cache.generic_factorization_work = work
+    end
+    return work
 end
 
 function do_factorization(alg::GenericFactorization, A, b, u)
@@ -1879,8 +1871,7 @@ function init_cacheval(
         maxiters::Int,
         abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
-    work = _generic_factorization_readonly(alg) ? A : _typed_copy(A)
-    return do_factorization(alg, work, b, u)
+    return do_factorization(alg, A, b, u)
 end
 
 function init_cacheval(
@@ -2913,13 +2904,14 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
                     alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
                 )
             end
-            aliases_A = $isgeneric && cache.alias_A && _generic_factorization_inplace(alg)
+            inplace_lu = $isgeneric && alg.fact_alg === lu!
+            aliased_lu = inplace_lu && cache.alias_A
             fact = if $isgeneric
-                work_A = aliases_A ? A : _generic_factorization_input(cache, alg, A)
+                work_A = inplace_lu && !cache.alias_A ? _generic_lu_work(cache, A) : A
                 try
                     do_factorization(alg, work_A, cache.b, cache.u)
                 catch e
-                    aliases_A && (cache.generic_factorization_invalid = true)
+                    aliased_lu && (cache.generic_factorization_invalid = true)
                     _is_generic_factorization_failure(e) || rethrow(e)
                     @SciMLMessage(
                         "Solver failed", cache.verbose,
@@ -2936,7 +2928,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
 
             # If factorization was not successful, return failure. Don't reset `isfresh`
             if _notsuccessful(fact)
-                aliases_A && (cache.generic_factorization_invalid = true)
+                aliased_lu && (cache.generic_factorization_invalid = true)
                 @SciMLMessage(
                     "Solver failed", cache.verbose,
                     :solver_failure

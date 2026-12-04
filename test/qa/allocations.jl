@@ -65,6 +65,21 @@ end
     end
 end
 
+@testset "Configured in-place LU on an aliased matrix" begin
+    n = 512
+    A = rand(n, n) + n * I
+    W = copy(A)
+    x = rand(n)
+    b = A * x
+    f(A) = lu!(A; check = false)
+    cache = init(
+        LinearProblem(W, b), GenericFactorization(f);
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    @test generic_lu_solve_allocations(cache, W, A) < 16 * 1024
+    @test isapprox(cache.u, x; rtol = 1.0e-12)
+end
+
 @testset "GenericLUFactorization solve! is allocation-free" begin
     n = 100
     A = rand(n, n) + n * I

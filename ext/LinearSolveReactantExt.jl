@@ -42,7 +42,16 @@ end
 function reactant_solve(prob::LinearProblem, args...; kwargs...)
     inputs = prob.u0 === nothing ? (prob.A, prob.b) : (prob.A, prob.b, prob.u0)
     if solve_route(prob, inputs, args, kwargs) === :triangular
-        u = ldiv!(similar(prob.b), prob.A, prob.b)
+        u = if isempty(prob.b)
+            order = size(prob.A, 2)
+            rhs_rows = size(prob.b, 1)
+            rhs_rows == order || throw(
+                DimensionMismatch("right-hand side has $rhs_rows rows, but the matrix has order $order")
+            )
+            copy(prob.b)
+        else
+            ldiv!(similar(prob.b), prob.A, prob.b)
+        end
         return SciMLBase.build_linear_solution(
             only(args), u, nothing, nothing; retcode = ReturnCode.Success
         )

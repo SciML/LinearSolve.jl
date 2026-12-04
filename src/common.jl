@@ -1007,6 +1007,14 @@ lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factori
 Algorithms that have not opted into reusing their factorization for an adjoint solve
 fall back to factorizing `adjoint(A)`, so the keyword is always answerable. The
 solution is written into `cache.u` as usual.
+
+For a non-square `A`, call `solve!(cache)` before assigning the adjoint right-hand side,
+which has `size(A, 2)` rows. The solution has `size(A, 1)` rows, so it is returned in its
+own storage and `cache.u` is left alone. With a QR factorization it is the adjoint of the
+forward solution map applied to `b`. That satisfies `adjoint(A) x = b` whenever `A` has
+full numerical rank and the system is consistent. Otherwise it need not be a least-squares
+solution: the directions a pivoted QR truncates and the columns a wide sparse QR leaves
+out of its basic solution do not contribute.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
@@ -1019,9 +1027,10 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    x = _adjoint_solve(cache, cache.b)
+    u = size(x) == size(cache.u) ? copyto!(cache.u, x) : x
     return SciMLBase.build_linear_solution(
-        cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        cache.alg, u, nothing, cache; retcode = ReturnCode.Success
     )
 end
 

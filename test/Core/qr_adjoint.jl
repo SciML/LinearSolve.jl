@@ -1,4 +1,5 @@
 using LinearSolve, LinearAlgebra, SparseArrays, Zygote, Random, Test
+using BandedMatrices, StaticArrays
 
 @testset "QR adjoints for sparse and wide matrices" begin
     rng = MersenneTwister(1362)
@@ -48,4 +49,94 @@ using LinearSolve, LinearAlgebra, SparseArrays, Zygote, Random, Test
             pinv(Matrix(A))' * hcat(dy, 2dy)
         @test solve!(cache).u == forward
     end
+end
+
+@testset "Wide QR adjoint truncates the rank the forward solve does" begin
+    dy = [0.0, 1.0, 1.0]
+    for alg in (QRFactorization(ColumnNorm()), nothing), (ε, expected) in (
+                (3.5e-16, [0.0, 0.0]), (3.5e-10, [0.0, 1 / 3.5e-10]),
+            )
+        A = [1.0 0 0; 0 ε ε]
+        cache = init(LinearProblem(copy(A), ones(2)), alg)
+        solve!(cache)
+        @test LinearSolve._adjoint_solve(cache, dy) ≈ expected
+        @test LinearSolve._adjoint_solve(cache, [dy [2.0, 0, 0]]) ≈ [expected [2.0, 0]]
+        db, = Zygote.gradient(b -> dot(dy, solve(LinearProblem(A, b), alg).u), ones(2))
+        @test db ≈ expected
+    end
+
+    # A static right-hand side promotes the factors, which keeps the small direction.
+    A = Float32[1 0 0; 0 3.5f-8 3.5f-8]
+    alg = QRFactorization(ColumnNorm())
+    db, = Zygote.gradient(b -> dot(dy, solve(LinearProblem(A, b), alg).u), SVector(0.0, 1.0))
+    @test db ≈ [0, 1 / 3.5e-8] rtol = 1.0e-6
+
+    cache = init(LinearProblem(zeros(0, 3), zeros(0)), alg)
+    solve!(cache)
+    @test LinearSolve._adjoint_solve(cache, dy) == zeros(0)
+end
+
+@testset "Matrix cotangent of rectangular QR solves" begin
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        dA, = Zygote.gradient(
+            A -> solve(LinearProblem(A, [1.0, 0.0]), alg).u[3], [1.0 0 0; 0 1 0]
+        )
+        @test dA ≈ [0 0 1; 0 0 0]
+    end
+
+    rng = MersenneTwister(1394)
+    rank_deficient = randn(rng, 3, 2) * randn(rng, 2, 6)
+    for (A, sparse_input) in (
+            (randn(rng, 4, 9), false), (rank_deficient, false),
+            (randn(rng, ComplexF64, 4, 9), false),
+            (Matrix(sprandn(rng, 12, 5, 0.3) + sparse(1.0I, 12, 5)), true),
+            (Matrix(sprandn(rng, 5, 12, 0.3) + sparse(1.0I, 5, 12)), true),
+        )
+        m, n = size(A)
+        convert_A = sparse_input ? sparse : identity
+        b, dy = randn(rng, eltype(A), m), randn(rng, eltype(A), n)
+        alg = QRFactorization(ColumnNorm())
+        loss(A) = real(dot(dy, solve(LinearProblem(A, b), alg).u))
+        dA, = Zygote.gradient(loss, convert_A(A))
+        # Scaling by invertible matrices keeps the rank of a dense `A`, and the mask keeps
+        # the sparsity pattern of a sparse one.
+        M, N = randn(rng, eltype(A), m, m), randn(rng, eltype(A), n, n)
+        dir = sparse_input ? (M * A) .* .!iszero.(A) : M * A + A * N
+        perturb(h) = sparse_input ? sparse(A + h * dir) : (I + h * M) * A * (I + h * N)
+        h = 1.0e-6
+        reference = (loss(perturb(h)) - loss(perturb(-h))) / 2h
+        @test real(dot(dA, dir)) ≈ reference rtol = 1.0e-5
+    end
+end
+
+@testset "Public adjoint solve of a rectangular system" begin
+    for (A, alg) in (
+            ([1.0 0 0; 0 2 0], QRFactorization(ColumnNorm())),
+            (sparse([1.0 0; 0 2; 1 1]), QRFactorization()),
+            (sparse([1.0 1.0]), QRFactorization()),
+        )
+        m, n = size(A)
+        b = collect(1.0:m)
+        cache = init(LinearProblem(copy(A), copy(b)), alg)
+        forward = copy(solve!(cache).u)
+        c = collect(1.0:n)
+        cache.b = copy(c)
+        F = A isa Matrix ? qr(A, ColumnNorm()) : qr(A)
+        @test solve!(cache; adjoint = true).u ≈ (F \ Matrix(1.0I, m, m))' * c
+        @test cache.u == forward
+        cache.b = copy(b)
+        @test solve!(cache).u ≈ forward
+    end
+end
+
+@testset "Wide out-of-place banded QR adjoint" begin
+    A = BandedMatrix([1.0 0 0; 0 2 0], (0, 0))
+    cache = init(LinearProblem(A, ones(2)), QRFactorization(false))
+    solve!(cache)
+    @test LinearSolve._adjoint_solve(cache, [3.0, 4.0, 5.0]) ≈ [3, 2]
+    db, = Zygote.gradient(
+        b -> dot([3.0, 4.0, 5.0], solve(LinearProblem(A, b), QRFactorization(false)).u),
+        ones(2)
+    )
+    @test db ≈ [3, 2]
 end

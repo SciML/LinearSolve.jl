@@ -63,22 +63,14 @@ function update_cacheval!(cache, cacheval::DefaultLinearSolverInit, name::Symbol
 end
 
 @generated function __setfield!(cache::DefaultLinearSolverInit, alg::DefaultLinearSolver, v)
-    ex = :()
+    ex = :(error("Algorithm Choice not Allowed"))
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
-        newex = quote
-            setfield!(cache, $(Meta.quot(alg)), v)
-        end
+        # A field that can't hold `v` would only throw, and `--trim=safe` can't compile that call.
+        hasfield(cache, alg) && v <: fieldtype(cache, alg) || continue
         alg_enum = getproperty(LinearSolve.DefaultAlgorithmChoice, alg)
-        ex = if ex == :()
-            Expr(
-                :elseif, :(alg.alg == $(alg_enum)), newex,
-                :(error("Algorithm Choice not Allowed"))
-            )
-        else
-            Expr(:elseif, :(alg.alg == $(alg_enum)), newex, ex)
-        end
+        ex = :(alg.alg == $(alg_enum) ? setfield!(cache, $(Meta.quot(alg)), v) : $ex)
     end
-    return ex = Expr(:if, ex.args...)
+    return ex
 end
 
 # Handle special case of Column-pivoted QR fallback for LU
@@ -724,6 +716,13 @@ const _SPARSE_LU_FALLBACK_ALGORITHMS = Symbol.(
     )
 )
 
+# Whether a QR fallback taken by `alg` came from the sparse LU route
+# (`_do_sparse_qr_fallback`) rather than the dense one (`_do_qr_fallback`). The cache
+# reuse and adjoint paths must read the slot that route wrote; the type of `cache.A`
+# does not decide it, since e.g. a `Tridiagonal` takes the dense route.
+_used_sparse_qr_fallback(alg::DefaultLinearSolver) =
+    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS
+
 _qr_fallback_pivot(A::GPUArraysCore.AnyGPUArray) = NoPivot()
 function _qr_fallback_pivot(A)
     if _is_gpu_sparse(A)
@@ -1259,10 +1258,10 @@ end
     return quote
         if cache.cacheval isa DefaultLinearSolverInit &&
                 cache.cacheval.fell_back_to_qr && !cache.isfresh
-            if cache.A isa DenseMatrix
-                _reuse_qr_fallback(cache, alg)
-            else
+            if _used_sparse_qr_fallback(alg)
                 _reuse_sparse_qr_fallback(cache, alg)
+            else
+                _reuse_qr_fallback(cache, alg)
             end
         else
             # `isfresh` can be set without assigning `cache.A` (in-place edits of
@@ -1300,9 +1299,9 @@ forward solve is already the minimum-norm least-squares one).
 """
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     cv = cache.cacheval
-    if cache.A isa DenseMatrix
+    if !_used_sparse_qr_fallback(cache.alg)
         A = cv.A_backup
-        Aq = adjoint(A)
+        Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
             qr(Aq)
         else

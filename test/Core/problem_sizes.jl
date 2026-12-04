@@ -187,6 +187,15 @@ end
         @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
     end
 
+    @testset "warm rectangular adjoint RHS reinitialization" begin
+        A_rect = [2.0 0.0 0.0; 0.0 3.0 0.0]
+        cache = init(LinearProblem(A_rect, [2.0, 6.0]), SVDFactorization())
+        @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+        reinit!(cache; b = [2.0, 6.0, 0.0], u = zeros(2))
+        @test_throws DimensionMismatch solve!(cache)
+        @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
+    end
+
     @testset "RHS reinit! during an announced resize" begin
         cache = init(LinearProblem([2.0 0.0; 0.0 3.0], [2.0, 6.0]), LUFactorization())
         @test solve!(cache).u ≈ [1.0, 2.0]

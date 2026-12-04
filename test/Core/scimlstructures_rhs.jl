@@ -119,24 +119,28 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         @test cache.abstol isa Real
     end
 
-    @testset "dimension mismatches are rejected without changing the cache" begin
+    @testset "one-shot and initialization dimension mismatches" begin
         for bad in (short_params(), long_params())
             @test_throws DimensionMismatch solve(LinearProblem(A, bad))
             @test_throws DimensionMismatch init(LinearProblem(A, bad), LUFactorization())
         end
+    end
 
-        cache = init(LinearProblem(A, params()), LUFactorization())
-        old_b = cache.b
-        old_buffer = cache.cache.b
-        old_repack = cache.repack
-        old_A = cache.A
-        @test_throws DimensionMismatch (cache.b = short_params())
-        @test cache.b === old_b
-        @test cache.cache.b === old_buffer
-        @test cache.repack === old_repack
-        @test_throws DimensionMismatch (cache.A = rand(N + 1, N + 1))
-        @test cache.A === old_A
-        @test flatten(solve!(cache).u) ≈ reference
+    @testset "staged rectangular updates ($first_field first)" for first_field in (:A, :b)
+        rhs(values) = Parameters([SubproblemParameters(values[1], 0.0, 0.0)], reshape(values[2:end], 1, :))
+        cache = init(LinearProblem([2.0 0.0; 0.0 3.0], rhs([2.0, 6.0])), QRFactorization())
+        @test flatten(solve!(cache).u) ≈ [1.0, 2.0]
+        new_A = [2.0 0.0; 0.0 3.0; 1.0 1.0]
+        new_b = rhs(new_A * [4.0, 5.0])
+        updates = first_field === :A ? (:A => new_A, :b => new_b) : (:b => new_b, :A => new_A)
+
+        setproperty!(cache, first(updates)...)
+        @test_throws DimensionMismatch solve!(cache)
+        @test flatten(cache.u) ≈ [1.0, 2.0]
+        setproperty!(cache, last(updates)...)
+        sol = solve!(cache)
+        @test sol.u isa Parameters
+        @test flatten(sol.u) ≈ [4.0, 5.0]
     end
 
     # Array right-hand sides must not be diverted through this path.

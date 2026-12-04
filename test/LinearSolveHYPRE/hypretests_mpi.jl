@@ -244,6 +244,38 @@ copy!(local_sol, sol.u)
     end
 end
 
+@testset "complete native HYPRE repartitioning" begin
+    function native_diagonal_system(lower, upper, offset)
+        A = HYPREMatrix(comm, lower, upper)
+        b = HYPREVector(comm, lower, upper)
+        assembler = HYPRE.start_assemble!(A, b)
+        for idx in lower:upper
+            HYPRE.assemble!(assembler, [idx], fill(2.0, 1, 1), [2.0 * (idx + offset)])
+        end
+        HYPRE.finish_assemble!(assembler)
+        return A, b
+    end
+
+    lower, upper = rank == 0 ? (1, 2) : (3, 4)
+    A, b = native_diagonal_system(lower, upper, 0)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm)
+    cache = init(LinearProblem(A, b), alg)
+    @test SciMLBase.successful_retcode(solve!(cache))
+
+    lower, upper = rank == 0 ? (1, 1) : (2, 4)
+    new_A, new_b = native_diagonal_system(lower, upper, 2)
+    old_A, old_b, old_u = cache.A, cache.b, cache.u
+    @test_throws DimensionMismatch reinit!(cache; A = new_A, b = new_b)
+    @test cache.A === old_A && cache.b === old_b && cache.u === old_u
+
+    reinit!(cache; A = new_A, b = new_b, u = zero(new_b))
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    local_u = Vector{Float64}(undef, upper - lower + 1)
+    copy!(local_u, sol.u)
+    @test local_u ≈ (lower:upper) .+ 2
+end
+
 # Automatic distributed construction failure retcode
 n_fail = 200
 # This SPD 1D Laplacian does not converge in a single PCG iteration, so with

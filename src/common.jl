@@ -348,9 +348,13 @@ end
     return nothing
 end
 
-_check_reinit_problem_sizes(cache::LinearCache, A, b) = _check_linear_problem_sizes(A, b)
-_reinit_problem_rows(cache::LinearCache, A) = _problem_rows(A)
+function _reinit_problem_size(cache::LinearCache, A, b, u, full_replacement::Bool)
+    _check_linear_problem_sizes(A, b)
+    return _problem_size(A)
+end
+
 @inline function _check_reinit_b_size(cache::LinearCache, b)
+    getfield(cache, :resize_state) == 0 && return nothing
     _check_linear_problem_sizes(getfield(cache, :A), b)
     return _check_cache_assignment_size(cache, :b, b)
 end
@@ -836,16 +840,10 @@ end
 function Base.setproperty!(cache::StructureLinearCache, sym::Symbol, v)
     if sym === :b
         buffer, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), v)
-        _check_linear_problem_sizes(cache.cache.A, buffer)
         cache.cache.b = buffer
         setfield!(cache, :repack, repack)
         return setfield!(cache, :b, v)
-    elseif sym === :A
-        expected = _problem_size(cache.cache.A)
-        actual = _problem_size(v)
-        actual == expected || throw(DimensionMismatch("`cache.A` must have size $expected, got $actual."))
-        return setproperty!(cache.cache, sym, v)
-    elseif sym in (:Pl, :Pr, :abstol, :reltol, :maxiters)
+    elseif sym in (:A, :Pl, :Pr, :abstol, :reltol, :maxiters)
         return setproperty!(cache.cache, sym, v)
     end
     return setfield!(cache, sym, v)
@@ -1065,14 +1063,15 @@ end
 function SciMLBase.reinit!(
         cache::LinearCache;
         A = nothing,
-        b = cache.b,
-        u = cache.u,
+        b = nothing,
+        u = nothing,
         p = nothing,
         reuse_precs = false
     )
     (; alg, cacheval, abstol, reltol, maxiters, verbose, assumptions, sensealg) = cache
 
     A_changed = !isnothing(A)
+    full_replacement = !isnothing(b) && !isnothing(u)
     isfresh = A_changed
     precsisfresh = !reuse_precs && (isfresh || !isnothing(p))
     isfresh |= cache.isfresh
@@ -1088,12 +1087,11 @@ function SciMLBase.reinit!(
     # `reinit!` is an explicit problem replacement, so it may change dimensions.
     # Validate and prepare every value before mutating anything: a failed b/u
     # conversion or extension wrapping must not leave a replacement A installed.
-    if A_changed
-        _check_reinit_problem_sizes(cache, A, b)
-        new_rows = _reinit_problem_rows(cache, A)
+    problem_size = if A_changed
+        _reinit_problem_size(cache, A, b, u, full_replacement)
     else
         _check_reinit_b_size(cache, b)
-        new_rows = first(_cache_problem_size(cache))
+        _cache_problem_size(cache)
     end
     A_prepared = _prepare_cache_assignment(cache, :A, A)
     b_prepared = _prepare_cache_assignment(cache, :b, b)
@@ -1102,7 +1100,7 @@ function SciMLBase.reinit!(
     Pl_prepared = _prepare_cache_assignment(cache, :Pl, Pl)
     Pr_prepared = _prepare_cache_assignment(cache, :Pr, Pr)
     A_changed &&
-        setfield!(cache, :resize_state, _encode_resize_state(new_rows, false, false))
+        setfield!(cache, :resize_state, _encode_resize_state(first(problem_size), false, false))
 
     _setproperty!(cache, :A, A_prepared, A, false)
     _setproperty!(cache, :b, b_prepared, b, false)
@@ -1110,6 +1108,7 @@ function SciMLBase.reinit!(
     _setproperty!(cache, :p, p_prepared, p, false)
     _setproperty!(cache, :Pl, Pl_prepared, Pl, false)
     _setproperty!(cache, :Pr, Pr_prepared, Pr, false)
+    A_changed && _set_cache_problem_size!(cache, problem_size)
     cache.isfresh = isfresh
     cache.precsisfresh = precsisfresh
     return nothing

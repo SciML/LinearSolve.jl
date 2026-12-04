@@ -195,18 +195,27 @@ function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbo
     return LinearSolve._check_cache_assignment_size(cache, name, x)
 end
 
-function LinearSolve._check_reinit_problem_sizes(cache::LinearCacheHYPRE, A, b)
+function LinearSolve._reinit_problem_size(cache::LinearCacheHYPRE, A, b, u, full_replacement::Bool)
     if A isa HYPREMatrix
+        if full_replacement && b isa HYPREVector && u isa HYPREVector
+            _compatible_hypre_comms(A.comm, cache.A.comm) || throw(
+                DimensionMismatch("`cache.A` must keep a compatible HYPRE communicator.")
+            )
+            _check_hypre_problem_layout(A, b, u; collective = true)
+            return _hypre_global_size(A)
+        end
         _check_hypre_cache_assignment_size(cache, :A, A)
+        expected_size = LinearSolve._cache_problem_size(cache)
         if b isa HYPREVector
             _check_hypre_cache_assignment_size(cache, :b, b)
         else
-            expected = first(LinearSolve._cache_problem_size(cache))
+            expected = first(expected_size)
             actual = LinearSolve._problem_rows(b)
             actual == expected || throw(
                 DimensionMismatch("`b` must have $expected global rows, got $actual.")
             )
         end
+        return expected_size
     elseif b isa HYPREVector
         expected_size = LinearSolve._cache_problem_size(cache)
         actual_size = LinearSolve._problem_size(A)
@@ -217,11 +226,9 @@ function LinearSolve._check_reinit_problem_sizes(cache::LinearCacheHYPRE, A, b)
     else
         LinearSolve._check_linear_problem_sizes(A, b)
     end
-    return nothing
+    return LinearSolve._problem_size(A)
 end
 
-LinearSolve._reinit_problem_rows(cache::LinearCacheHYPRE, A::HYPREMatrix) =
-    first(LinearSolve._cache_problem_size(cache))
 function LinearSolve._check_reinit_b_size(cache::LinearCacheHYPRE, b)
     resize_rows = LinearSolve._resize_rows(getfield(cache, :resize_state))
     actual_rows = first(LinearSolve._cache_problem_size(cache))

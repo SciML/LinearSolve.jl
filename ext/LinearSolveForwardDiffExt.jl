@@ -560,7 +560,7 @@ function __dual_init(
         non_partial_cache,
         ∂_A,
         ∂_b,
-        !isnothing(∂_b) ? zero.(∂_b) : ∂_b,
+        !isnothing(∂_b) ? fill!(similar(non_partial_cache.u, eltype(∂_b)), zero(eltype(∂_b))) : nothing,
         partials_A_list,
         partials_b_list,
         rhs_list,

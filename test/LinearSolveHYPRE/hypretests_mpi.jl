@@ -194,6 +194,7 @@ shifted_A = HYPREMatrix(comm, ilower + 1, iupper + 1)
 shifted_b = HYPREVector(comm, ilower + 1, iupper + 1)
 @test_throws DimensionMismatch (cache.A = shifted_A)
 @test_throws DimensionMismatch (cache.b = shifted_b)
+@test_throws DimensionMismatch SciMLBase.reinit!(cache; b = shifted_b)
 @test_throws DimensionMismatch SciMLBase.reinit!(
     cache; A = shifted_A, b = shifted_b, u = cache.u
 )
@@ -218,6 +219,30 @@ sol = solve!(cache)
 @test sol.resid < TOL
 copy!(local_sol, sol.u)
 @test local_sol ≈ fill(4.0, local_size)
+
+@testset "HYPRE cache updates on a congruent communicator" begin
+    dup = MPI.Comm_dup(comm)
+    A, b = get_julia_system(2.0)
+    _, b_new = get_julia_system(10.0)
+    bdup = HYPREVector(dup, b_new[ilower:iupper], ilower, iupper)
+    Adup = HYPREMatrix(dup, 2 .* A[ilower:iupper, :], ilower, iupper)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
+    @testset "$update update" for update in (:rhs, :reinit, :matrix)
+        cache = init(LinearProblem(A, b), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        if update === :rhs
+            cache.b = bdup
+        elseif update === :reinit
+            SciMLBase.reinit!(cache; b = bdup)
+        else
+            cache.A = Adup
+        end
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        copy!(local_sol, sol.u)
+        @test local_sol ≈ fill(update === :matrix ? 1.0 : 10.0, local_size)
+    end
+end
 
 # Automatic distributed construction failure retcode
 n_fail = 200

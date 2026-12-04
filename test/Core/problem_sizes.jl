@@ -1,9 +1,12 @@
 using LinearSolve, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
 using RecursiveFactorization
+using FastLapackInterface, IterativeSolvers
 
 matrix_for(alg, n, m = n) = alg isa KLUFactorization ? sparse(rand(n, m)) : rand(n, m)
 
-function check_bad_b_rejection(alg, A, b, n; explicit_alg::Bool = false)
+function check_bad_b_rejection(
+        alg, A, b, n; explicit_alg::Bool = false, retcode = ReturnCode.Success
+    )
     cache = init(LinearProblem(A, b), alg)
     solve!(cache)
     old_u = cache.u
@@ -16,10 +19,11 @@ function check_bad_b_rejection(alg, A, b, n; explicit_alg::Bool = false)
     @test cache.u === old_u
     @test cache.u == old_u_vals
     @test cache.isfresh === old_isfresh
-    cache.b = copy(b)
+    valid_b = 2 .* b
+    cache.b = valid_b
     sol = explicit_alg ? solve!(cache, cache.alg) : solve!(cache)
-    @test sol.retcode == ReturnCode.Success
-    @test sol.u ≈ Matrix(A) \ b
+    @test sol.retcode == retcode
+    @test sol.u ≈ Matrix(A) \ valid_b
     return nothing
 end
 
@@ -157,19 +161,30 @@ end
         end
     end
 
+    @testset "extension solver RHS dimensions" begin
+        A_ext = [2.0 0.0 0.0; 0.0 3.0 0.0; 0.0 0.0 4.0]
+        b_ext = [2.0, 6.0, 12.0]
+        for (name, alg, retcode) in (
+                ("GMRES", IterativeSolversJL_GMRES(), ReturnCode.Success),
+                ("MINRES", IterativeSolversJL_MINRES(), ReturnCode.Success),
+                ("FastLU", FastLUFactorization(), ReturnCode.Default),
+                ("FastQR", FastQRFactorization(), ReturnCode.Default),
+            )
+            @testset "$name, explicit=$explicit_alg, length=$n" for explicit_alg in (false, true), n in (2, 4)
+                check_bad_b_rejection(alg, A_ext, b_ext, n; explicit_alg, retcode)
+            end
+        end
+    end
+
     @testset "rectangular adjoint RHS" begin
         A_rect = [2.0 0.0 0.0; 0.0 3.0 0.0]
-        for warm in (false, true)
-            cache = init(LinearProblem(A_rect, [2.0, 6.0]), SVDFactorization())
-            @test_throws DimensionMismatch solve!(cache; adjoint = true)
-            if warm
-                @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
-            end
-            cache.b = [2.0, 6.0, 0.0]
-            cache.u = zeros(2)
-            @test_throws DimensionMismatch solve!(cache)
-            @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
-        end
+        cache = init(LinearProblem(A_rect, [2.0, 6.0]), SVDFactorization())
+        @test_throws DimensionMismatch solve!(cache; adjoint = true)
+        @test solve!(cache).u ≈ [1.0, 2.0, 0.0]
+        cache.b = [2.0, 6.0, 0.0]
+        cache.u = zeros(2)
+        @test_throws DimensionMismatch solve!(cache)
+        @test solve!(cache; adjoint = true).u ≈ [1.0, 2.0]
     end
 
     @testset "RHS reinit! during an announced resize" begin

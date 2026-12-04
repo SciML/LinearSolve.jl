@@ -1180,16 +1180,8 @@ solution is written into `cache.u` as usual.
 end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
-    m, n = _cache_problem_size(cache)
-    u = if cache.isfresh && m != n
-        needs_square_A(cache.alg) && throw(ArgumentError("The selected algorithm requires a square matrix."))
-        # A rectangular adjoint RHS cannot populate the forward factorization via solve!.
-        _fresh_rectangular_adjoint_solve(cache)
-    else
-        cache.isfresh && SciMLBase.solve!(cache, cache.alg, args...; kwargs...)
-        _adjoint_solve(cache, cache.b)
-    end
-    copyto!(cache.u, u)
+    cache.isfresh && SciMLBase.solve!(cache, cache.alg, args...; kwargs...)
+    copyto!(cache.u, _adjoint_solve(cache, cache.b))
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
     )

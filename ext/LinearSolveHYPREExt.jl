@@ -106,11 +106,12 @@ function LinearSolve._set_cache_problem_size!(cache::LinearCacheHYPRE, size)
     return setfield!(getfield(cache, :cacheval), :problem_size, size)
 end
 
-_hypre_matrix_layout(A::HYPREMatrix) =
-    (A.comm, A.ilower, A.iupper, A.jlower, A.jupper)
-_hypre_vector_layout(b::HYPREVector) = (b.comm, b.ilower, b.iupper)
-
 _compatible_hypre_comms(a, b) = a == b || MPI.Comm_compare(a, b) == MPI.CONGRUENT
+
+function _compatible_hypre_matrix_layout(A::HYPREMatrix, B::HYPREMatrix)
+    return (A.ilower, A.iupper, A.jlower, A.jupper) ==
+        (B.ilower, B.iupper, B.jlower, B.jupper) && _compatible_hypre_comms(A.comm, B.comm)
+end
 
 function _check_hypre_problem_layout(A, b, u; collective::Bool = false)
     matches = (A.ilower, A.iupper) == (b.ilower, b.iupper) &&
@@ -151,7 +152,7 @@ function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbo
     # must not overwrite the caller/global problem size tracked in the cacheval.
     if name === :A && x isa HYPREMatrix
         old_A = getfield(cache, :A)
-        _hypre_matrix_layout(x) == _hypre_matrix_layout(old_A) || throw(
+        _compatible_hypre_matrix_layout(x, old_A) || throw(
             DimensionMismatch("`cache.A` must keep the current HYPRE matrix layout.")
         )
         resize_rows = LinearSolve._resize_rows(getfield(cache, :resize_state))
@@ -164,7 +165,10 @@ function _check_hypre_cache_assignment_size(cache::LinearCacheHYPRE, name::Symbo
         return nothing
     elseif name === :b && x isa HYPREVector
         old_b = getfield(cache, :b)
-        _hypre_vector_layout(x) == _hypre_vector_layout(old_b) || throw(
+        (
+            (x.ilower, x.iupper) == (old_b.ilower, old_b.iupper) &&
+                _compatible_hypre_comms(x.comm, old_b.comm)
+        ) || throw(
             DimensionMismatch("`cache.b` must keep the current HYPRE vector layout.")
         )
         resize_rows = LinearSolve._resize_rows(getfield(cache, :resize_state))
@@ -246,7 +250,7 @@ function LinearSolve._setproperty!(
     if name === :A
         if getfield(cache, :resize_state) == 0
             old_A = getfield(cache, :A)
-            _hypre_matrix_layout(x) == _hypre_matrix_layout(old_A) || throw(
+            _compatible_hypre_matrix_layout(x, old_A) || throw(
                 DimensionMismatch("`cache.A` must keep the current HYPRE matrix layout.")
             )
         end

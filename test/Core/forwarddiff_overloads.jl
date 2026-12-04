@@ -1075,6 +1075,40 @@ end
     end
 end
 
+@testset "rectangular DualLinearCache solution buffer updates" begin
+    A = [2.0 0.0; 0.0 3.0; 0.0 0.0]
+    b = ForwardDiff.Dual{Nothing}.([4.0, 9.0, 0.0], 1.0)
+    @testset "$(typeof(alg)), reinit=$use_reinit" for alg in (nothing, QRFactorization(), KrylovJL_LSMR()), use_reinit in (false, true)
+        cache = init(LinearProblem(A, b), alg)
+        solve!(cache)
+        if use_reinit
+            reinit!(cache; u = zeros(2))
+        else
+            cache.u = zeros(2)
+        end
+        @test ForwardDiff.value.(cache.u) == zeros(2)
+        sol = solve!(cache)
+        @test ForwardDiff.value.(sol.u) ≈ [2.0, 3.0]
+        @test first.(ForwardDiff.partials.(sol.u)) ≈ [1 / 2, 1 / 3]
+
+        old_u, old_b = cache.u, cache.b
+        old_u_values, old_b_values = copy(old_u), copy(old_b)
+        lc = getfield(cache, :linear_cache)
+        old_primal_u, old_partials_u = copy(lc.u), copy(getfield(cache, :partials_u))
+        old_isfresh = lc.isfresh
+        if use_reinit
+            @test_throws DimensionMismatch reinit!(cache; b = 2 .* b, u = zeros(3))
+        else
+            @test_throws DimensionMismatch (cache.u = zeros(3))
+        end
+        @test cache.u === old_u && cache.u == old_u_values
+        @test cache.b === old_b && cache.b == old_b_values
+        @test lc.u == old_primal_u
+        @test getfield(cache, :partials_u) == old_partials_u
+        @test lc.isfresh == old_isfresh
+    end
+end
+
 @testset "DualLinearCache rejects mismatched assignments and reinit! before mutating buffers" begin
     d2(v, p1, p2) = ForwardDiff.Dual{Nothing}(v, p1, p2)
     D = typeof(d2(0.0, 0.0, 0.0))

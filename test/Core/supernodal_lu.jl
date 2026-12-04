@@ -3,7 +3,7 @@
 # The LinearSolve-level algorithm surface is covered in basictests.jl and
 # resolve.jl; these exercise the solver's own invariants.
 
-using LinearSolve, SparseArrays, LinearAlgebra, Random, Test
+using LinearSolve, SparseArrays, LinearAlgebra, Random, Test, OffsetArrays
 using RecursiveFactorization        # activates the RF/TriangularSolve kernels
 const SNLU = LinearSolve.SupernodalLU
 
@@ -358,6 +358,69 @@ end
         supernodal_panel_solve!(W, Y, 8; algorithm, operation = :upper)
         @test Y ≈ UpperTriangular(W) \ Y0 rtol = 1.0e-12
     end
+end
+
+@testset "SupernodalLU rejects OffsetArray b and wrong-length cache.b" begin
+    A = poisson2d(10)
+    n = size(A, 1)
+    b = randn(n)
+    alg = SupernodalLUFactorization()
+    @test_throws ArgumentError solve(
+        LinearProblem(A, OffsetArray(copy(b), 0:(n - 1))), alg
+    )
+    cache = init(LinearProblem(copy(A), copy(b)), alg)
+    solve!(cache)
+    cache.b = rand(n - 20)
+    @test_throws DimensionMismatch solve!(cache)
+    cache = init(LinearProblem(copy(A), copy(b)), alg)
+    solve!(cache)
+    cache.b = rand(n + 20)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
+@testset "SupernodalLU validates matrix RHS and in-place ldiv! arguments" begin
+    n = 10
+    F = SNLU.snlu(spdiagm(0 => fill(10.0, n), 1 => ones(n - 1), -1 => ones(n - 1)))
+    Fp = SNLU.snlu(
+        spdiagm(0 => vcat([0.0], fill(10.0, n - 1)), 1 => ones(n - 1), -1 => ones(n - 1));
+        matching = false, relax = false, ordering = :natural
+    )
+    @test F.nperturbed == 0
+    @test Fp.nperturbed > 0
+
+    @testset "nperturbed = $(G.nperturbed)" for G in (F, Fp)
+        for ax in ((1:n, 0:1), (0:(n - 1), 1:2))
+            X = zeros(n, 2)
+            @test_throws ArgumentError SNLU.solve!(X, G, OffsetArray(ones(n, 2), ax...))
+            @test all(iszero, X)
+            B = OffsetArray(ones(n, 2), ax...)
+            @test_throws ArgumentError ldiv!(G, B)
+            @test all(isone, B)
+        end
+        @test_throws ArgumentError SNLU.solve!(
+            OffsetArray(zeros(n, 0), 0:(n - 1), 1:0), G, zeros(n, 0)
+        )
+        @test_throws DimensionMismatch SNLU.solve!(zeros(n - 3, 0), G, zeros(n - 3, 0))
+        @test_throws DimensionMismatch SNLU.solve!(zeros(n, 2), G, zeros(n, 3))
+
+        b = OffsetArray(ones(n), 0:(n - 1))
+        @test_throws ArgumentError ldiv!(G, b)
+        @test all(isone, b)
+        for rhs in (ones(n - 5), ones(n + 5), ones(n - 5, 2), ones(n + 5, 2))
+            fill!(G.btmp, 7.0)
+            @test_throws DimensionMismatch ldiv!(G, rhs)
+            @test all(isone, rhs)
+            @test all(==(7.0), G.btmp)
+        end
+        @test_throws DimensionMismatch ldiv!(G, zeros(n - 5, 0))
+    end
+
+    A = poisson2d(10)
+    cache = init(LinearProblem(A, randn(size(A, 1), 2)), SupernodalLUFactorization())
+    solve!(cache)
+    cache.b = randn(size(A, 1) - 20, 2)
+    @test_throws "size(B) = (80, 2), size(X) = (100, 2)" solve!(cache)
+    @test_throws DimensionMismatch solve!(cache)
 end
 
 # https://github.com/SciML/LinearSolve.jl/issues/1314

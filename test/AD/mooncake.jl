@@ -543,6 +543,21 @@ const TINY = 1.0e-155
     @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
 end
 
+# Here `P λ` is finite and the residual is large, so moving its norm inside would overflow
+# `λ`; the exact cotangent is `r (P λ)' = [0 0; 1e300 0]`.
+@testset "Matrix gradient after QR fallback: large residual" begin
+    A = [1.0e100 0.0; 0.0 0.0]
+    b = [0.0, 1.0e200]
+    loss(A) = 1.0e300 * solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    grad_cache = prepare_gradient_cache(loss, copy(A))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+    dA_exact = [0.0 0.0; 1.0e300 0.0]
+    @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
+end
+
 # Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where
 # QR does not, and this full-rank matrix (condition number 2e9) reaches the QR
 # fallback. Its cotangent is `-λ x'` alone.

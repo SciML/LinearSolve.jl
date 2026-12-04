@@ -100,6 +100,19 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
+        # Dense QR fallback on a rank-deficient or non-square matrix: the cotangent of `A`
+        # has terms beyond `-λ x'`, built from the forward matrix and right-hand side.
+        if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver &&
+                fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
+                LinearSolve._qr_fallback_pivot(A_orig) isa LinearSolve.ColumnNorm
+            pullback = LinearSolve._qr_fallback_pullback(A_orig, b_orig, u_fwd, ∂u)
+            if pullback !== nothing
+                fdata(_cache.dx).fields.A .+= pullback[1]
+                fdata(_cache.dx).fields.b .+= pullback[2]
+                return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
+            end
+        end
+
         if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing

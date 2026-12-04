@@ -397,7 +397,16 @@ end
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
 
-# `solve(prob)` goes through a different rule, so it serves as the reference.
+# Cotangent of `A` for `x = pinv(A) * b` and output cotangent `g`, from the SVD
+# pseudoinverse, for a direction that keeps the rank of `A`.
+function pinv_solution_cotangent(A, b, g)
+    P = pinv(A)
+    x = P * b
+    λ = P' * g
+    return -λ * x' + (b - A * x) * (P * λ)' + (P' * x) * (g - P * (A * g))'
+end
+
+# `solve(prob)` goes through a different rule, so it serves as the reference for `db`.
 @testset "solve! after the default LU falls back to QR (n = $n)" for n in (4, 8, 50)
     rng = StableRNG(n)
     if n == 4
@@ -423,8 +432,10 @@ end
     once_cache(A, b) = dot(w, solve!(init(LinearProblem(A, b))).u)
     once_solve(A, b) = dot(w, solve(LinearProblem(A, b)).u)
     dA, db = grad(once_cache, Asing, c1)
-    dA_ref, db_ref = grad(once_solve, Asing, c1)
-    @test relerr(dA, dA_ref) < 1.0e-10
+    _, db_ref = grad(once_solve, Asing, c1)
+    # `Asing` is rank-deficient, and the `solve(prob)` rule still gives `dA = -λ x'`
+    # without the minimum-norm terms, so `dA` is checked against the pseudoinverse.
+    @test relerr(dA, pinv_solution_cotangent(Asing, c1, w)) < 1.0e-10
     @test relerr(db, db_ref) < 1.0e-10
 
     # A second `solve!` on the same cache reuses the QR factorization.
@@ -437,10 +448,107 @@ end
     end
     twice_solve(A, b1, b2) = once_solve(A, b1) + once_solve(A, b2)
     dA, db1, db2 = grad(twice_cache, Asing, c1, c2)
-    dA_ref, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
+    _, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
+    dA_ref = pinv_solution_cotangent(Asing, c1, w) + pinv_solution_cotangent(Asing, c2, w)
     @test relerr(dA, dA_ref) < 1.0e-10
     @test relerr(db1, db1_ref) < 1.0e-10
     @test relerr(db2, db2_ref) < 1.0e-10
+end
+
+@testset "Matrix gradient after QR fallback: A = [1 t; 0 0] (t = $t)" for t in (0.0, 0.5)
+    b = [1.0, 0.0]
+    Aof(t) = [1.0 t; 0.0 0.0]
+    primal_cache = init(LinearProblem(Aof(t), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    via_cache(t) = solve!(init(LinearProblem(Aof(t), copy(b)); verbose = false)).u[2]
+    via_solve(t) = solve(LinearProblem(Aof(t), copy(b)); verbose = false).u[2]
+    exact = (1 - t^2) / (1 + t^2)^2
+    h = 1.0e-6
+    central = (via_solve(t + h) - via_solve(t - h)) / 2h
+    grad_cache = prepare_gradient_cache(via_cache, t)
+    val, (_, dt) = Mooncake.value_and_gradient!!(grad_cache, via_cache, t)
+    @test via_solve(t) ≈ t / (1 + t^2)
+    @test val ≈ t / (1 + t^2)
+    @test central ≈ exact rtol = 1.0e-8
+    @test dt ≈ exact rtol = 1.0e-12
+end
+
+# From #1495: `A` has rank 1 for every `t`, and `b` is in its range.
+@testset "Matrix gradient after QR fallback: rank-1 A from #1495" begin
+    u = [1.0, 2, 3, 4]
+    w = [2.0, -1, 0, 0]
+    Aof(t) = u * [t, 2, 3, 4]'
+    dAdt = u * [1.0, 0, 0, 0]'
+    via_cache(A) = dot(w, solve!(init(LinearProblem(A, copy(u)); verbose = false)).u)
+    via_solve(A) = dot(w, solve(LinearProblem(A, copy(u)); verbose = false).u)
+    primal_cache = init(LinearProblem(Aof(1.0), copy(u)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    h = 1.0e-5
+    central = (via_solve(Aof(1 + h)) - via_solve(Aof(1 - h))) / 2h
+    grad_cache = prepare_gradient_cache(via_cache, Aof(1.0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, via_cache, Aof(1.0))
+    @test central ≈ 1 / 15 rtol = 1.0e-8
+    @test dot(dA, dAdt) ≈ 1 / 15 rtol = 1.0e-12
+    @test dA ≈ pinv_solution_cotangent(Aof(1.0), u, w) rtol = 1.0e-12
+end
+
+# `b` is outside the range of `A` and `w` has a component in its null space, so all three
+# terms of the cotangent contribute. `A(t)` has rank 3 for every `t`.
+@testset "Matrix gradient after QR fallback: inconsistent b ($T)" for T in (Float64, ComplexF64)
+    rng = StableRNG(3)
+    A0 = zeros(T, 4, 4)
+    A0[1:3, 1:3] = randn(rng, T, 3, 3)
+    X = randn(rng, T, 4, 4)
+    Y = randn(rng, T, 4, 4)
+    Aof(t) = (I + t * X) * A0 * (I + t * Y)
+    dAdt = X * A0 + A0 * Y
+    b = randn(rng, T, 4)
+    w = randn(rng, T, 4)
+    loss(A) = real(dot(w, solve!(init(LinearProblem(A, copy(b)); verbose = false)).u))
+
+    primal_cache = init(LinearProblem(copy(A0), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    @test norm(b - A0 * primal_cache.u) > 0.1
+
+    h = 1.0e-5
+    pinv_loss(t) = real(dot(w, pinv(Aof(t)) * b))
+    central = (pinv_loss(h) - pinv_loss(-h)) / 2h
+    dA_ref = pinv_solution_cotangent(A0, b, w)
+    grad_cache = prepare_gradient_cache(loss, copy(A0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A0))
+    @test real(dot(dA_ref, dAdt)) ≈ central rtol = 1.0e-7
+    @test real(dot(dA, dAdt)) ≈ central rtol = 1.0e-7
+    @test dA ≈ dA_ref rtol = 1.0e-12
+end
+
+# Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where
+# QR does not, and this full-rank matrix (condition number 2e9) reaches the QR
+# fallback. Its cotangent is `-λ x'` alone.
+@testset "Matrix gradient after QR fallback: full-rank ill-conditioned A" begin
+    n = 60
+    A = Matrix{Float64}(I, n, n)
+    for i in 1:n, j in 1:(i - 1)
+        A[i, j] = -0.9
+    end
+    A[:, n] .= 1.0e-8
+    b = 1.0e295 * sin.(1:n)
+    w = 1.0e-10 * cos.(1:n)
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    loss(A, b) = dot(w, solve!(init(LinearProblem(A, b); verbose = false)).u)
+    grad_cache = prepare_gradient_cache(loss, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A), copy(b))
+    λ = big.(A)' \ big.(w)
+    dA_ref = -λ * (big.(A) \ big.(b))'
+    @test norm(dA - dA_ref) / norm(dA_ref) < 1.0e-12
+    @test norm(db - λ) / norm(λ) < 1.0e-12
 end
 
 # The second right-hand side overflows, so it falls back to QR after the first solve used LU.

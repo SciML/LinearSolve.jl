@@ -79,10 +79,19 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
+    # The route this solve took: a later solve on the same matrix can fall back to QR
+    # after this one used LU, and the pullback must still use this solve's LU.
+    fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
+        cache.cacheval.fell_back_to_qr && !cache.isfresh
+    # The dense fallback factorizes its backup of `A` in place, so `cache.A` (and `A_orig`
+    # on a solve that reuses the fallback) can hold QR factors rather than the matrix.
+    dense_fallback = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
+        LinearSolve._qr_fallback_pivot(A_orig) isa LinearSolve.ColumnNorm
+    A_fwd = dense_fallback ? copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
-    cache.A = A_orig
+    setfield!(cache, :A, convert(typeof(cache.A), A_orig))
     cache.b = b_orig
 
     function solve!_adjoint(::NoRData)
@@ -96,7 +105,21 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        if sensealg.linsolve === missing
+        # Dense QR fallback on a rank-deficient or non-square matrix: the cotangent of `A`
+        # has terms beyond `-λ x'`, built from the forward matrix and right-hand side.
+        if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver &&
+                dense_fallback
+            pullback = LinearSolve._qr_fallback_pullback(A_fwd, b_orig, u_fwd, ∂u)
+            if pullback !== nothing
+                fdata(_cache.dx).fields.A .+= pullback[1]
+                fdata(_cache.dx).fields.b .+= pullback[2]
+                return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
+            end
+        end
+
+        if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver
+            λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
+        elseif sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
             λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)

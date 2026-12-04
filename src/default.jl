@@ -1381,24 +1381,6 @@ end
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg)))' \ dy
             end
-        elseif alg in Symbol.(
-                (
-                    DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
-                    DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
-                )
-            )
-            quote
-                # `adjoint` rather than `transpose` to match the other branches, which
-                # differ for a complex eltype, and `.u` because the caller wants the
-                # solution vector the sibling branches return.
-                invprob = LinearSolve.LinearProblem(adjoint(cache.A), dy)
-                solve(
-                    invprob, cache.alg;
-                    abstol = cache.abstol,
-                    reltol = cache.reltol,
-                    verbose = cache.verbose
-                ).u
-            end
         else
             # Interpolate the algorithm name at generator time: inside `quote`, the
             # `$(alg)` of a string literal is left as a reference to a runtime binding

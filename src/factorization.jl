@@ -133,13 +133,16 @@ can report `ReturnCode.Failure` instead of factorizing garbage: LAPACK's
 matrix, so `issuccess` alone cannot detect it. Only matrix types whose stored
 entries are cheap to scan are checked: dense/strided and CSC matrices, symmetric
 and triangular wrappers with dense or CSC storage, and the banded storage of
-`Diagonal`/`Tridiagonal`/`SymTridiagonal`. Other types return `true` and
-rely on the factorization or the solution check.
+`Diagonal`/`Tridiagonal`/`SymTridiagonal`. `Transpose` and `Adjoint` use the
+same rules as their parent. Other types return `true` and rely on the
+factorization or the solution check.
 Non-floating-point element types are always finite for this purpose.
 """
 function _matrix_allfinite(A::AbstractMatrix)
     eltype(A) <: _FLOATLIKE || return true
-    if A isa Union{Symmetric, Hermitian}
+    if A isa Union{Transpose, Adjoint}
+        return _matrix_allfinite(parent(A))
+    elseif A isa Union{Symmetric, Hermitian}
         P = parent(A)
         if P isa AbstractSparseMatrixCSC
             return _csc_triangle_allfinite(P, A.uplo == 'U'; real_diagonal = A isa Hermitian)

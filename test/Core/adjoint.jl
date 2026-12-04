@@ -6,6 +6,27 @@ import CliqueTrees
 
 struct UnregisteredFactorization <: LinearSolve.AbstractFactorization end
 
+struct UpperTriangularOnlySolver <: LinearSolve.SciMLLinearSolveAlgorithm end
+
+LinearSolve.needs_concrete_A(::UpperTriangularOnlySolver) = true
+
+function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::UpperTriangularOnlySolver; kwargs...)
+    retcode = if istriu(cache.A)
+        ldiv!(cache.u, UpperTriangular(cache.A), cache.b)
+        ReturnCode.Success
+    else
+        ReturnCode.Failure
+    end
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
+end
+
+struct UpperTriangularOnlyFactors{T}
+    A::T
+end
+
+LinearAlgebra.issuccess(F::UpperTriangularOnlyFactors) = istriu(F.A)
+LinearAlgebra.ldiv!(u, F::UpperTriangularOnlyFactors, b) = ldiv!(u, UpperTriangular(F.A), b)
+
 function factorization_leaf_types(T)
     children = subtypes(T)
     isempty(children) && return Any[T]
@@ -25,6 +46,10 @@ b1 = rand(n);
     for (alg, bad) in (
             (GenericFactorization(lu), ones(2, 2)),
             (LUFactorization(), [NaN 1.0; 1.0 3.0]),
+            (
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization),
+                [NaN 1.0; 1.0 3.0],
+            ),
         )
         cache = init(LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]), alg)
         @test solve!(cache).retcode == ReturnCode.Success
@@ -34,6 +59,23 @@ b1 = rand(n);
         sol = solve!(cache; adjoint = true)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ [0.1, 0.6]
+    end
+end
+
+@testset "Explicit adjoint solve return codes" begin
+    A = [2.0 0.0; 1.0 3.0]
+    b = [4.0, 3.0]
+    @testset "$alg" for alg in (
+            UpperTriangularOnlySolver(), GenericFactorization(UpperTriangularOnlyFactors),
+        )
+        cache = init(LinearProblem(A, b), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test A' * sol.u ≈ b
+
+        cache.A = Matrix(A')
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
     end
 end
 

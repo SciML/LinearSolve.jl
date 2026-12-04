@@ -994,6 +994,10 @@ function SciMLBase.solve(
     if cache isa LinearCache && cache.A isa Matrix && !cache.alias_A && cache.A !== prob.A
         setfield!(cache, :alias_A, true)
     end
+    # Keep default forward inference independent of the explicit adjoint fallback.
+    if cache isa LinearCache && cache.alg isa DefaultLinearSolver
+        return solve!(cache, cache.alg)
+    end
     return solve!(cache)
 end
 
@@ -1022,17 +1026,21 @@ solution is written into `cache.u` as usual.
 end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
-    # The reuse is only possible once a factorization exists, and a fresh `A` has not
-    # been factorized yet.
+    alg = cache.alg
     if cache.isfresh
-        setup = solve!(cache, cache.alg, args...; kwargs...)
-        if cache.isfresh && !SciMLBase.successful_retcode(setup.retcode)
+        setup = solve!(cache, alg, args...; kwargs...)
+        if cache.isfresh && !SciMLBase.successful_retcode(setup.retcode) &&
+                (
+                _can_reuse_cache_factorization(alg, cache.cacheval) ||
+                    _default_adjoint_uses_forward_factors(alg)
+            )
             return setup
         end
     end
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    u, retcode = _adjoint_solve_result(cache, cache.b)
+    copyto!(cache.u, u)
     return SciMLBase.build_linear_solution(
-        cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        alg, cache.u, nothing, cache; retcode
     )
 end
 

@@ -73,6 +73,23 @@ end
     end
 end
 
+@testset "Non-finite wrapped dense factorization and recovery" begin
+    @testset "$wrapper with $(alg.fact_alg)" for wrapper in (transpose, adjoint),
+            alg in (GenericFactorization(), GenericFactorization(lu))
+        b = [1.0, 2.0]
+        cache = init(LinearProblem(wrapper([2.0 0.0; 0.0 3.0]), b), alg)
+        @test solve!(cache).retcode == ReturnCode.Success
+
+        cache.A = wrapper([Inf 0.0; 0.0 3.0])
+        @test solve!(cache).retcode == ReturnCode.Failure
+
+        cache.A = wrapper([1.0 0.0; 0.0 4.0])
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [1.0, 0.5]
+    end
+end
+
 @testset "Generic factorization dispatches on an aliased view" begin
     M = [4.0 2.0 9.0; 1.0 3.0 9.0; 8.0 8.0 9.0]
     A = view(M, 1:2, 1:2)

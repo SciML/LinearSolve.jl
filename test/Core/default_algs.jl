@@ -1016,6 +1016,27 @@ end
     @test solve!(cache).u ≈ [3.0, 4, 0]
 end
 
+@testset "sparse QR fallback is reused from the slot it filled" begin
+    # Dropping the stored zeros changes which sparse QR the structure heuristic picks.
+    n = 1024
+    A = spdiagm(0 => [1.0; zeros(n - 1)])
+    x = [1.0; zeros(n - 1)]
+    b = [1.0; 1.0; zeros(n - 2)]
+    assumptions = OperatorAssumptions(
+        true; nonstructural_zeros = LinearSolve.NonstructuralZeros.Present
+    )
+    for new_b! in (
+            (c, rhs) -> (c.b = rhs), (c, rhs) -> LinearSolve.SciMLBase.reinit!(c; b = rhs),
+        )
+        cache = init(LinearProblem(A, copy(b)); assumptions)
+        @test solve!(cache).u ≈ x
+        @test cache.cacheval.fell_back_to_qr
+        new_b!(cache, 2b)
+        @test solve!(cache).u ≈ 2x
+        @test solve!(cache; adjoint = true).u ≈ 2x
+    end
+end
+
 @testset "reinit! with p rebuilds preconditioners from precs" begin
     reinit! = LinearSolve.SciMLBase.reinit!
     built = Float64[]

@@ -222,6 +222,35 @@ rankdeficientalgs = (
     end
 end
 
+@testset "Default dense QR fallback rejects non-finite updates" begin
+    @testset "$alg" for alg in (
+            nothing,
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization),
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.GenericLUFactorization),
+        )
+        A = [3.0 1.0; 0.0 3.0]
+        b = [4.0, 3.0]
+        @testset "$bad_entry" for bad_entry in (Inf, NaN)
+            cache = init(LinearProblem(copy(A), copy(b)), alg)
+            @test solve!(cache).retcode == ReturnCode.Success
+
+            cache.A = [bad_entry 1.0; 0.0 3.0]
+            @test solve!(cache).retcode == ReturnCode.Failure
+            reinit!(cache; b = 2 .* b)
+            @test solve!(cache).retcode == ReturnCode.Failure
+
+            reinit!(cache; A = 2 .* A)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ [1.0, 1.0]
+        end
+
+        sol = solve(LinearProblem(ones(2, 2), [2.0, 2.0]), alg)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [1.0, 1.0]
+    end
+end
+
 staticarrayalgs = (
     DirectLdiv!(),
     LUFactorization(),

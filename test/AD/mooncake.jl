@@ -558,6 +558,22 @@ end
     @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
 end
 
+# A solve outside AD falls back and leaves the QR factors in `cache.A`; a later `solve!`
+# on that cache reuses them, so its pullback must use the matrix that was factorized.
+@testset "Matrix gradient after QR fallback: cache solved before differentiation" begin
+    A = [1.0 0.0; 1.0 0.0]
+    b = [2.0, 0.0]
+    cache = init(LinearProblem(copy(A), [1.0, 0.0]); verbose = false)
+    solve!(cache)
+    @test cache.cacheval.fell_back_to_qr
+    @test cache.A != A
+    loss(cache, b) = (cache.b = b; sum(solve!(cache).u))
+    grad_cache = prepare_gradient_cache(loss, cache, copy(b))
+    _, (_, dcache, db) = Mooncake.value_and_gradient!!(grad_cache, loss, cache, copy(b))
+    @test db ≈ pinv(A)' * ones(2)
+    @test dcache.fields.A ≈ pinv_solution_cotangent(A, b, ones(2))
+end
+
 # Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where
 # QR does not, and this full-rank matrix (condition number 2e9) reaches the QR
 # fallback. Its cotangent is `-λ x'` alone.

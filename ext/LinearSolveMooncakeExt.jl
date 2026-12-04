@@ -83,6 +83,11 @@ function Mooncake.rrule!!(
     # after this one used LU, and the pullback must still use this solve's LU.
     fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
         cache.cacheval.fell_back_to_qr && !cache.isfresh
+    # The dense fallback factorizes its backup of `A` in place, so `cache.A` (and `A_orig`
+    # on a solve that reuses the fallback) can hold QR factors rather than the matrix.
+    dense_fallback = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
+        LinearSolve._qr_fallback_pivot(A_orig) isa LinearSolve.ColumnNorm
+    A_fwd = dense_fallback ? copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
@@ -103,9 +108,8 @@ function Mooncake.rrule!!(
         # Dense QR fallback on a rank-deficient or non-square matrix: the cotangent of `A`
         # has terms beyond `-λ x'`, built from the forward matrix and right-hand side.
         if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver &&
-                fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
-                LinearSolve._qr_fallback_pivot(A_orig) isa LinearSolve.ColumnNorm
-            pullback = LinearSolve._qr_fallback_pullback(A_orig, b_orig, u_fwd, ∂u)
+                dense_fallback
+            pullback = LinearSolve._qr_fallback_pullback(A_fwd, b_orig, u_fwd, ∂u)
             if pullback !== nothing
                 fdata(_cache.dx).fields.A .+= pullback[1]
                 fdata(_cache.dx).fields.b .+= pullback[2]

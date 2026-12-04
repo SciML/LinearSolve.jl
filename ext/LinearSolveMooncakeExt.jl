@@ -82,7 +82,7 @@ function Mooncake.rrule!!(
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
-    cache.A = A_orig
+    setfield!(cache, :A, A_orig)
     cache.b = b_orig
 
     function solve!_adjoint(::NoRData)

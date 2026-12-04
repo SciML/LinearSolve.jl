@@ -2,6 +2,7 @@ using ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
+using StableRNGs
 
 struct OpaqueDenseFactorization <: LinearSolve.AbstractDenseFactorization end
 struct OpaqueDenseFactorizationCache end
@@ -394,4 +395,74 @@ end
     fd_jac_A = FiniteDiff.finite_difference_jacobian(fA_closure, A) |> vec
     A_grad = en_jac[2] |> vec
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
+end
+
+# `solve(prob)` goes through a different rule, so it serves as the reference.
+@testset "solve! after the default LU falls back to QR (n = $n)" for n in (4, 8, 50)
+    rng = StableRNG(n)
+    if n == 4
+        Asing = [1.0 2 3 4; 1 2 3 4; 2 1 5 3; 7 1 1 2]
+    else
+        Asing = randn(rng, n, n) + 5I
+        Asing[:, 3] .= 0
+    end
+    c1 = Asing * randn(rng, n)
+    c2 = Asing * randn(rng, n)
+    w = randn(rng, n)
+
+    primal_cache = init(LinearProblem(copy(Asing), copy(c1)))
+    solve!(primal_cache)
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    relerr(x, ref) = norm(x - ref) / norm(ref)
+    function grad(loss, args...)
+        rule = Mooncake.build_rrule(loss, map(copy, args)...)
+        return Mooncake.value_and_gradient!!(rule, loss, map(copy, args)...)[2][2:end]
+    end
+
+    once_cache(A, b) = dot(w, solve!(init(LinearProblem(A, b))).u)
+    once_solve(A, b) = dot(w, solve(LinearProblem(A, b)).u)
+    dA, db = grad(once_cache, Asing, c1)
+    dA_ref, db_ref = grad(once_solve, Asing, c1)
+    @test relerr(dA, dA_ref) < 1.0e-10
+    @test relerr(db, db_ref) < 1.0e-10
+
+    # A second `solve!` on the same cache reuses the QR factorization.
+    function twice_cache(A, b1, b2)
+        cache = init(LinearProblem(A, b1))
+        s1 = copy(solve!(cache).u)
+        cache.b = b2
+        s2 = copy(solve!(cache).u)
+        return dot(w, s1 + s2)
+    end
+    twice_solve(A, b1, b2) = once_solve(A, b1) + once_solve(A, b2)
+    dA, db1, db2 = grad(twice_cache, Asing, c1, c2)
+    dA_ref, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
+    @test relerr(dA, dA_ref) < 1.0e-10
+    @test relerr(db1, db1_ref) < 1.0e-10
+    @test relerr(db2, db2_ref) < 1.0e-10
+end
+
+@testset "Second solve! after an in-place $(nameof(typeof(alg)))" for alg in (
+        LUFactorization(), QRFactorization(),
+    )
+    rng = StableRNG(4)
+    Ains = randn(rng, 4, 4) + 4I
+    c1 = randn(rng, 4)
+    c2 = randn(rng, 4)
+    function twice_inplace(A, b1, b2)
+        cache = init(LinearProblem(A, b1), alg; alias = LinearAliasSpecifier(alias_A = true))
+        s1 = copy(solve!(cache).u)
+        cache.b = b2
+        s2 = copy(solve!(cache).u)
+        return sum(s1 + s2)
+    end
+    rule = Mooncake.build_rrule(twice_inplace, copy(Ains), copy(c1), copy(c2))
+    _, (_, dA, db1, db2) = Mooncake.value_and_gradient!!(
+        rule, twice_inplace, copy(Ains), copy(c1), copy(c2)
+    )
+    λ = Ains' \ ones(4)
+    @test dA ≈ -λ * (Ains \ (c1 + c2))'
+    @test db1 ≈ λ
+    @test db2 ≈ λ
 end

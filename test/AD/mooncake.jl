@@ -416,8 +416,8 @@ end
 
     relerr(x, ref) = norm(x - ref) / norm(ref)
     function grad(loss, args...)
-        rule = Mooncake.build_rrule(loss, map(copy, args)...)
-        return Mooncake.value_and_gradient!!(rule, loss, map(copy, args)...)[2][2:end]
+        grad_cache = prepare_gradient_cache(loss, map(copy, args)...)
+        return Mooncake.value_and_gradient!!(grad_cache, loss, map(copy, args)...)[2][2:end]
     end
 
     once_cache(A, b) = dot(w, solve!(init(LinearProblem(A, b))).u)
@@ -462,9 +462,9 @@ end
         s2 = copy(solve!(cache).u)
         return sum(s1 + s2)
     end
-    rule = Mooncake.build_rrule(twice_factored, copy(Ains), copy(c1), copy(c2))
+    grad_cache = prepare_gradient_cache(twice_factored, copy(Ains), copy(c1), copy(c2))
     _, (_, dA, db1, db2) = Mooncake.value_and_gradient!!(
-        rule, twice_factored, copy(Ains), copy(c1), copy(c2)
+        grad_cache, twice_factored, copy(Ains), copy(c1), copy(c2)
     )
     λ = Ains' \ ones(4)
     @test dA ≈ -λ * (Ains \ (c1 + c2))'
@@ -480,15 +480,16 @@ Base.getindex(A::CopiesToMatrix, i::Int, j::Int) = A.data[i, j]
 Base.copy(A::CopiesToMatrix) = copy(A.data)
 Base.convert(::Type{CopiesToMatrix}, A::Matrix{Float64}) = CopiesToMatrix(A)
 
-# Only the forward pass: the `init` pullback does not support this matrix type.
+# `init` is outside the differentiated function: its pullback does not support this matrix type.
+# At `t = 0` the cotangent of `u` is zero and the derivative in `t` is the forward result.
 @testset "solve! rule converts the saved copy back to the type of cache.A" begin
-    function wrapped_solve(M, b)
-        cache = init(LinearProblem(CopiesToMatrix(M), b), KrylovJL_GMRES())
-        return copy(solve!(cache).u)
-    end
     M = [4.0 1.0; 1.0 3.0]
     c = [1.0, 2.0]
-    rule = Mooncake.build_rrule(wrapped_solve, copy(M), copy(c))
-    y, _ = rule(map(Mooncake.zero_fcodual, (wrapped_solve, copy(M), copy(c)))...)
-    @test Mooncake.primal(y) ≈ M \ c
+    w = [2.0, -1.0]
+    krylov_cache = init(LinearProblem(CopiesToMatrix(M), c), KrylovJL_GMRES())
+    loss(t) = t * dot(w, solve!(krylov_cache).u)
+    grad_cache = prepare_gradient_cache(loss, 0.0)
+    _, (_, dt) = Mooncake.value_and_gradient!!(grad_cache, loss, 0.0)
+    @test krylov_cache.A isa CopiesToMatrix
+    @test dt ≈ dot(w, M \ c)
 end

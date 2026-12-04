@@ -258,7 +258,7 @@ calling the constructor directly.
   - `sensealg::S`: Sensitivity algorithm associated with the solve.
   - `sparse_reduction::Tred`: State for persistent sparse-pattern reduction, or `nothing`.
   - `alias_A::Bool`: Whether the caller permits replacing or mutating `A`.
-  - `default_maxiters::Bool`: Whether `maxiters` is the default `length(b)`, which `resize!` updates.
+  - `default_maxiters::Bool`: Whether `maxiters` is the default, which each solve resets to `length(b)`.
 
 # Interface rules
 
@@ -355,7 +355,6 @@ end
 
 function Base.resize!(cache::LinearCache, i::Int)
     resize_cacheval!(cache, cache.cacheval, i)
-    cache.default_maxiters && setfield!(cache, :maxiters, i)
     setfield!(cache, :isfresh, true)
     return cache
 end
@@ -1019,6 +1018,7 @@ solution is written into `cache.u` as usual.
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
+    cache.default_maxiters && setfield!(cache, :maxiters, length(cache.b))
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
     return solve!(cache, cache.alg, args...; kwargs...)
 end

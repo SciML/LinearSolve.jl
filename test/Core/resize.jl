@@ -209,31 +209,46 @@ using LinearSolve, LinearAlgebra, Test
         end
     end
 
-    @testset "Default maxiters follows the size" begin
-        n_init, n_new = 2, 6
-        resized(n; kwargs...) = resize!(
-            init(LinearProblem(Matrix(1.0I, n_init, n_init), ones(n_init)), KrylovJL_GMRES(); kwargs...), n
-        )
-        @test resized(n_new).maxiters == n_new
-        @test resized(1).maxiters == 1
-        @test resized(n_new; maxiters = n_init).maxiters == n_init
-
-        cache = init(LinearProblem(Matrix(1.0I, n_init, n_init), ones(n_init)), KrylovJL_GMRES())
-        cache.maxiters = n_init
-        @test resize!(cache, n_new).maxiters == n_init
-
-        A = Matrix(Diagonal(1.0:n_new))
-        cache = init(
-            LinearProblem(Matrix(1.0I, n_init, n_init), ones(n_init)), KrylovJL_GMRES();
-            reltol = 1.0e-12
-        )
-        solve!(cache)
-        resize!(cache, n_new)
-        cache.A = A
-        cache.b = ones(n_new)
-        cache.u = zeros(n_new)
-        sol = solve!(cache)
+    @testset "Default maxiters follows b" begin
+        function grown(; kwargs...)
+            cache = init(LinearProblem(Matrix(1.0I, 2, 2), ones(2)), KrylovJL_GMRES(); reltol = 1.0e-12, kwargs...)
+            solve!(cache)
+            resize!(cache, 6)
+            cache.A = Matrix(Diagonal(1.0:6))
+            cache.b = ones(6)
+            cache.u = zeros(6)
+            return cache, solve!(cache)
+        end
+        cache, sol = grown()
+        @test cache.maxiters == 6
         @test sol.retcode == ReturnCode.Success
-        @test sol.u ≈ 1 ./ (1:n_new) rtol = 1.0e-8
+        @test sol.u ≈ 1 ./ (1:6) rtol = 1.0e-8
+        @test grown(; maxiters = 2)[1].maxiters == 2
+
+        cache = init(LinearProblem(Matrix(1.0I, 2, 2), ones(2)), KrylovJL_GMRES())
+        cache.maxiters = 2
+        resize!(cache, 6)
+        cache.b = ones(6)
+        @test cache.maxiters == 2
+
+        # resize! takes the row count, and b may hold several right-hand sides
+        cache = init(LinearProblem(Matrix(1.0I, 4, 4), ones(4, 2)), KrylovJL_GMRES())
+        resize!(cache, 3)
+        cache.A = Matrix(1.0I, 3, 3)
+        cache.b = ones(3, 2)
+        cache.u = zeros(3, 2)
+        solve!(cache)
+        @test cache.maxiters == 6
+
+        A = [Matrix(Diagonal(4.0 .^ (0:7))); zeros(8, 8)]
+        cache = init(LinearProblem(rand(30, 10), rand(30)), KrylovJL_LSMR(); reltol = 1.0e-12)
+        resize!(cache, 8)
+        cache.A = A
+        cache.b = A * ones(8)
+        cache.u = zeros(8)
+        sol = solve!(cache)
+        @test cache.maxiters == 16
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ ones(8) rtol = 1.0e-6
     end
 end

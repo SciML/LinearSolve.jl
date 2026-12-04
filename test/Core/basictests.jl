@@ -507,10 +507,115 @@ end
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(LinearSolve.FastLUFactorization(), prob1, prob2)
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
+        # Column pivoting has its own workspace type.
+        test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
+    end
 
-        # TODO: Resizing tests. Upstream doesn't currently support it.
-        # Need to be absolutely certain we never segfault with incorrect
-        # ws sizes.
+    @testset "FastQRFactorization refactor with column pivoting ($T)" for T in (Float64, ComplexF64)
+        if T === ComplexF64
+            A1 = T[1 - im 4 + im; 0 1 + im; 0 0]
+            b1 = T[10 + 2im, 2 + 2im, 0]
+            A2 = T[0 1 + im; 0 0; 0 0]
+            b2 = T[3 - im, 0, 0]
+        else
+            A1 = T[1 4; 0 1; 0 0]
+            b1 = T[9, 2, 0]
+            A2 = T[0 1; 0 0; 0 0]
+            b2 = T[1, 0, 0]
+        end
+
+        cache = init(LinearProblem(A1, b1), FastQRFactorization(ColumnNorm()))
+        solve!(cache)
+        cache.A = copy(A2)
+        cache.b = b2
+        x = solve!(cache).u
+
+        expected = qr(copy(A2), ColumnNorm()) \ b2
+        @test x ≈ expected
+        if T === ComplexF64
+            # The minimum-norm solution sets x₁ = 0 and solves (1 + im) * x₂ = 3 - im.
+            @test x ≈ T[0, 1 - 2im]
+        end
+        @test norm(A2 * x - b2) ≈ norm(A2 * expected - b2) atol = eps(real(T))
+    end
+
+    @testset "FastQRFactorization pivoted edge cases" begin
+        alg = FastQRFactorization(ColumnNorm())
+
+        @testset "Aliased strided view" begin
+            parent = [1.0 4 20; 0 1 30; 0 0 40]
+            A_view = @view parent[:, 1:2]
+            rhs = [9.0, 2, 0]
+            expected = qr(copy(A_view), ColumnNorm()) \ rhs
+            sol = solve(
+                LinearProblem(A_view, rhs), alg;
+                alias = LinearAliasSpecifier(alias_A = true),
+            )
+            @test sol.u ≈ expected
+        end
+
+        @testset "Noncontiguous rows on refactor" begin
+            P = [1.0 4; 0 1; 0 0]
+            Q = [1.0 4; 2 5; 3 6; 4 7; 5 8]
+            Q_original = copy(Q)
+            A_initial = @view P[1:1:3, 1:2]
+            cache = init(
+                LinearProblem(A_initial, [9.0, 2, 0]), alg;
+                alias = LinearAliasSpecifier(alias_A = true),
+            )
+            solve!(cache)
+
+            cache.A = @view Q[1:2:5, 1:2]
+            @test_throws ArgumentError solve!(cache)
+            @test Q == Q_original
+        end
+
+        @testset "Noncontiguous rows at init" begin
+            parent = ones(5, 2)
+            A_view = @view parent[1:2:5, :]
+            prob = LinearProblem(A_view, ones(3))
+            alias = LinearAliasSpecifier(alias_A = true)
+            @test_throws ArgumentError init(prob, alg; alias)
+            @test_throws ArgumentError init(prob, FastQRFactorization(); alias)
+        end
+
+        @testset "Zero-row system" begin
+            A_empty = zeros(0, 2)
+            rhs = Float64[]
+            expected = qr(A_empty, ColumnNorm()) \ rhs
+            sol = solve(LinearProblem(A_empty, rhs; u0 = ones(2)), alg)
+            @test sol.u == expected
+            @test_throws DimensionMismatch solve(LinearProblem(A_empty, [1.0]), alg)
+            @test_throws DimensionMismatch solve(LinearProblem(A_empty, rhs; u0 = ones(3)), alg)
+        end
+
+        @testset "Mismatched dimensions" begin
+            A_wide = [1.0 0 2; 0 1 0]
+            @test_throws DimensionMismatch solve(LinearProblem(A_wide, [1.0]), alg)
+            A_tall = [1.0 0; 0 1; 0 0]
+            @test_throws DimensionMismatch solve(
+                LinearProblem(A_tall, [1.0, 2, 0]; u0 = ones(3)), alg
+            )
+        end
+
+        @testset "Workspace resizing" begin
+            A_initial = [1.0 4; 0 1; 0 0; 0 0]
+            cache = init(LinearProblem(A_initial, [9.0, 2, 0, 0]), alg)
+            solve!(cache)
+
+            # Grow the pivot buffer, then change the reflector count at fixed width.
+            for A_new in ([0.0 0 1; 0 0 0; 0 0 0; 0 0 0], [0.0 1 0; 0 0 2])
+                rhs = ones(size(A_new, 1))
+                cache.A = copy(A_new)
+                cache.b = rhs
+                cache.u = zeros(size(A_new, 2))
+                x = solve!(cache).u
+
+                expected = qr(A_new, ColumnNorm()) \ rhs
+                @test x ≈ expected
+                @test norm(A_new * x - rhs) ≈ norm(A_new * expected - rhs) atol = eps(Float64)
+            end
+        end
     end
 
     @testset "SymTridiagonal with LDLtFactorization" begin

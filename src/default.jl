@@ -1370,11 +1370,14 @@ function _qr_fallback_pullback(A, b, x, dy)
     Pt(v) = U * (C' \ (V' * v))
     λ = Pt(dy)
     ∂A = -λ * x'
-    # Skip an exactly zero residual or null-space part: `P λ` or `P' x` can overflow.
+    # `P λ` and `P' x` can overflow where their products with a small residual or
+    # null-space part do not, so the norm of that part is moved inside.
     r = b - U * (U' * b)
-    iszero(r) || (∂A += r * P(λ)')
+    s = norm(r)
+    iszero(s) || (∂A += (r / s) * P(λ * s)')
     g_null = dy - V * (V' * dy)
-    iszero(g_null) || (∂A += Pt(x) * g_null')
+    s = norm(g_null)
+    iszero(s) || (∂A += Pt(x * s) * (g_null / s)')
     return ∂A, λ
 end
 

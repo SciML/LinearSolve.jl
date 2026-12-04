@@ -1,5 +1,5 @@
 using Enzyme, ForwardDiff
-using LinearSolve, LinearAlgebra, Test
+using LinearSolve, LinearAlgebra, SparseArrays, Test
 using FiniteDiff, RecursiveFactorization
 
 n = 4
@@ -676,4 +676,22 @@ end
     # sum(x) where (lambda * I) x = 1 is 100 / lambda, so the derivative is -100 / lambda^2.
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
+end
+
+@testset "Rectangular QR solve: $name" for (name, A, alg) in (
+        ("wide", [1.0 0.2 0.3; 0.1 1.0 -0.4], QRFactorization(ColumnNorm())),
+        ("wide default", [1.0 0.2 0.3; 0.1 1.0 -0.4], nothing),
+        ("sparse tall", sparse([1.0 0.2; 0.1 1.0; 0.5 -0.4]), QRFactorization()),
+    )
+    b = collect(1.0:size(A, 1))
+    dy = collect(1.0:size(A, 2))
+    loss(A, b) = dot(dy, solve(LinearProblem(A, b), alg).u)
+    dA, db = Enzyme.make_zero(A), zero(b)
+    Enzyme.autodiff(
+        Reverse, Const(loss), Active, Duplicated(copy(A), dA), Duplicated(copy(b), db)
+    )
+    @test dA ≈ FiniteDiff.finite_difference_gradient(
+        X -> loss(issparse(A) ? sparse(X) : X, b), Matrix(A)
+    ) rtol = 1.0e-6
+    @test db ≈ FiniteDiff.finite_difference_gradient(b -> loss(A, b), b) rtol = 1.0e-6
 end

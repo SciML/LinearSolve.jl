@@ -178,6 +178,68 @@ function _adjoint_factorization_solve(
     return factorization === nothing ? nothing : factorization' \ b
 end
 
+function _adjoint_factorization_solve(alg::QRFactorization, cacheval, A, b)
+    factorization = _cache_factorization(alg, cacheval)
+    return factorization === nothing ? nothing : _qr_adjoint_solve(factorization, b)
+end
+
+function _qr_adjoint_solve(F, b)
+    @static if Base.USE_GPL_LIBS
+        F isa SparseArrays.SPQR.QRSparse && return _spqr_adjoint_solve(F, b)
+    end
+    return adjoint(F) \ b
+end
+
+"""
+    _rectangular_qr(cache::LinearCache)
+
+The QR factorization behind a non-square solve with `cache`, or `nothing` when the
+system is square or was solved another way.
+"""
+function _rectangular_qr(cache::LinearCache)
+    issquare(cache.A) && return nothing
+    (; alg, cacheval) = cache
+    if alg isa QRFactorization
+        return _cache_factorization(alg, cacheval)
+    elseif cacheval isa DefaultLinearSolverInit && !cacheval.fell_back_to_qr
+        alg.alg === DefaultAlgorithmChoice.QRFactorization &&
+            return cacheval.QRFactorization
+        alg.alg === DefaultAlgorithmChoice.QRFactorizationPivoted &&
+            return cacheval.QRFactorizationPivoted
+    end
+    return nothing
+end
+
+_is_wide_pivoted_qr(F) = F isa LinearAlgebra.QRPivoted && size(F, 1) < size(F, 2)
+
+# `G` in `x = G * b`. The rank a pivoted QR truncates to depends on the precision of `b`,
+# so the map is formed by the forward solve itself.
+_qr_solution_map(F, b) = F \ Matrix{eltype(b)}(I, size(F, 1), size(F, 1))
+
+"""
+    _rectangular_qr_cotangent(cache, b, x, dx, λ)
+
+Pairs `(u, v)` whose outer products `u * v'` complete the cotangent `-λ * x'` of `A` for
+a non-square solve `x = G * b` through a sparse QR or a wide pivoted QR:
+
+  - `(b - A * x) * (G * λ)'`, from the least-squares residual
+  - `(G' * x) * (dx - A' * λ)'`, from the null space of `A`, for the minimum-norm solution
+    of a pivoted QR. A sparse QR returns a basic solution, which has no such term.
+"""
+function _rectangular_qr_cotangent(cache, b, x::AbstractVector, dx, λ)
+    F = _rectangular_qr(cache)
+    if _is_wide_pivoted_qr(F)
+        A = Matrix(F)  # `qr!` may have overwritten `cache.A`
+        G = _qr_solution_map(F, b)
+        return ((b - A * x, G * λ), (G' * x, dx - A' * λ))
+    end
+    @static if Base.USE_GPL_LIBS
+        F isa SparseArrays.SPQR.QRSparse && return ((b - cache.A * x, F \ λ),)
+    end
+    return ()
+end
+_rectangular_qr_cotangent(cache, b, x, dx, λ) = ()
+
 function _adjoint_factorization_solve(
         ::_NormalAdjointFactorizationReuse, alg, cacheval, A, b
     )
@@ -300,6 +362,9 @@ This is the one place that decides how an adjoint solve is carried out, so the p
 """
 function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
+    F = _rectangular_qr(cache)
+    _is_wide_pivoted_qr(F) && return _qr_solution_map(F, cache.b)' * b
+
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached
 

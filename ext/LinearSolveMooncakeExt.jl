@@ -34,10 +34,6 @@ end
 @from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, SciMLLinearSolveAlgorithm} true ReverseMode
 @from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, Nothing} true ReverseMode
 
-# Dense default solver only: its QR fallback overwrites the LU factors.
-_fell_back_to_dense_qr(cache) = cache.A isa Array &&
-    cache.cacheval isa LinearSolve.DefaultLinearSolverInit && cache.cacheval.fell_back_to_qr
-
 # rrules for solve!
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, Nothing, Vararg}
@@ -83,7 +79,10 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
-    fell_back = _fell_back_to_dense_qr(cache)
+    # The route this solve took: a later solve on the same matrix can fall back to QR
+    # after this one used LU, and the pullback must still use this solve's LU.
+    fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
+        cache.cacheval.fell_back_to_qr && !cache.isfresh
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
@@ -101,9 +100,8 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        if sensealg.linsolve === missing && !fell_back && _fell_back_to_dense_qr(cache)
-            # A later `solve!` fell back and destroyed the LU factors this one used.
-            λ = adjoint(cache.cacheval.A_backup) \ ∂u
+        if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver
+            λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.

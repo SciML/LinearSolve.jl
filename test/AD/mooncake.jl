@@ -443,7 +443,7 @@ end
     @test relerr(db2, db2_ref) < 1.0e-10
 end
 
-# The second right-hand side overflows, so its QR fallback destroys the LU of the first solve.
+# The second right-hand side overflows, so it falls back to QR after the first solve used LU.
 @testset "LU solve followed by a QR fallback on the same cache" begin
     A = [1.0 0.0; 0.0 1.0e-20]
     b1 = [1.0, 0.0]
@@ -458,6 +458,41 @@ end
     grad_cache = prepare_gradient_cache(lu_then_qr, copy(b1), copy(b2))
     _, (_, db1, _) = Mooncake.value_and_gradient!!(grad_cache, lu_then_qr, copy(b1), copy(b2))
     @test db1 ≈ [1.0, 1.0e20]
+end
+
+# A fresh LU of the backed-up matrix for the first pullback hits a zero pivot here,
+# while the first solve's own LU factors solve the adjoint. The exact `db1` is [1, 0, 0].
+@testset "LU solve followed by a QR fallback on the same cache (Float16)" begin
+    A = Float16[-4 -5.99609375 10; 7 1 -27; 6 2 -22]
+    b1 = A[:, 1]
+    b2 = Float16[0, 7, -5]
+    w = A[1, :]
+
+    primal_cache = init(LinearProblem(copy(A), copy(b1)); verbose = false)
+    sol1 = solve!(primal_cache)
+    @test LinearSolve.SciMLBase.successful_retcode(sol1)
+    @test !primal_cache.cacheval.fell_back_to_qr
+    primal_cache.b = copy(b2)
+    sol2 = solve!(primal_cache)
+    @test LinearSolve.SciMLBase.successful_retcode(sol2)
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    function lu_then_qr(b1, b2)
+        cache = init(LinearProblem(copy(A), b1); verbose = false)
+        y1 = dot(w, solve!(cache).u)
+        cache.b = b2
+        solve!(cache)
+        return y1
+    end
+    grad_cache = prepare_gradient_cache(lu_then_qr, copy(b1), copy(b2))
+    _, (_, db1, db2) = Mooncake.value_and_gradient!!(grad_cache, lu_then_qr, copy(b1), copy(b2))
+    once_solve(b) = dot(w, solve(LinearProblem(copy(A), b); verbose = false).u)
+    ref_cache = prepare_gradient_cache(once_solve, copy(b1))
+    _, (_, db1_ref) = Mooncake.value_and_gradient!!(ref_cache, once_solve, copy(b1))
+    @test all(isfinite, db1)
+    @test db1 == db1_ref
+    @test norm(db1 - Float16[1, 0, 0], Inf) <= 4 * eps(Float16)
+    @test iszero(db2)
 end
 
 # These factorize into `cache.A`, which the rule replaces after the forward solve.

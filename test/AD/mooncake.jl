@@ -443,26 +443,52 @@ end
     @test relerr(db2, db2_ref) < 1.0e-10
 end
 
-@testset "Second solve! after an in-place $(nameof(typeof(alg)))" for alg in (
-        LUFactorization(), QRFactorization(),
+# These factorize into `cache.A`, which the rule replaces after the forward solve.
+@testset "Second solve! reuses factors held in cache.A ($(nameof(typeof(alg))))" for alg in (
+        GenericLUFactorization(), QRFactorization(),
     )
     rng = StableRNG(4)
     Ains = randn(rng, 4, 4) + 4I
     c1 = randn(rng, 4)
     c2 = randn(rng, 4)
-    function twice_inplace(A, b1, b2)
-        cache = init(LinearProblem(A, b1), alg; alias = LinearAliasSpecifier(alias_A = true))
+    primal_cache = init(LinearProblem(copy(Ains), copy(c1)), alg)
+    solve!(primal_cache)
+    @test primal_cache.A != Ains
+
+    function twice_factored(A, b1, b2)
+        cache = init(LinearProblem(A, b1), alg)
         s1 = copy(solve!(cache).u)
         cache.b = b2
         s2 = copy(solve!(cache).u)
         return sum(s1 + s2)
     end
-    rule = Mooncake.build_rrule(twice_inplace, copy(Ains), copy(c1), copy(c2))
+    rule = Mooncake.build_rrule(twice_factored, copy(Ains), copy(c1), copy(c2))
     _, (_, dA, db1, db2) = Mooncake.value_and_gradient!!(
-        rule, twice_inplace, copy(Ains), copy(c1), copy(c2)
+        rule, twice_factored, copy(Ains), copy(c1), copy(c2)
     )
     λ = Ains' \ ones(4)
     @test dA ≈ -λ * (Ains \ (c1 + c2))'
     @test db1 ≈ λ
     @test db2 ≈ λ
+end
+
+mutable struct CopiesToMatrix <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::CopiesToMatrix) = size(A.data)
+Base.getindex(A::CopiesToMatrix, i::Int, j::Int) = A.data[i, j]
+Base.copy(A::CopiesToMatrix) = copy(A.data)
+Base.convert(::Type{CopiesToMatrix}, A::Matrix{Float64}) = CopiesToMatrix(A)
+
+# Only the forward pass: the `init` pullback does not support this matrix type.
+@testset "solve! rule converts the saved copy back to the type of cache.A" begin
+    function wrapped_solve(M, b)
+        cache = init(LinearProblem(CopiesToMatrix(M), b), KrylovJL_GMRES())
+        return copy(solve!(cache).u)
+    end
+    M = [4.0 1.0; 1.0 3.0]
+    c = [1.0, 2.0]
+    rule = Mooncake.build_rrule(wrapped_solve, copy(M), copy(c))
+    y, _ = rule(map(Mooncake.zero_fcodual, (wrapped_solve, copy(M), copy(c)))...)
+    @test Mooncake.primal(y) ≈ M \ c
 end

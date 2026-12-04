@@ -443,6 +443,23 @@ end
     @test relerr(db2, db2_ref) < 1.0e-10
 end
 
+# The second right-hand side overflows, so its QR fallback destroys the LU of the first solve.
+@testset "LU solve followed by a QR fallback on the same cache" begin
+    A = [1.0 0.0; 0.0 1.0e-20]
+    b1 = [1.0, 0.0]
+    b2 = [0.0, 1.0e300]
+    function lu_then_qr(b1, b2)
+        cache = init(LinearProblem(copy(A), b1))
+        s1 = sum(solve!(cache).u)
+        cache.b = b2
+        solve!(cache)
+        return s1
+    end
+    grad_cache = prepare_gradient_cache(lu_then_qr, copy(b1), copy(b2))
+    _, (_, db1, _) = Mooncake.value_and_gradient!!(grad_cache, lu_then_qr, copy(b1), copy(b2))
+    @test db1 ≈ [1.0, 1.0e20]
+end
+
 # These factorize into `cache.A`, which the rule replaces after the forward solve.
 @testset "Second solve! reuses factors held in cache.A ($(nameof(typeof(alg))))" for alg in (
         GenericLUFactorization(), QRFactorization(),

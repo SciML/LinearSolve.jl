@@ -1350,7 +1350,9 @@ rank, the derivative of `P` gives, with `λ = P' dy`,
 `P` and `P'` are applied through `A ≈ U C V'`, from the same pivoted QR and rank as
 the forward solve, so both truncate at `r`: `U` holds the first `r` columns of its
 `Q`, and `V`, `C` come from a QR of the first `r` rows of its `R`. With `A` this
-rank-`r` matrix, `b - A x = b - U U' b` and `I - P A = I - V V'`.
+rank-`r` matrix, `b - A x = b - U U' b` and `I - P A = I - V V'`. The rank is
+taken as fixed: for a full-rank `A` that the QR truncates numerically, the
+dependence of the kept factors on the discarded part is not included.
 """
 function _qr_fallback_pullback(A, b, x, dy)
     F = qr(Matrix(A), ColumnNorm())
@@ -1367,7 +1369,12 @@ function _qr_fallback_pullback(A, b, x, dy)
     P(v) = V * (C \ (U' * v))
     Pt(v) = U * (C' \ (V' * v))
     λ = Pt(dy)
-    ∂A = -λ * x' + (b - U * (U' * b)) * P(λ)' + Pt(x) * (dy - V * (V' * dy))'
+    ∂A = -λ * x'
+    # Skip an exactly zero residual or null-space part: `P λ` or `P' x` can overflow.
+    r = b - U * (U' * b)
+    iszero(r) || (∂A += r * P(λ)')
+    g_null = dy - V * (V' * dy)
+    iszero(g_null) || (∂A += Pt(x) * g_null')
     return ∂A, λ
 end
 

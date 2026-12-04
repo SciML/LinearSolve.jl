@@ -526,6 +526,26 @@ end
     @test dA ≈ dA_ref rtol = 1.0e-12
 end
 
+# With `A = a e1 e1'` the residual is exactly zero, and with `A = a e1 [1, 1]'` it is
+# also zero while the loss has a null-space part. `P λ` overflows for `a = 1e-155`, so a
+# zero term must not be formed as `0 * Inf`.
+@testset "Matrix gradient after QR fallback: exactly zero terms with a tiny A" begin
+    a = 1.0e-155
+    b = [a, 0.0]
+    for (A, dA_exact) in (
+            ([a 0.0; 0.0 0.0], [-1 / a 0.0; 0.0 0.0]),
+            ([a a; 0.0 0.0], [0.0 -1 / (2a); 0.0 0.0]),
+        )
+        loss(A) = solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+        primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+        @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+        @test primal_cache.cacheval.fell_back_to_qr
+        grad_cache = prepare_gradient_cache(loss, copy(A))
+        _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+        @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
+    end
+end
+
 # Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where
 # QR does not, and this full-rank matrix (condition number 2e9) reaches the QR
 # fallback. Its cotangent is `-λ x'` alone.

@@ -246,3 +246,28 @@ end
     cache.b = rand(n + 2)
     @test_throws DimensionMismatch solve!(cache)
 end
+
+@testset "GenericLU rejects rectangular cache.A" begin
+    n = 10
+    A = rand(n, n) + n * I
+    cache = init(LinearProblem(copy(A), rand(n)), GenericLUFactorization())
+    solve!(cache)
+    cache.A = rand(n, n - 4)
+    @test_throws DimensionMismatch solve!(cache)
+
+    cache = init(LinearProblem(copy(A), rand(n)), GenericLUFactorization())
+    solve!(cache)
+    cache.A = rand(n - 4, n)
+    cache.b = rand(n - 4)
+    cache.u = zeros(n - 4)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
+@testset "GenericLU reports matrix sizes for a wrong-size matrix cache.b" begin
+    n = 10
+    cache = init(LinearProblem(rand(n, n) + n * I, rand(n, 3)), GenericLUFactorization())
+    solve!(cache)
+    cache.b = rand(5, 6)
+    @test_throws DimensionMismatch solve!(cache)
+    @test_throws "size(b) = (5, 6), size(x) = (10, 3)" solve!(cache)
+end

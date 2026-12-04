@@ -538,14 +538,23 @@ end
     return B
 end
 
+@noinline function _throw_generic_lu_dim_mismatch(x, b, m::Int, n::Int)
+    m == n || throw(DimensionMismatch("matrix is not square: dimensions are ($m, $n)"))
+    if x isa AbstractVector && b isa AbstractVector
+        throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(m)×$(n)"))
+    else
+        throw(DimensionMismatch("size(b) = $(size(b)), size(x) = $(size(x)), but the factorization is $(m)×$(n)"))
+    end
+end
+
 # 3-arg form matching `ldiv!(x, F, b)`: copy when `x !== b`, then in-place solve.
 # No size cutoff here, ever: choosing `GenericLUFactorization` is choosing the
 # generic back-solve; the size-aware path is `_smart_lu_ldiv!` below.
 function _generic_lu_ldiv!(x, F::LU, b)
     require_one_based_indexing(x)
-    n = size(F, 1)
-    if size(x) != size(b) || size(b, 1) != n
-        throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(n)×$(n)"))
+    m, n = size(F)
+    if m != n || size(x) != size(b) || size(b, 1) != n
+        _throw_generic_lu_dim_mismatch(x, b, m, n)
     end
     if x !== b
         copyto!(x, b)

@@ -381,12 +381,18 @@ function _scratch_mat!(F::SupernodalLUFactor{Tv}, nrhs::Int) where {Tv}
     return S
 end
 
-function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
+@inline function _check_solve_args(X::AbstractMatrix, F::SupernodalLUFactor, B::AbstractMatrix)
     require_one_based_indexing(X, B)
     n = F.sym.n
     if size(X, 1) != n || size(B, 1) != n || size(X, 2) != size(B, 2)
         throw(DimensionMismatch("size(B) = $(size(B)), size(X) = $(size(X)), but the factorization is $(n)×$(n)"))
     end
+    return nothing
+end
+
+function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
+    _check_solve_args(X, F, B)
+    n = F.sym.n
     nrhs = size(B, 2)
     Y = _scratch_mat!(F, nrhs)
     _ensure_panel_scratch!(F, nrhs)
@@ -462,7 +468,7 @@ function solve!(
         X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::AbstractMatrix;
         refine::Union{Symbol, Integer} = :auto
     ) where {Tv}
-    size(X) == size(B) || throw(DimensionMismatch("X and B sizes differ"))
+    _check_solve_args(X, F, B)
     nref = _refine_steps(F, refine)
     if nref == 0
         return _solve_once!(X, F, B)
@@ -485,11 +491,19 @@ function LinearAlgebra.ldiv!(
 end
 
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, b::AbstractVector) where {Tv}
+    require_one_based_indexing(b)
+    n = F.sym.n
+    length(b) == n ||
+        throw(DimensionMismatch("length(b) = $(length(b)), but the factorization is $(n)×$(n)"))
     copyto!(F.btmp, b)
     return solve!(b, F, F.btmp)
 end
 
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
+    require_one_based_indexing(B)
+    n = F.sym.n
+    size(B, 1) == n ||
+        throw(DimensionMismatch("size(B) = $(size(B)), but the factorization is $(n)×$(n)"))
     for r in 1:size(B, 2)
         br = view(B, :, r)
         copyto!(F.btmp, br)

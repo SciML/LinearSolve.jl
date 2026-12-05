@@ -436,6 +436,7 @@ end
         F = cache.cacheval
         edit!(A)
         @test nnz(A) == nnz(A0) + dnnz
+        @test LinearSolve.pattern_changed(F, A)
         cache.A = A
         sol = solve!(cache)
         @test cache.cacheval !== F
@@ -449,10 +450,45 @@ end
     solve!(cache)
     F = cache.cacheval
     nonzeros(A) .*= 1.5
+    @test !LinearSolve.pattern_changed(F, A)
     cache.A = A
     sol = solve!(cache)
     @test cache.cacheval === F
     @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+
+    # move the last entry of one column of B' to the front of the next: `nnz` and the
+    # row indices are unchanged, only the column starts see it
+    A = copy(A0)
+    cache = init(LinearProblem(A, b), alg)
+    solve!(cache)
+    F = cache.cacheval
+    rows = copy(rowvals(A))
+    A.colptr[n + 2] -= 1
+    @test rowvals(A) == rows && nnz(A) == nnz(A0)
+    @test length(nzrange(A, n + 1)) == 1 && issorted(rowvals(A)[nzrange(A, n + 2)])
+    @test LinearSolve.pattern_changed(F, A)
+    cache.A = A
+    sol = solve!(cache)
+    @test cache.cacheval !== F
+    @test sol.retcode == ReturnCode.Success
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+end
+
+@testset "pattern check column starts with empty columns" begin
+    pattern(colptr) = SparseMatrixCSC(3, 3, colptr, [1, 3], [1.0, 1.0])
+    F = SNLU.snlu(pattern([1, 2, 2, 3]); check = false)
+    @test !LinearSolve.pattern_changed(F, pattern([1, 2, 2, 3]))
+    @test LinearSolve.pattern_changed(F, pattern([1, 1, 2, 3]))   # into the empty column
+    @test LinearSolve.pattern_changed(F, pattern([1, 2, 3, 3]))
+
+    # emptying the last column in place leaves the row-index buffer untouched, so only
+    # the final column start differs
+    D = sparse(1.0I, 3, 3)
+    F = SNLU.snlu(D)
+    @test !LinearSolve.pattern_changed(F, D)
+    D.colptr[end] -= 1
+    @test nnz(D) == 2 && rowvals(D) == 1:3
+    @test LinearSolve.pattern_changed(F, D)
 end
 
 @testset "unchecked pattern reuse is validated against the supplied matrix" begin

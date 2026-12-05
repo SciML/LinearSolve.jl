@@ -944,6 +944,29 @@ end
                 end
             end
 
+            @testset "update_tolerances! then solve" begin
+                Random.seed!(1)
+                n = 10
+                A = Matrix(SymTridiagonal(fill(2.5, n), fill(-1.0, n - 1)))
+                b = collect(1.0:n)
+                prob = LinearProblem(A, b)
+                expected = A \ b
+                abstol, reltol = 1.0e-9, 2.0e-10
+                @testset "$f with Pl = $(typeof(Pl)) and $kwargs" for
+                    f in (IterativeSolversJL_BICGSTAB, IterativeSolversJL_GMRES),
+                        Pl in (I, Diagonal(range(1.0, 2.0; length = n))),
+                        kwargs in ((; reltol = 1.0e-6), (; abstol = 1.0e-8), (; abstol = 1.0e-12, reltol = 1.0e-10))
+                    cache = init(prob, f(); Pl, abstol, reltol)
+                    LinearSolve.update_tolerances!(cache; kwargs...)
+                    atol = get(kwargs, :abstol, abstol)
+                    rtol = get(kwargs, :reltol, reltol)
+                    @test cache.cacheval.tol ≈ max(rtol * norm(Pl \ b), atol)
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ expected rtol = 1.0e-5
+                end
+            end
+
             @testset "precs sees the operator and the parameters (#1318)" begin
                 # `precs` used to be handed `(cache.Pl, cache.Pr)`, so a refresh
                 # never saw the updated `A`.

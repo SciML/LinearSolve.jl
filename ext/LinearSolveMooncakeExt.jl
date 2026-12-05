@@ -113,6 +113,8 @@ function Mooncake.rrule!!(
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        # `cache.A`/`cache.b` were restored above to the operands the solve saw
+        ∂A = LinearSolve._add_nonsquare_pullback!(∂A, cache, cache.A, cache.b, u_fwd, λ, ∂u)
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

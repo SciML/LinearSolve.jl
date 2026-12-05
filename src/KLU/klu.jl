@@ -168,7 +168,8 @@ function _free_symbolic(K::AbstractKLUFactorization{Tv, Ti}) where {Ti <: KLUITy
     elseif Ti == Int32
         klu_free_symbolic(Ref(Ptr{klu_symbolic}(K._symbolic)), K.commonref)
     end
-    return K._symbolic = C_NULL
+    # `setfield!`: `K._symbolic = C_NULL` would go through `setproperty!` below.
+    return setfield!(K, :_symbolic, C_NULL)
 end
 
 for Ti in KLUIndexTypes, Tv in KLUValueTypes
@@ -179,7 +180,7 @@ for Ti in KLUIndexTypes, Tv in KLUValueTypes
         function _free_numeric(K::AbstractKLUFactorization{$Tv, $Ti})
             K._numeric == C_NULL && return C_NULL
             $klufree(Ref(Ptr{$ptr}(K._numeric)), K.commonref)
-            return K._numeric = C_NULL
+            return setfield!(K, :_numeric, C_NULL)
         end
     end
 end
@@ -215,14 +216,29 @@ if !isdefined(LinearAlgebra, :AdjointFactorization) # VERSION < v"1.10-"
 end
 Base.transpose(K::AbstractKLUFactorization) = TransposeFact(K)
 
-function setproperty!(klu::AbstractKLUFactorization, ::Val{:(_symbolic)}, x)
-    _free_symbolic(klu)
-    return setfield!(klu, :(_symbolic), x)
+# Storing a new symbolic or numeric object frees the one it replaces (port of KLU.jl), so
+# re-running `klu_factor!` or `klu_analyze!` does not leak. A numeric factorization belongs
+# to its symbolic analysis, so replacing the analysis frees both. `@inline` and the separate
+# helpers let `s` fold away, so other field stores (`K.nzval = ...` in `klu!`) stay plain.
+@inline function setproperty!(klu::AbstractKLUFactorization, s::Symbol, x)
+    s === :_symbolic && return _replace_symbolic!(klu, x)
+    s === :_numeric && return _replace_numeric!(klu, x)
+    return setfield!(klu, s, convert(fieldtype(typeof(klu), s), x))
 end
 
-function setproperty!(klu::AbstractKLUFactorization, ::Val{:(_numeric)}, x)
-    _free_numeric(klu)
-    return setfield!(klu, :(_numeric), x)
+function _replace_symbolic!(klu::AbstractKLUFactorization, x)
+    new = convert(Ptr{Cvoid}, x)
+    if new != getfield(klu, :_symbolic)
+        _free_numeric(klu)
+        _free_symbolic(klu)
+    end
+    return setfield!(klu, :_symbolic, new)
+end
+
+function _replace_numeric!(klu::AbstractKLUFactorization, x)
+    new = convert(Ptr{Cvoid}, x)
+    new != getfield(klu, :_numeric) && _free_numeric(klu)
+    return setfield!(klu, :_numeric, new)
 end
 
 # Certain sets of inputs must be non-null *together*:

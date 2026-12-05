@@ -560,7 +560,7 @@ function __dual_init(
         non_partial_cache,
         ∂_A,
         ∂_b,
-        !isnothing(∂_b) ? zero.(∂_b) : ∂_b,
+        !isnothing(∂_b) ? fill!(similar(non_partial_cache.u, eltype(∂_b)), zero(eltype(∂_b))) : nothing,
         partials_A_list,
         partials_b_list,
         rhs_list,
@@ -681,7 +681,40 @@ function _solve_direct_dual!(
     )
 end
 
+function _check_dual_assignment_size(dc::DualLinearCache, name::Symbol, x)
+    lc = getfield(dc, :linear_cache)
+    actual = size(x)
+    if lc isa DualLinearCache
+        _check_dual_assignment_size(lc, name, x)
+    else
+        expected = size(getfield(lc, name))
+        actual == expected || throw(
+            DimensionMismatch("`cache.$name` must have size $expected, got $actual.")
+        )
+    end
+    partials = if name === :A
+        getfield(dc, :partials_A)
+    elseif name === :b
+        getfield(dc, :partials_b)
+    elseif name === :u
+        getfield(dc, :partials_u)
+    else
+        nothing
+    end
+    if partials !== nothing && size(partials) != actual
+        throw(DimensionMismatch("`cache.$name` must have size $(size(partials)), got $actual."))
+    end
+    if name === :u
+        dual_u = getfield(dc, :dual_u)
+        if dual_u isa AbstractArray && size(dual_u) != actual
+            throw(DimensionMismatch("`cache.u` must have size $(size(dual_u)), got $actual."))
+        end
+    end
+    return nothing
+end
+
 function setA!(dc::DualLinearCache, A)
+    _check_dual_assignment_size(dc, :A, A)
     # Put the Dual-stripped versions in the LinearCache
     prop = nodual_value!(getproperty(dc.linear_cache, :A), A) # Update in-place
     setproperty!(dc.linear_cache, :A, prop) # Does additional invalidation logic etc.
@@ -702,6 +735,7 @@ function setA!(dc::DualLinearCache, A)
     return setfield!(dc, :A_partials_valid, false)
 end
 function setb!(dc::DualLinearCache, b)
+    _check_dual_assignment_size(dc, :b, b)
     # Put the Dual-stripped versions in the LinearCache
     prop = nodual_value!(getproperty(dc.linear_cache, :b), b) # Update in-place
     setproperty!(dc.linear_cache, :b, prop) # Does additional invalidation logic etc.
@@ -716,6 +750,7 @@ function setb!(dc::DualLinearCache, b)
     return setfield!(dc, :b_partials_valid, false)
 end
 function setu!(dc::DualLinearCache{DT}, u) where {DT}
+    _check_dual_assignment_size(dc, :u, u)
     # Put the Dual-stripped versions in the LinearCache
     prop = nodual_value!(getproperty(dc.linear_cache, :u), u) # Update in-place
     setproperty!(dc.linear_cache, :u, prop) # Does additional invalidation logic etc.
@@ -751,6 +786,10 @@ function SciMLBase.reinit!(
         p = nothing,
         reuse_precs = false
     )
+    isnothing(A) || _check_dual_assignment_size(cache, :A, A)
+    isnothing(b) || _check_dual_assignment_size(cache, :b, b)
+    isnothing(u) || _check_dual_assignment_size(cache, :u, u)
+
     if !isnothing(A)
         setA!(cache, A)
     end

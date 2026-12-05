@@ -226,7 +226,13 @@ function _lhl_sync!(c::LHLCache, A, alg::LHLFactorization, isfresh::Bool)
     return ws
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::LHLFactorization) = true
+
+function _solve_checked!(cache::LinearCache, alg::LHLFactorization; kwargs...)
     A = cache.A
     (A isa AbstractMatrix || A isa WOperator) || throw(
         ArgumentError("LHLFactorization requires a matrix or a WOperator, got $(typeof(A))")

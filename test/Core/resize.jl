@@ -126,7 +126,7 @@ using LinearSolve, LinearAlgebra, Test
         @test cache.isfresh == true
     end
 
-    @testset "resize then setproperty! with same object" begin
+    @testset "staged replacement then setproperty! with same object" begin
         # Reproduces the exact OrdinaryDiffEq crash scenario
         A = rand(3, 3) + 5I
         b = rand(3)
@@ -139,14 +139,15 @@ using LinearSolve, LinearAlgebra, Test
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
 
-        # Set A to a new larger matrix
         A_new = rand(5, 5) + 5I
         b_new = rand(5)
+        expected = A_new \ b_new
         cache.A = A_new
         cache.b = b_new
         cache.u = zeros(5)
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
 
         # Set A to the same object again (in-place mutation + re-assignment)
         A_new .= rand(5, 5) + 5I
@@ -206,6 +207,55 @@ using LinearSolve, LinearAlgebra, Test
             cache = init(LinearProblem(A, b), alg)
             @test solve!(cache).u ≈ [0.2, 0.4, 3.0]
             @test length(resize!(cache.u, 4)) == 4
+        end
+    end
+
+    @testset "rectangular problem after resize!" begin
+        for alg in (QRFactorization(ColumnNorm()), SVDFactorization()), (m, n) in ((12, 8), (8, 12))
+            cache = init(
+                LinearProblem(rand(10, 10) + 10I, rand(10)), alg
+            )
+            resize!(cache, m)
+            A_new = rand(m, n)
+            A_new[diagind(A_new)] .+= m
+            b_new = rand(m)
+            expected = A_new \ b_new
+            cache.A = A_new
+            cache.b = b_new
+            cache.u = zeros(n)
+            @test solve!(cache).u ≈ expected
+        end
+    end
+
+    @testset "in-place resize retires resize_state for subsequent staging" begin
+        for alg in (LUFactorization(), nothing), explicit_solve in (false, true)
+            A3 = rand(3, 3) + 5I
+            b3 = rand(3)
+            cache = init(LinearProblem(copy(A3), copy(b3)), alg)
+            @test solve!(cache).retcode == ReturnCode.Success
+
+            resize!(cache, 5)
+            b5 = rand(5)
+            resize!(cache.b, 5)
+            cache.b .= b5
+            resize!(cache.u, 5)
+            A5 = rand(5, 5) + 5I
+            expected5 = A5 \ b5
+            cache.A = A5
+            sol5 = explicit_solve ? solve!(cache, cache.alg) : solve!(cache)
+            @test sol5.retcode == ReturnCode.Success
+            @test sol5.u ≈ expected5
+            @test getfield(cache, :resize_state) == 0
+
+            A4 = rand(4, 4) + 5I
+            b4 = rand(4)
+            expected4 = A4 \ b4
+            cache.A = A4
+            cache.b = b4
+            cache.u = zeros(4)
+            sol4 = explicit_solve ? solve!(cache, cache.alg) : solve!(cache)
+            @test sol4.retcode == ReturnCode.Success
+            @test sol4.u ≈ expected4
         end
     end
 end

@@ -207,7 +207,13 @@ function _slate_retcode(info::Cint)
     end
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::SLATEFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::SLATEFactorization; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::SLATEFactorization) = true
+
+function _solve_checked!(cache::LinearCache, alg::SLATEFactorization; kwargs...)
     A = convert(AbstractMatrix, cache.A)
     size(A, 1) == size(A, 2) || error("SLATEFactorization requires a square matrix")
     size(A, 1) == size(cache.b, 1) || error("SLATEFactorization RHS length does not match A")

@@ -617,7 +617,13 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::LUFactorization) = true
+
+function _solve_checked!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
     _check_woperator_convertible(alg, A)
     A = convert(AbstractMatrix, A)
@@ -757,7 +763,16 @@ function init_cacheval(
     return _GenericLUFactorizationCache(PREALLOCATED_LU, ipiv, workspace)
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::GenericLUFactorization;
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::GenericLUFactorization) = true
+
+function _solve_checked!(
         cache::LinearSolve.LinearCache, alg::GenericLUFactorization;
         kwargs...
     )
@@ -936,7 +951,13 @@ function init_cacheval(
     )
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::GESVFactorization) = true
+
+function _solve_checked!(cache::LinearCache, alg::GESVFactorization; kwargs...)
     A = convert(AbstractMatrix, cache.A)
     luf = @get_cacheval(cache, :GESVFactorization)
     if cache.isfresh
@@ -2194,7 +2215,13 @@ function init_cacheval(
     return nothing
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::CHOLMODFactorization) = true
+
+function _solve_checked!(cache::LinearCache, alg::CHOLMODFactorization; kwargs...)
     A = cache.A
     A = convert(AbstractMatrix, A)
 
@@ -2302,7 +2329,13 @@ function init_cacheval(
     return nothing
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::NormalCholeskyFactorization) = true
+
+function _solve_checked!(cache::LinearCache, alg::NormalCholeskyFactorization; kwargs...)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
@@ -2368,7 +2401,16 @@ function init_cacheval(
     return ArrayInterface.bunchkaufman_instance(convert(AbstractMatrix, A))
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::NormalBunchKaufmanFactorization;
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::NormalBunchKaufmanFactorization) = true
+
+function _solve_checked!(
         cache::LinearCache, alg::NormalBunchKaufmanFactorization;
         kwargs...
     )
@@ -2402,7 +2444,16 @@ function init_cacheval(
     return nothing
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::DiagonalFactorization;
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::DiagonalFactorization) = true
+
+function _solve_checked!(
         cache::LinearCache, alg::DiagonalFactorization;
         kwargs...
     )
@@ -2723,7 +2774,23 @@ defaultalg_symbol(::Type{<:GenericFactorization{typeof(ldlt!)}}) = :LDLtFactoriz
 
 defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivoted
 
-@generated function SciMLBase.solve!(
+const _SharedFactorizationAlg = Union{
+    QRFactorization, CholeskyFactorization, LDLtFactorization,
+    SVDFactorization, BunchKaufmanFactorization, GenericFactorization,
+}
+_checks_solve_problem_sizes(::_SharedFactorizationAlg) = true
+@inline _solve_checked!(cache::LinearCache, alg::_SharedFactorizationAlg; kwargs...) =
+    _solve_shared_factorization!(cache, alg; kwargs...)
+
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::AbstractFactorization;
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_shared_factorization!(cache, alg; kwargs...)
+end
+
+@generated function _solve_shared_factorization!(
         cache::LinearCache, alg::AbstractFactorization;
         kwargs...
     )

@@ -76,6 +76,12 @@ function LinearSolve.update_tolerances_internal!(
     return nothing
 end
 
+# A number wrapper whose conversion keeps a Dual's partials.
+struct DualKeepingTol{T <: Real} <: Real
+    value::T
+end
+Base.convert(::Type{DualKeepingTol{T}}, x::Real) where {T} = DualKeepingTol{T}(convert(T, x))
+
 struct IdentityOperator{T} <: AbstractMatrix{T}
     n::Int
 end
@@ -295,6 +301,17 @@ end
     @test only(cache.cacheval) === (nothing, reltol)
     @test cache.reltol === ForwardDiff.Dual{:test}(Float64(1.0f-5), 2.0)
     @test cache.abstol === abstol
+end
+
+@testset "update_tolerances! keeps Dual tolerances a wrapper cache can store" begin
+    A = MatrixOperator(Diagonal([2.0, 3.0, 4.0]))
+    b = [DualKeepingTol(ForwardDiff.Dual{:test}(Float64(i), 1.0)) for i in 1:3]
+    cache = init(LinearProblem(A, b), DualTolAlg(); abstol = 1.0e-8, reltol = 1.0e-6)
+    reltol = ForwardDiff.Dual{:test}(1.0f-5, 2.0f0)
+    LinearSolve.update_tolerances!(cache; reltol)
+    @test only(cache.cacheval) === (nothing, reltol)
+    @test cache.reltol === DualKeepingTol(ForwardDiff.Dual{:test}(Float64(1.0f-5), 2.0))
+    @test cache.abstol === DualKeepingTol(ForwardDiff.Dual{:test}(1.0e-8, 0.0))
 end
 
 @testset "Missing required methods give actionable errors" begin

@@ -74,20 +74,24 @@ values of `A`. Thus storing the symbolic factorization can lead to some sizable
 gains.
 
 KLU's fast refactorization also reuses numerical pivots. Changing matrix values can
-make those pivots unstable even when the sparsity pattern stays fixed. LinearSolve
-checks for zero pivots and reciprocal pivot growth below `sqrt(eps(Float64))`, then
-recomputes the numerical factorization with fresh pivots when needed. The symbolic
-analysis is retained. Some matrices have a growth below `sqrt(eps)` under any pivoting:
-when the last factorization that chose its pivots had such a growth `g0`, the bound is
-`repivot_ratio * g0` (`repivot_ratio = 1.0e-3` by default), so these matrices do not
-re-pivot on every solve. `KLUFactorization(repivot_ratio = Inf)` always uses the
-`sqrt(eps)` test. The [KLU user guide](https://github.com/DrTimothyAldenDavis/SuiteSparse/blob/dev/KLU/Doc/KLU_UserGuide.tex)
+make those pivots unstable even when the sparsity pattern stays fixed. A zero pivot
+triggers a fresh numerical factorization, retaining the symbolic analysis. Otherwise,
+LinearSolve checks reciprocal pivot growth against `sqrt(eps(Float64))`. If the last
+fresh factorization recorded `g0 < sqrt(eps(Float64))`, re-pivoting additionally requires
+growth below `repivot_ratio * g0` (`repivot_ratio = 1.0e-3` by default).
+`KLUFactorization(repivot_ratio = Inf)` restores the absolute check.
+
+The relative check uses a historical baseline; it does not compare cached pivots with
+fresh pivots for the current matrix. It can avoid redundant factorizations, but a block
+with low reciprocal pivot growth can mask unstable cached pivots elsewhere because
+`rgrowth` is a minimum over columns. The criterion and default remain candidates for
+review, and the current tests do not establish numerical safety for that combination.
+The [KLU user guide](https://github.com/DrTimothyAldenDavis/SuiteSparse/blob/dev/KLU/Doc/KLU_UserGuide.tex)
 describes why refactorization requires a numerical stability check.
 
-`PureKLUFactorization` is checked against its own `PureKLU.rgrowth`, with the
-absolute `sqrt(eps(Float64))` test: the refactorization reuses the pivots, and
-only when the growth it reports says they have gone unstable are new ones
-chosen, with the symbolic analysis and the numeric workspace kept either way.
+`PureKLUFactorization` retains the absolute `sqrt(eps(Float64))` check against
+`PureKLU.rgrowth`. It chooses new pivots when the check triggers, retaining the symbolic
+analysis and numeric workspace.
 
 A very common case (for example, the Newton steps of a nonlinear solve or the
 time steps of an implicit ODE/PDE integrator) is that `A` keeps the **same

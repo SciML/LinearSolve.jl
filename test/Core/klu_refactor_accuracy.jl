@@ -2,7 +2,7 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test
 
 @testset "KLU does not re-pivot matrices with intrinsic pivot growth" begin
     # A 2D Laplacian next to a Wilkinson matrix (1 on the diagonal, -1 below it, 1 in the
-    # last column), whose LU has element growth 2^(n-1) under any pivoting KLU chooses.
+    # last column). Fresh KLU factorization gives low reciprocal growth in this example.
     m, nw = 10, 40
     T = spdiagm(-1 => fill(-1.0, m - 1), 0 => fill(2.0, m), 1 => fill(-1.0, m - 1))
     W = sparse(tril(-ones(nw, nw), -1) + I)
@@ -27,18 +27,21 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test
             sol = solve!(cache)
             repivots += cache.cacheval._numeric != numeric
             @test SciMLBase.successful_retcode(sol)
-            # The Wilkinson block's growth limits the accuracy under any pivoting; the
-            # cached pivots solve as well as a fresh factorization.
+            # Compare residuals for this matrix and right-hand side with a fresh solve.
+            # This does not establish accuracy for other matrices or right-hand sides.
             fresh = LinearSolve.KLU.klu(cache.A) \ cache.b
             @test norm(cache.A * sol.u - cache.b) <= 10 * norm(cache.A * fresh - cache.b)
         end
-        # The default relative test keeps the cached pivots, which are as good as fresh ones
-        # here; `repivot_ratio = Inf` is the absolute test, which re-pivots on every solve.
+        # Scaling these values retains pivots under the historical-baseline check.
+        # `repivot_ratio = Inf` uses the absolute check and re-pivots on each update.
+        # Pointer replacement detects re-factorization, not equality of pivot permutations.
         @test repivots == repivots_expected
     end
-    # Fresh growth between `sqrt(eps)` and `sqrt(eps) / repivot_ratio`: no intrinsic growth,
-    # so the absolute test applies. A 2x2 block whose cached pivot shrinks to 1.0e-9 gives a
-    # growth of 2.0e-9 and must re-pivot, as before this test became relative.
+    # A recorded baseline between `sqrt(eps)` and `sqrt(eps) / repivot_ratio` keeps
+    # the absolute check. Shrinking the cached 2x2 pivot to 1.0e-9 gives reciprocal
+    # growth of 2.0e-9 and must still trigger re-pivoting.
+    # This does not cover a baseline below `sqrt(eps)` masking unstable pivots in
+    # another block; numerical safety for that combination remains an open question.
     nw2 = 21
     W2 = sparse(tril(-ones(nw2, nw2), -1) + I)
     W2[:, end] .= 1.0

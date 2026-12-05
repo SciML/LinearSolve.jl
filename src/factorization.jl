@@ -1914,14 +1914,18 @@ end
 
 A fast sparse LU-factorization which specializes on sparsity patterns with “less structure”.
 
-Reused numerical pivots are checked after refactorization. If a pivot becomes zero or the
-reciprocal pivot growth falls below `sqrt(eps(Float64))`, the numerical factorization is
-recomputed with new pivots while retaining the symbolic analysis. Some matrices have a
-growth below `sqrt(eps(Float64))` under any pivoting. When the last factorization that chose
-its pivots also had a growth `g0 < sqrt(eps(Float64))`, the bound is `repivot_ratio * g0`
-instead, so such matrices re-pivot only when the cached pivots are much worse than fresh
-ones, not on every solve. `repivot_ratio = Inf` always uses the `sqrt(eps(Float64))` test;
-`repivot_ratio` must be nonnegative.
+Reused numerical pivots are checked after refactorization. A zero pivot triggers a fresh
+numerical factorization while retaining the symbolic analysis. Otherwise, reciprocal pivot
+growth is checked against `sqrt(eps(Float64))`. If the last fresh factorization recorded
+`g0 < sqrt(eps(Float64))`, re-pivoting additionally requires growth below
+`repivot_ratio * g0`. The default `repivot_ratio` is `1.0e-3`; `Inf` restores the absolute
+check. `repivot_ratio` must be nonnegative and not NaN.
+
+This relative check uses a historical baseline, not fresh pivots for the current matrix.
+It can avoid repeated factorizations when fresh pivoting also yields low reciprocal growth.
+However, a block with low reciprocal pivot growth can mask unstable cached pivots elsewhere,
+since the measure is a minimum over columns. The criterion and default remain candidates
+for review; the current tests do not establish numerical safety for that combination.
 
 !!! note
 

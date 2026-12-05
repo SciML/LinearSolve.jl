@@ -996,9 +996,13 @@ function SciMLBase.solve(
     end
     # Keep default forward inference independent of the explicit adjoint fallback.
     if cache isa LinearCache && cache.alg isa DefaultLinearSolver
-        return solve!(cache, cache.alg)
+        return _solve_default!(cache)
     end
     return solve!(cache)
+end
+
+function _solve_default!(cache::LinearCache)
+    return solve!(cache, cache.alg)
 end
 
 """

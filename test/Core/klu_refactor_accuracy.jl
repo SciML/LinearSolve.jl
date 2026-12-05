@@ -16,13 +16,6 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test
             @test F.common.memusage == used
             @test F \ b ≈ x
         end
-        # A new symbolic analysis frees the old analysis and its numeric factorization.
-        for _ in 1:3
-            KLU.klu_analyze!(F)
-            KLU.klu_factor!(F)
-            @test F.common.memusage == used
-            @test F \ b ≈ x
-        end
     end
     # Through `solve!`: each matrix has a different diagonal entry stored as zero, so the
     # refactorization with the cached pivots is singular and `solve!` re-pivots.

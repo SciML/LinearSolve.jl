@@ -731,6 +731,22 @@ end
     end
 end
 
+@testset "SparspakFactorization RHS aliased by u0" begin
+    @testset "view = $use_view" for use_view in (true, false)
+        A = sparse(Diagonal([ForwardDiff.Dual(2.0, 1.0), ForwardDiff.Dual(3.0, 0.0)]))
+        b = [2.0, 6.0]
+        u0 = use_view ? view(b, :) : b
+        cache = init(LinearProblem(A, b; u0), SparspakFactorization(); alias = LinearAliasSpecifier(alias_b = true))
+        @test cache.b === b
+        for _ in 1:2
+            u = solve!(cache).u
+            @test ForwardDiff.value.(u) ≈ [1.0, 2.0]
+            @test ForwardDiff.partials.(u, 1) ≈ [-0.5, 0.0]
+            @test b == [2.0, 6.0]
+        end
+    end
+end
+
 @testset "SparspakFactorization RHS storage and cache compatibility" begin
     alg = SparspakFactorization()
     d = ForwardDiff.Dual

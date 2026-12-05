@@ -530,7 +530,7 @@ function __dual_init(
         rhs_type <: Real || throw(ArgumentError("the Sparspak ForwardDiff split cache requires a real working scalar type"))
         new_A = convert(AbstractArray{rhs_type}, new_A)
         new_u0 = isnothing(new_u0) ? nothing : convert(AbstractArray{rhs_type}, new_u0)
-        if new_u0 !== nothing && !ArrayInterface.can_setindex(new_u0)
+        if new_u0 !== nothing && (!ArrayInterface.can_setindex(new_u0) || Base.mightalias(new_u0, b))
             new_u0 = copyto!(similar(new_u0), new_u0)
         end
         dual_type = sparspak_dual_type(dual_type, rhs_type)

@@ -103,6 +103,19 @@ function test_tolerance_update(alg, prob, u)
     return
 end
 
+@testset "update_tolerances! accepts Dual tolerances" begin
+    prob = LinearProblem(rand(4, 4) + 4I, rand(4))
+    for alg in (nothing, KrylovJL_GMRES(), LinearSolve.DirectLdiv!())
+        ForwardDiff.derivative(0.0) do x
+            cache = init(prob, alg; abstol = x + 1.0e-8, reltol = x + 1.0e-6)
+            LinearSolve.update_tolerances!(cache; abstol = x + 1.0e-10, reltol = x + 1.0e-9)
+            @test cache.abstol === 1.0e-10
+            @test cache.reltol === 1.0e-9
+            return x
+        end
+    end
+end
+
 @testset "LinearSolve" begin
     @testset "Default Linear Solver" begin
         test_interface(nothing, prob1, prob2)
@@ -882,6 +895,20 @@ end
                     test_interface(alg[2], prob3, prob4)
                     test_tolerance_update(alg[2], prob5, u5)
                 end
+            end
+
+            @testset "update_tolerances! keeps the omitted tolerance" begin
+                b = ones(4)
+                cache = init(
+                    LinearProblem(rand(4, 4) + 4I, b), IterativeSolversJL_GMRES();
+                    abstol = 1.0e-8, reltol = 1.0e-6
+                )
+                LinearSolve.update_tolerances!(cache; abstol = 1.0e-3)
+                @test cache.reltol == 1.0e-6
+                @test cache.cacheval.tol ≈ max(1.0e-3, 1.0e-6 * norm(b))
+                LinearSolve.update_tolerances!(cache; reltol = 1.0e-2)
+                @test cache.abstol == 1.0e-3
+                @test cache.cacheval.tol ≈ max(1.0e-3, 1.0e-2 * norm(b))
             end
 
             @testset "tolerances as algorithm kwargs (#24)" begin

@@ -148,6 +148,7 @@ linearsolve_internal_accesses = (
     Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv,
     :_init_cacheval,
     :_isidentity_struct, Symbol("_ldiv!"), :_select_eigenpairs, :_sym_givens,
+    :_tolerance_value,
     :cudss_loaded, :default_alias_A, :default_num_eigenpairs, :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
     :handle_sparsematrixcsc_lu, :init_cacheval, :init_sparse_reduction, :is_cusparse,

@@ -1151,6 +1151,10 @@ function SciMLBase.solve(
     )
 end
 
+# The ForwardDiff extension adds the method that unwraps a `Dual` tolerance the cache
+# fields cannot store.
+_tolerance_value(::Type, tol) = tol
+
 """
     LinearSolve.update_tolerances!(cache; abstol = nothing, reltol = nothing)
 
@@ -1164,10 +1168,15 @@ that do not define `update_tolerances_internal!`, throw instead of silently
 ignoring the request.
 """
 function update_tolerances!(cache; abstol = nothing, reltol = nothing)
+    # Drop AD duals that the cache fields cannot store, but keep any other wrapper
+    # (such as a `Measurement`). The cache fields convert to their own eltype on
+    # assignment, while the hook gets the caller's precision.
     if abstol !== nothing
+        abstol = _tolerance_value(typeof(cache.abstol), abstol)
         cache.abstol = abstol
     end
     if reltol !== nothing
+        reltol = _tolerance_value(typeof(cache.reltol), reltol)
         cache.reltol = reltol
     end
     return update_tolerances_internal!(cache, cache.alg, abstol, reltol)

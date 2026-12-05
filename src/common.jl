@@ -553,8 +553,8 @@ end
 """
     __init_u0_from_Ab(A, b)
 
-Initialize the solution vector `u0` with appropriate size and type based on the 
-matrix `A` and right-hand side `b`. The solution vector is allocated with the 
+Initialize the solution vector `u0` with appropriate size and type based on the
+matrix `A` and right-hand side `b`. The solution vector is allocated with the
 same element type as `b` and sized to match the number of columns in `A`.
 
 ## Arguments
@@ -1026,6 +1026,22 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
 end
 
 # Special Case for StaticArrays
+function SciMLBase.solve(
+        prob::LinearProblem{uType, iip, <:MMatrix{N, N}, <:MVector{N}},
+        alg::Nothing; kwargs...
+    ) where {uType, iip, N}
+    if prob.u0 === nothing && isempty(kwargs)
+        F = lu(SMatrix(prob.A); check = false)
+        if LinearAlgebra.issuccess(F)
+            u = MVector(F \ SVector(prob.b))
+            return SciMLBase.build_linear_solution(
+                alg, u, nothing, nothing; retcode = ReturnCode.Success
+            )
+        end
+    end
+    return invoke(solve, Tuple{LinearProblem, Nothing}, prob, alg; kwargs...)
+end
+
 const StaticLinearProblem = LinearProblem{
     uType, iip, <:SMatrix,
     <:Union{<:SMatrix, <:SVector},

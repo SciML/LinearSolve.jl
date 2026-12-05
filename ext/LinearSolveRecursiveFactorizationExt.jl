@@ -202,6 +202,51 @@ function SciMLBase.solve!(
     )
 end
 
+# Write `[A 0; 0 I]` into `P`, the padding of `RecursiveFactorization.pad!`.
+# A copy when `P` has the size of `A`.
+function pad!(P, A)
+    n = size(A, 1)
+    pad = (n + 1):size(P, 1)
+    R = CartesianIndices(A)
+    copyto!(P, R, A, R)
+    P[1:n, pad] .= 0
+    P[pad, 1:n] .= 0
+    for j in pad, i in pad
+        P[i, j] = i == j
+    end
+    return P
+end
+
+_shares_storage(u, input) = Base.mightalias(u, input)
+
+function _shares_storage(u, input::AbstractArray)
+    Base.mightalias(u, input) && return true
+    # Some wrappers, including Diagonal, do not report the storage of their parent.
+    storage = parent(input)
+    return storage !== input && _shares_storage(u, storage)
+end
+
+function LinearSolve._init_solution_buffer(::ButterflyFactorization, prob, A, b, u0)
+    # Use a replaceable vector in the precision needed by both forward and adjoint solves.
+    # Check the original inputs, since the cache may already hold private copies.
+    T = promote_type(eltype(A), eltype(b))
+    n = size(A, 2)
+    if u0 isa Vector{T} && length(u0) == n &&
+            !_shares_storage(u0, prob.A) && !_shares_storage(u0, prob.b)
+        return u0
+    end
+    return zeros(T, n)
+end
+
+function LinearSolve._store_solution!(cache, ::ButterflyFactorization, result)
+    u = cache.u
+    if axes(u) != axes(result) || _shares_storage(u, cache.A) || _shares_storage(u, cache.b)
+        u = similar(u, length(result))
+        cache.u = u
+    end
+    return copyto!(u, result)
+end
+
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::ButterflyFactorization;
         kwargs...
@@ -215,34 +260,39 @@ function SciMLBase.solve!(
 
     if cache.isfresh
         @assert M == N "A must be square"
-        if (size(workspace.A, 1) != M)
-            workspace = RecursiveFactorization.🦋workspace(cache_A, cache_b)
+        if workspace.n != M
+            workspace = RecursiveFactorization.🦋workspace(copy(cache_A), copy(cache_b))
         end
-        (; A, b, ws, U, V, out, tmp, n) = workspace
-        RecursiveFactorization.🦋mul!(A, ws)
+        A = pad!(workspace.A, cache_A)
+        RecursiveFactorization.🦋mul!(A, workspace.ws)
         F = RecursiveFactorization.lu!(A, Val(false), thread)
         cache.cacheval = (workspace, F)
         cache.isfresh = false
     end
 
     workspace, F = cache.cacheval
-    (; A, b, ws, U, V, out, tmp, n) = workspace
+    (; b, U, V, tmp) = workspace
     b[1:M] .= cache_b
+    b[(M + 1):end] .= 0
     mul!(tmp, U', b)
 
     # TriangularSolve.ldiv!
     TriangularSolve.ldiv!(F, tmp, thread)
 
     mul!(b, V, tmp)
-    out .= @view b[1:n]
-    return SciMLBase.build_linear_solution(alg, out, nothing, nothing)
+    u = LinearSolve._store_solution!(cache, alg, view(b, 1:M))
+    return SciMLBase.build_linear_solution(alg, u, nothing, nothing)
 end
 
 function LinearSolve.init_cacheval(
         alg::ButterflyFactorization, A, b, u, Pl, Pr, maxiters::Int,
         abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::LinearSolve.OperatorAssumptions
     )
-    return ws = RecursiveFactorization.🦋workspace(A, b), RecursiveFactorization.lu!(rand(1, 1), Val(false), alg.thread)
+    # A solve overwrites the workspace's `A` and `b`, so it gets its own.
+    workspace = RecursiveFactorization.🦋workspace(copy(A), copy(b))
+    # Placeholder with the type of the factorization.
+    F = RecursiveFactorization.lu!(ones(eltype(A), 1, 1), Val(false), alg.thread)
+    return workspace, F
 end
 
 LinearSolve._custom_can_reuse_adjoint_factorization(

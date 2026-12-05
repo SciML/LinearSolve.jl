@@ -627,12 +627,21 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A_original = needs_backup ? _copy_A_for_safety(cache) : A
     if cache.isfresh
         cacheval = @get_cacheval(cache, :LUFactorization)
+        A = lu_operand(alg, A, cache.b, cache.u)
+        if issparsematrix(A) && isempty(A)
+            # UMFPACK cannot factorize an empty matrix, and the empty solve needs no factor
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
+            )
+        end
         local fact
         try
             if issparsematrix(A) && alg.reuse_symbolic
                 # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
-                # If SparseMatrixCSC, check if the pattern has changed
-                if alg.check_pattern && pattern_changed(cacheval, A)
+                # If SparseMatrixCSC, check if the pattern has changed. A placeholder
+                # shared with other caches must never be refactorized in place.
+                if is_shared_lu_placeholder(cacheval) ||
+                        (alg.check_pattern && pattern_changed(cacheval, A))
                     fact = lu(A, check = false)
                 else
                     fact = lu!(cacheval, A, check = false)

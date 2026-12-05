@@ -287,8 +287,10 @@ function LinearSolve.update_tolerances_internal!(cache, alg::IterativeSolversJL,
     # used. BiCGStab keeps no residual vector and tests the left preconditioned residual, so
     # its tolerance is measured against `Pl \ b`, as in `solve!`.
     iter = cache.cacheval
-    iter isa IterativeSolvers.BiCGStabIterable &&
+    if iter isa IterativeSolvers.BiCGStabIterable
+        cache.precsisfresh && !isnothing(alg.precs) && return nothing
         return reset_tolerance!(iter, cache.b, cache.Pl, cache.abstol, cache.reltol)
+    end
     return update_tolerances_iterativesolversjl!(iter, cache.abstol, cache.reltol)
 end
 

@@ -1,5 +1,64 @@
 using LinearSolve, LinearAlgebra, SparseArrays, Test
 
+@testset "KLU does not re-pivot matrices with intrinsic pivot growth" begin
+    # A 2D Laplacian next to a Wilkinson matrix (1 on the diagonal, -1 below it, 1 in the
+    # last column), whose LU has element growth 2^(n-1) under any pivoting KLU chooses.
+    m, nw = 10, 40
+    T = spdiagm(-1 => fill(-1.0, m - 1), 0 => fill(2.0, m), 1 => fill(-1.0, m - 1))
+    W = sparse(tril(-ones(nw, nw), -1) + I)
+    W[:, end] .= 1.0
+    A0 = blockdiag(kron(T, sparse(I, m, m)) + kron(sparse(I, m, m), T) + 0.1I, W)
+    x = collect(range(-1.0, 1.0; length = size(A0, 1)))
+    algs = ((KLUFactorization(), 0), (KLUFactorization(repivot_ratio = Inf), 3))
+    types = [(Tv, Ti) for Tv in (Float64, ComplexF64) for Ti in unique((Int32, Int))]
+    for (Tv, Ti) in types, (alg, repivots_expected) in algs
+        A = SparseMatrixCSC{Tv, Ti}(A0)
+        cache = init(LinearProblem(A, A * x), alg)
+        solve!(cache)
+        g0 = LinearSolve.KLU.rgrowth(cache.cacheval)
+        @test g0 < sqrt(eps(Float64))
+        @test cache.cacheval.rgrowth_pivoted == g0
+        repivots = 0
+        for k in 1:3
+            numeric = cache.cacheval._numeric
+            B = (1 + 1.0e-3 * k) * A  # same pattern, new values
+            cache.A = B
+            cache.b = B * x
+            sol = solve!(cache)
+            repivots += cache.cacheval._numeric != numeric
+            @test SciMLBase.successful_retcode(sol)
+            # The Wilkinson block's growth limits the accuracy under any pivoting; the
+            # cached pivots solve as well as a fresh factorization.
+            fresh = LinearSolve.KLU.klu(cache.A) \ cache.b
+            @test norm(cache.A * sol.u - cache.b) <= 10 * norm(cache.A * fresh - cache.b)
+        end
+        # The default relative test keeps the cached pivots, which are as good as fresh ones
+        # here; `repivot_ratio = Inf` is the absolute test, which re-pivots on every solve.
+        @test repivots == repivots_expected
+    end
+    # Fresh growth between `sqrt(eps)` and `sqrt(eps) / repivot_ratio`: no intrinsic growth,
+    # so the absolute test applies. A 2x2 block whose cached pivot shrinks to 1.0e-9 gives a
+    # growth of 2.0e-9 and must re-pivot, as before this test became relative.
+    nw2 = 21
+    W2 = sparse(tril(-ones(nw2, nw2), -1) + I)
+    W2[:, end] .= 1.0
+    A2(p) = blockdiag(sparse([p 1.0; 1.0 2.0]), W2)
+    x2 = collect(range(-1.0, 1.0; length = nw2 + 2))
+    cache = init(LinearProblem(A2(1.0), A2(1.0) * x2), KLUFactorization())
+    solve!(cache)
+    @test sqrt(eps(Float64)) <= cache.cacheval.rgrowth_pivoted < sqrt(eps(Float64)) / 1.0e-3
+    numeric = cache.cacheval._numeric
+    cache.A = A2(1.0e-9)
+    cache.b = A2(1.0e-9) * x2
+    sol = solve!(cache)
+    @test cache.cacheval._numeric != numeric
+    fresh = LinearSolve.KLU.klu(cache.A) \ cache.b
+    @test norm(cache.A * sol.u - cache.b) <= 10 * norm(cache.A * fresh - cache.b)
+    @test_throws ArgumentError KLUFactorization(repivot_ratio = -1.0)
+    @test_throws ArgumentError KLUFactorization(repivot_ratio = NaN)
+    @test KLUFactorization(true, false) == KLUFactorization(check_pattern = false)
+end
+
 @testset "KLU refactorization refreshes unstable pivots" begin
     for T in (Float64, ComplexF64), Ti in unique((Int32, Int))
         A = SparseMatrixCSC{T, Ti}(sparse(T[1 1; 1 2]))

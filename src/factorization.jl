@@ -1910,13 +1910,18 @@ function init_cacheval(
 end
 
 """
-`KLUFactorization(;reuse_symbolic=true, check_pattern=true)`
+`KLUFactorization(;reuse_symbolic=true, check_pattern=true, repivot_ratio=1.0e-3)`
 
 A fast sparse LU-factorization which specializes on sparsity patterns with “less structure”.
 
-Reused numerical pivots are checked after refactorization. If a pivot becomes zero
-or reciprocal pivot growth falls below `sqrt(eps(Float64))`, the numerical
-factorization is recomputed with new pivots while retaining the symbolic analysis.
+Reused numerical pivots are checked after refactorization. If a pivot becomes zero or the
+reciprocal pivot growth falls below `sqrt(eps(Float64))`, the numerical factorization is
+recomputed with new pivots while retaining the symbolic analysis. Some matrices have a
+growth below `sqrt(eps(Float64))` under any pivoting. When the last factorization that chose
+its pivots also had a growth `g0 < sqrt(eps(Float64))`, the bound is `repivot_ratio * g0`
+instead, so such matrices re-pivot only when the cached pivots are much worse than fresh
+ones, not on every solve. `repivot_ratio = Inf` always uses the `sqrt(eps(Float64))` test;
+`repivot_ratio` must be nonnegative.
 
 !!! note
 
@@ -1930,6 +1935,16 @@ factorization is recomputed with new pivots while retaining the symbolic analysi
 Base.@kwdef struct KLUFactorization <: AbstractSparseFactorization
     reuse_symbolic::Bool = true
     check_pattern::Bool = true
+    repivot_ratio::Float64 = 1.0e-3
+    function KLUFactorization(reuse_symbolic, check_pattern, repivot_ratio)
+        repivot_ratio >= 0 ||
+            throw(ArgumentError("repivot_ratio must be nonnegative, got $repivot_ratio"))
+        return new(reuse_symbolic, check_pattern, repivot_ratio)
+    end
+end
+
+function KLUFactorization(reuse_symbolic::Bool, check_pattern::Bool)
+    return KLUFactorization(reuse_symbolic, check_pattern, 1.0e-3)
 end
 
 function init_cacheval(

@@ -598,6 +598,19 @@ function LinearSolve.init_cacheval(
     end
 end
 
+# After a refactorization with the cached pivots: re-pivot when it is singular, or when its
+# reciprocal pivot growth is below `sqrt(eps)`, unless fresh pivoting could not reach
+# `sqrt(eps)` either and the growth is within `repivot_ratio` of it (see the
+# `KLUFactorization` docstring). `repivot_ratio = Inf` is the absolute test.
+function klu_needs_repivot(fact::KLU.KLUFactorization, repivot_ratio)
+    fact.common.status == KLU.KLU_OK || return fact.common.status == KLU.KLU_SINGULAR
+    growth = KLU.rgrowth(fact)
+    growth < sqrt(eps(Float64)) || return false
+    growth_pivoted = fact.rgrowth_pivoted
+    return isinf(repivot_ratio) || growth_pivoted >= sqrt(eps(Float64)) ||
+        growth < repivot_ratio * growth_pivoted
+end
+
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization; kwargs...)
     A = cache.A
     # Drop persistent nonstructural zeros when the assumption requests it; a no-op
@@ -615,8 +628,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
             else
                 fact = KLU.klu!(cacheval, nonzeros(A), check = false)
                 # Refactorization fixes the old pivots, which can become unstable as A changes.
-                if fact.common.status == KLU.KLU_SINGULAR ||
-                        (fact.common.status == KLU.KLU_OK && KLU.rgrowth(fact) < sqrt(eps(Float64)))
+                if klu_needs_repivot(fact, alg.repivot_ratio)
                     KLU.klu_factor!(fact; check = false)
                 end
             end

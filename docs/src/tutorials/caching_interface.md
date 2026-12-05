@@ -77,13 +77,17 @@ KLU's fast refactorization also reuses numerical pivots. Changing matrix values 
 make those pivots unstable even when the sparsity pattern stays fixed. LinearSolve
 checks for zero pivots and reciprocal pivot growth below `sqrt(eps(Float64))`, then
 recomputes the numerical factorization with fresh pivots when needed. The symbolic
-analysis is retained. The [KLU user guide](https://github.com/DrTimothyAldenDavis/SuiteSparse/blob/dev/KLU/Doc/KLU_UserGuide.tex)
+analysis is retained. Some matrices have a growth below `sqrt(eps)` under any pivoting:
+when the last factorization that chose its pivots had such a growth `g0`, the bound is
+`repivot_ratio * g0` (`repivot_ratio = 1.0e-3` by default), so these matrices do not
+re-pivot on every solve. `KLUFactorization(repivot_ratio = Inf)` always uses the
+`sqrt(eps)` test. The [KLU user guide](https://github.com/DrTimothyAldenDavis/SuiteSparse/blob/dev/KLU/Doc/KLU_UserGuide.tex)
 describes why refactorization requires a numerical stability check.
 
-`PureKLUFactorization` is checked the same way, against its own
-`PureKLU.rgrowth`: the refactorization reuses the pivots, and only when the
-growth it reports says they have gone unstable are new ones chosen, with the
-symbolic analysis and the numeric workspace kept either way.
+`PureKLUFactorization` is checked against its own `PureKLU.rgrowth`, with the
+absolute `sqrt(eps(Float64))` test: the refactorization reuses the pivots, and
+only when the growth it reports says they have gone unstable are new ones
+chosen, with the symbolic analysis and the numeric workspace kept either way.
 
 A very common case (for example, the Newton steps of a nonlinear solve or the
 time steps of an implicit ODE/PDE integrator) is that `A` keeps the **same

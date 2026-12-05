@@ -8,6 +8,7 @@ using ComponentArrays
 using Sparspak
 using SpecializingFactorizations
 using RecursiveFactorization
+using StaticArrays: SMatrix
 
 function h(p)
     return (
@@ -1074,3 +1075,230 @@ end
         @test ForwardDiff.jacobian(grown, q0) ≈ ForwardDiff.jacobian(dense_u, q0) rtol = 1.0e-8
     end
 end
+
+@testset "GMRES with a static primal matrix and a Dual right-hand side" begin
+    A = SMatrix{2, 2}(2.0, 1.0, 1.0, 3.0)
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    u0 = zeros(eltype(b), 2)
+    calls = Ref(0)
+    precs = (A, p) -> begin
+        calls[] += 1
+        (I, I)
+    end
+    cache = init(LinearProblem(A, b; u0), KrylovJL_GMRES(; precs, ldiv = false))
+    @test calls[] == 1
+
+    # Apply the inverse [3 -1; -1 2] / 5 to b and db separately.
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1 / 5, 3 / 5]
+    @test [ForwardDiff.partials(x, 1) for x in u] ≈ [3 / 5, -1 / 5]
+    @test calls[] == 1
+
+    b2 = [ForwardDiff.Dual(2.0, 0.0), ForwardDiff.Dual(1.0, 1.0)]
+    reinit!(cache; b = b2, reuse_precs = true)
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1.0, 0.0]
+    @test [ForwardDiff.partials(x, 1) for x in u] ≈ [-1 / 5, 2 / 5]
+    @test calls[] == 1
+end
+
+@testset "Structured primal matrix initialization and replacement" begin
+    M = [2.0 1.0; 1.0 3.0]
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    u0 = zeros(eltype(b), 2)
+    alias = LinearAliasSpecifier(alias_A = false)
+    # M⁻¹ = [3 -1; -1 2] / 5, and Diagonal(diag(M))⁻¹ = Diagonal([1/2, 1/3]).
+    x, dx = [1 / 5, 3 / 5], [3 / 5, -1 / 5]
+    @testset "$(nameof(typeof(A))) with $(eltype(A)) entries" for (A, alg, expected, expected_derivative) in (
+            (Symmetric(copy(M)), CholeskyFactorization(), x, dx),
+            (Hermitian(copy(M)), CholeskyFactorization(), x, dx),
+            (Diagonal([2.0, 3.0]), DiagonalFactorization(), [1 / 2, 2 / 3], [1 / 2, 0.0]),
+            (Tridiagonal([1.0], [2.0, 3.0], [1.0]), LUFactorization(), x, dx),
+            (SMatrix{2, 2}(M), KrylovJL_GMRES(), x, dx),
+            (SMatrix{2, 2}(2, 1, 1, 3), KrylovJL_GMRES(), x, dx),
+        )
+        A2 = 2 * A
+        cache = init(LinearProblem(A, b; u0), alg; alias)
+        if !(A isa SMatrix)
+            A[1, 1] = 7.0
+        end
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ expected
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ expected_derivative
+
+        cache.A = A2
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ expected / 2
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ expected_derivative / 2
+    end
+end
+
+@testset "Caller edits after init with alias_A=false" begin
+    M = [2.0 1.0; 1.0 3.0]
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    alias = LinearAliasSpecifier(alias_A = false)
+    @testset "$(typeof(alg)) with $(eltype(A)) entries" for (A, alg) in (
+            (copy(M), LUFactorization()),
+            (ForwardDiff.Dual.(M, 0.0), LUFactorization()),
+            (ForwardDiff.Dual.(M, 0.0), GenericLUFactorization()),
+        )
+        cache = init(LinearProblem(A, b), alg; alias)
+        A[1, 1] = 7.0
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ [1 / 5, 3 / 5]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [3 / 5, -1 / 5]
+
+        cache.A[1, 1] = 4.0
+        @test ForwardDiff.value(A[1, 1]) == 7.0
+        cache.isfresh = true
+        reinit!(cache; b)
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ [1 / 11, 7 / 11]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [3 / 11, -1 / 11]
+    end
+end
+
+struct ReadCountingMatrix{T} <: AbstractMatrix{T}
+    data::Matrix{T}
+    reads::Base.RefValue{Int}
+end
+
+Base.size(A::ReadCountingMatrix) = size(A.data)
+function Base.getindex(A::ReadCountingMatrix, i::Int, j::Int)
+    A.reads[] += 1
+    return A.data[i, j]
+end
+
+@testset "RHS-only reinit reuses the matrix and preconditioners" begin
+    A = ReadCountingMatrix(ForwardDiff.Dual.([2.0 1.0; 1.0 3.0], [1.0 0.0; 0.0 0.0]), Ref(0))
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    calls = Ref(0)
+    precs = (A, p) -> begin
+        calls[] += 1
+        (I, I)
+    end
+    cache = init(LinearProblem(A, b), KrylovJL_GMRES(; precs, ldiv = false))
+    @test calls[] == 1
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1 / 5, 3 / 5]
+    @test [ForwardDiff.partials(y, 1) for y in u] ≈ [12 / 25, -4 / 25]
+    @test calls[] == 1
+
+    A.reads[] = 0
+    b2 = [ForwardDiff.Dual(2.0, 0.0), ForwardDiff.Dual(1.0, 1.0)]
+    reinit!(cache; b = b2, reuse_precs = true)
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1.0, 0.0]
+    @test [ForwardDiff.partials(y, 1) for y in u] ≈ [-4 / 5, 3 / 5]
+    @test A.reads[] == 0
+    @test calls[] == 1
+end
+
+@testset "RHS-only reinit reuses an in-place LU factorization" begin
+    A = ForwardDiff.Dual.([2.0 1.0; 1.0 3.0], [1.0 0.0; 0.0 0.0])
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    cache = init(LinearProblem(A, b), LUFactorization(); alias = LinearAliasSpecifier(alias_A = true))
+    solve!(cache)
+    reinit!(cache; b = [ForwardDiff.Dual(2.0, 0.0), ForwardDiff.Dual(1.0, 1.0)])
+    @test !cache.isfresh
+    u = solve!(cache).u
+    @test ForwardDiff.value.(u) ≈ [1.0, 0.0]
+    @test [ForwardDiff.partials(y, 1) for y in u] ≈ [-4 / 5, 3 / 5]
+end
+
+@testset "Edit a replacement matrix before refactorization" begin
+    A = ForwardDiff.Dual.([2.0 1.0; 1.0 3.0], 0.0)
+    b = ForwardDiff.Dual.([1.0, 2.0], 0.0)
+    alias = LinearAliasSpecifier(alias_A = false)
+    @testset "$(nameof(typeof(alg)))" for alg in (
+            GenericLUFactorization(), SpecializedQRFactorization(), KrylovJL_GMRES(),
+        )
+        cache = init(LinearProblem(A, b), alg; alias)
+        solve!(cache)
+        cache.A = ForwardDiff.Dual.([3.0 1.0; 1.0 3.0], 0.0)
+        cache.A[1, 1] = ForwardDiff.Dual(4.0, 1.0)
+        u = solve!(cache).u
+
+        # A⁻¹ = [3 -1; -1 4] / 11 and dx = -A⁻¹ * [x[1], 0].
+        @test ForwardDiff.value.(u) ≈ [1 / 11, 7 / 11]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [-3 / 121, 1 / 121]
+    end
+end
+
+@testset "Refresh matrix partials while reusing the primal factorization" begin
+    M = [2.0 1.0; 1.0 3.0]
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    @testset "alias_A = $alias_A" for alias_A in (false, true)
+        A = ForwardDiff.Dual.(M, [1.0 0.0; 0.0 0.0])
+        cache = init(LinearProblem(A, b), LUFactorization(); alias = LinearAliasSpecifier(; alias_A))
+        u = solve!(cache).u
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [12 / 25, -4 / 25]
+        factor = cache.cacheval
+
+        cache.A = ForwardDiff.Dual.(M, 0.0)
+        cache.isfresh = false
+        u = solve!(cache).u
+        # With zero matrix partials, dx = [3 -1; -1 2] * [1, 0] / 5.
+        @test ForwardDiff.value.(u) ≈ [1 / 5, 3 / 5]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [3 / 5, -1 / 5]
+        @test cache.cacheval === factor
+    end
+end
+
+@testset "Matrix replacement respects alias_A before solve" begin
+    A = ForwardDiff.Dual.([2.0 1.0; 1.0 3.0], 0.0)
+    b = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
+    @testset "$(nameof(typeof(alg))), alias_A = $alias_A" for alg in (LUFactorization(), KrylovJL_GMRES()), alias_A in (false, true)
+        cache = init(LinearProblem(copy(A), b), alg; alias = LinearAliasSpecifier(; alias_A))
+        solve!(cache)
+        replacement = ForwardDiff.Dual.([5.0 1.0; 1.0 4.0], 0.0)
+        cache.A = replacement
+        @test (cache.A === replacement) == alias_A
+        replacement[1, 1] = 88.0
+        u = solve!(cache).u
+        # The determinants are 19 for the assigned matrix and 351 for the edited one.
+        expected = alias_A ? [2 / 351, 175 / 351] : [2 / 19, 9 / 19]
+        derivative = alias_A ? [4 / 351, -1 / 351] : [4 / 19, -1 / 19]
+        @test ForwardDiff.value.(u) ≈ expected
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ derivative
+
+        replacement[1, 1] = 5.0
+        cache.A = replacement
+        cache.A[1, 1] = ForwardDiff.Dual(6.0, 1.0)
+        u = solve!(cache).u
+        @test ForwardDiff.value(replacement[1, 1]) == (alias_A ? 6.0 : 5.0)
+        # For this edit, det(A) = 23 and db - dA*x = [21/23, 0].
+        @test ForwardDiff.value.(u) ≈ [2 / 23, 11 / 23]
+        @test [ForwardDiff.partials(y, 1) for y in u] ≈ [84 / 529, -21 / 529]
+    end
+end
+
+# https://github.com/SciML/LinearSolve.jl/issues/1315
+@testset "in-place A update plus isfresh refreshes the primal and partials" begin
+    Tg = ForwardDiff.Tag{typeof(identity), Float64}
+    DU = ForwardDiff.Dual{Tg, Float64, 1}
+    dual(v, p) = DU(v, ForwardDiff.Partials((p,)))
+
+    A1 = [dual(2.0, 1.0) dual(1.0, 0.0); dual(1.0, 0.0) dual(3.0, 0.0)]
+    A2 = [dual(5.0, 7.0) dual(1.0, 0.0); dual(1.0, 0.0) dual(4.0, 0.0)]
+    b = [dual(1.0, 0.0), dual(2.0, 0.0)]
+    reference = A2 \ b
+
+    for alg in (
+            nothing, LUFactorization(), GenericLUFactorization(),
+            QRFactorization(), KrylovJL_GMRES(),
+        )
+        cache = alg === nothing ? init(LinearProblem(copy(A1), copy(b))) :
+            init(LinearProblem(copy(A1), copy(b)), alg)
+        solve!(cache)
+        # write through `cache.A` rather than assigning, then declare it stale
+        copyto!(cache.A, A2)
+        cache.isfresh = true
+        u = solve!(cache).u
+        @test ForwardDiff.value.(u) ≈ ForwardDiff.value.(reference) rtol = 1.0e-8
+        @test [ForwardDiff.partials(x)[1] for x in u] ≈
+            [ForwardDiff.partials(x)[1] for x in reference] rtol = 1.0e-6
+    end
+end
+
+include("forwarddiff_cache_grid.jl")

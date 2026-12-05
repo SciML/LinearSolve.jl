@@ -1798,3 +1798,37 @@ end
         @test sol.u == Ar \ br
     end
 end
+
+@testset "BunchKaufmanFactorization on a plain symmetric Matrix (#1421)" begin
+    for T in (Float64, Float32, ComplexF64)
+        A = T[4 1 0; 1 3 1; 0 1 2]
+        b = T[1, 2, 3]
+        sol = solve(LinearProblem(A, b), BunchKaufmanFactorization())
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ A \ b
+        @test sol.u ≈ solve(LinearProblem(Symmetric(A), b), BunchKaufmanFactorization()).u
+    end
+
+    A = [4.0 1 0; 1 3 1; 0 1 2]
+    b = [1.0, 2, 3]
+    cache = init(LinearProblem(A, b), BunchKaufmanFactorization())
+    @test solve!(cache).u ≈ A \ b
+    A2 = A + 2I
+    cache.A = copy(A2)
+    @test solve!(cache).u ≈ A2 \ b
+
+    bd = ForwardDiff.Dual.(b, 1.0)
+    @test ForwardDiff.value.(solve(LinearProblem(A, bd), BunchKaufmanFactorization()).u) ≈ A \ b
+
+    @test_throws ArgumentError solve(LinearProblem([1.0 2; 3 4], [1.0, 2]), BunchKaufmanFactorization())
+    # the default solver on a plain Matrix is unaffected
+    @test solve(LinearProblem(A, b)).u ≈ A \ b
+end
+
+@testset "Default solver leaves the Bunch–Kaufman slot empty for a plain Matrix" begin
+    for T in (Float64, Float32, ComplexF64, ComplexF32)
+        cache = init(LinearProblem(T[4 1; 2 3], T[6, 8]))
+        @test cache.cacheval.BunchKaufmanFactorization === nothing
+        @test solve!(cache).u ≈ T[1, 2]
+    end
+end

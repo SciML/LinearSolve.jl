@@ -1415,6 +1415,25 @@ function init_cacheval(
     return PREALLOCATED_BUNCHKAUFMAN
 end
 
+# `bunchkaufman!` also factorizes a plain symmetric `Matrix`, so its slot must hold the
+# same factorization type as for a `Symmetric` wrapper. The instance comes from a
+# 1×1 matrix: on Julia 1.10, LAPACK rejects the workspace query for a 0×0 `sytrf`/`hetrf`.
+function init_cacheval(
+        alg::BunchKaufmanFactorization, A::Matrix{<:BLASELTYPES}, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return ArrayInterface.bunchkaufman_instance(Symmetric(ones(eltype(A), 1, 1)))
+end
+
+function init_cacheval(
+        alg::BunchKaufmanFactorization, A::Matrix{Float64}, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return PREALLOCATED_BUNCHKAUFMAN
+end
+
 function init_cacheval(
         alg::BunchKaufmanFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},

@@ -105,6 +105,200 @@ end
     @test_throws ArgumentError SNLU.solve!(similar(bp), Fp, bp; refine = :bogus)
 end
 
+@testset "unrefined poor solve is measured and refined" begin
+    # Zero perturbed pivots, unrefined ber ~1e-9; solve path refines to working precision.
+    rng = MersenneTwister(1001)
+    n = 600
+    A = sprand(rng, n, n, 0.02)
+    nz = nonzeros(A)
+    nz .= sign.(nz) .* (10.0 .^ (16 .* rand(rng, length(nz)) .- 8))
+    A = A + spdiagm(0 => (10.0 .^ (12 .* rand(rng, n) .- 6)))
+    b = Vector(A * ones(n))
+    cache = init(LinearProblem(A, b), SupernodalLUFactorization())
+    sol = solve!(cache)
+    @test SNLU.nperturbed(cache.cacheval) == 0
+    @test sol.retcode == ReturnCode.Success
+    function backward_error(y)
+        r = A * y - b
+        return max(
+            norm(r) / (opnorm(A, 1) * norm(y) + norm(b)),
+            norm(r, Inf) / (opnorm(A, Inf) * norm(y, Inf) + norm(b, Inf)),
+        )
+    end
+    @test backward_error(SNLU.solve(cache.cacheval, b; refine = 0)) > n * eps(Float64)
+    ber = backward_error(sol.u)
+    @test ber <= 100 * n * eps(Float64)
+    @test ber <= n * eps(Float64)
+end
+
+@testset "multi-RHS solve measures every column" begin
+    # matching=false perturbs pivots that refinement cannot recover (UMFPACK/KLU succeed).
+    D = 10.0 .^ range(-9, 9; length = 200)
+    A = spdiagm(0 => D, 1 => fill(1.0e-9, 199), -1 => fill(1.0e-9, 199))
+    B = Matrix(Float64.(reshape(1:(200 * 3), 200, 3)))
+    cache = init(LinearProblem(A, B), SupernodalLUFactorization(matching = false))
+    sol = solve!(cache)
+    @test SNLU.nperturbed(cache.cacheval) > 0
+    @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+
+    # A bad column beyond column 1 must still trip the gate.
+    n = 80
+    Ag = sprand(MersenneTwister(7), n, n, 0.05) + 10.0 * I
+    Bg = randn(MersenneTwister(8), n, 3)
+    cacheg = init(LinearProblem(Ag, Bg), SupernodalLUFactorization())
+    solg = solve!(cacheg)
+    @test solg.retcode == ReturnCode.Success
+    Fg = cacheg.cacheval
+    tolg = n * eps(Float64)
+    Y = copy(solg.u)
+    @test LinearSolve._snlu_backward_error_max(Fg, view(Y, :, 1), view(Bg, :, 1)) <= tolg
+    Y[:, 3] .+= 1.0
+    @test LinearSolve._snlu_backward_error_max(Fg, Y, Bg) > tolg
+    @test LinearSolve._snlu_backward_error_max(Fg, view(Y, :, 1:2), view(Bg, :, 1:2)) <= tolg
+end
+
+@testset "backward error with overflowing matrix norms" begin
+    A = sparse(fill(1.0e308, 2, 2))
+    b = [1.0, 2.0]
+    alg = SupernodalLUFactorization(matching = false)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    Abig, xbig, bbig = BigFloat.(Matrix(A)), BigFloat.(sol.u), BigFloat.(b)
+    rbig = Abig * xbig - bbig
+    ber2 = norm(rbig) / (opnorm(Abig, 1) * norm(xbig) + norm(bbig))
+    beri = norm(rbig, Inf) / (opnorm(Abig, Inf) * norm(xbig, Inf) + norm(bbig, Inf))
+    @test beri > 2 * eps(Float64)
+    @test LinearSolve._snlu_backward_error_max(cache.cacheval, sol.u, b) ≈ Float64(max(ber2, beri))
+    @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+
+    A = sparse([1.0e308 1.0e308; 0.0 1.0e308])
+    b = [2.0, 1.0]
+    sol = solve(LinearProblem(A, b), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test A * sol.u ≈ b
+
+    a = ldexp(1.0, 1023)
+    A = sparse([a a; 0.0 a])
+    F = SNLU.snlu(A; matching = false)
+    x = [ldexp(1.0 + 2.0^-20, -1023), ldexp(1.0, -1023)]
+    @test norm(A * x - b, Inf) == 2.0^-20
+    ber = setprecision(BigFloat, 16) do
+        LinearSolve._snlu_backward_error_max(F, x, b)
+    end
+    @test ber > 2 * eps(Float64)
+    @test setprecision(BigFloat, 16) do
+        accurate = solve(LinearProblem(A, b), alg)
+        accurate.retcode == ReturnCode.Success && iszero(A * accurate.u - b)
+    end
+end
+
+@testset "same-pattern refactorization refreshes both backward-error norms" begin
+    A = sparse([4.0 2.0; 1.0 5.0])
+    b = A * ones(2)
+    cache = init(LinearProblem(A, b), SupernodalLUFactorization(matching = false))
+    @test solve!(cache).retcode == ReturnCode.Success
+    F = cache.cacheval
+    @test F.anorm1 == opnorm(Matrix(A), 1) == 7
+    @test F.anorminf == opnorm(Matrix(A), Inf) == 6
+
+    A2 = sparse([4.0 1.0; 8.0 6.0])
+    cache.A = A2
+    @test solve!(cache).retcode == ReturnCode.Success
+    @test cache.cacheval === F
+    @test F.anorm1 == opnorm(Matrix(A2), 1) == 12
+    @test F.anorminf == opnorm(Matrix(A2), Inf) == 14
+    @test A2 * cache.u ≈ b
+end
+
+@testset "zero rows must be consistent with every RHS" begin
+    A = spdiagm(0 => [1.0, 0.0])
+    alg = SupernodalLUFactorization(matching = false, eps_pivot = 1.0e-18)
+    compatible = [1.0, 0.0]
+    incompatible = [0.0, 1.0]
+    sol = solve(LinearProblem(A, compatible), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test A * sol.u ≈ compatible
+    @test solve(LinearProblem(A, incompatible), alg).retcode == ReturnCode.Infeasible
+    A_with_stored_zero = SparseMatrixCSC(2, 2, [1, 2, 3], [1, 2], [1.0, 0.0])
+    cache = init(
+        LinearProblem(A_with_stored_zero, incompatible), alg;
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    )
+    @test solve!(cache).retcode == ReturnCode.Infeasible
+    F = cache.cacheval
+    cache.A = spdiagm(0 => [1.0, 2.0])
+    @test solve!(cache).retcode == ReturnCode.Success
+    @test cache.cacheval === F
+    cache.A = A_with_stored_zero
+    @test solve!(cache).retcode == ReturnCode.Infeasible
+    @test cache.cacheval === F
+    @test solve(LinearProblem(A, hcat(compatible, incompatible)), alg).retcode ==
+        ReturnCode.Infeasible
+end
+
+@testset "refinement can reuse only an initialized iterate" begin
+    A = spdiagm(0 => [2.0, 4.0])
+    F = SNLU.snlu(A; matching = false)
+    for b in ([2.0, 4.0], [2.0 4.0; 4.0 8.0])
+        @test_throws MethodError SNLU.solve(F, b; resolve = false, refine = 0)
+        @test A * SNLU.solve(F, b; refine = 0) ≈ b
+        x = fill(0.25, size(b))
+        @test SNLU.solve!(x, F, b; resolve = false, refine = 0) === x
+        @test all(==(0.25), x)
+        SNLU.solve!(x, F, b; resolve = false, refine = 1)
+        @test A * x ≈ b
+    end
+end
+
+@testset "perturbed solves must satisfy each right-hand side" begin
+    A = sparse(ones(2, 2))
+    alg = SupernodalLUFactorization(matching = false, eps_pivot = 1.0e-18)
+    compatible = [2.0, 2.0]
+    incompatible = [1.0, 2.0]
+    sol = solve(LinearProblem(A, compatible), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test A * sol.u ≈ compatible
+    @test solve(LinearProblem(A, incompatible), alg).retcode == ReturnCode.Infeasible
+    @test solve(LinearProblem(A, hcat(compatible, incompatible)), alg).retcode ==
+        ReturnCode.Infeasible
+
+    tiny = nextfloat(0.0)
+    @test solve(LinearProblem(A, [tiny, 2 * tiny]), alg).retcode == ReturnCode.Infeasible
+end
+
+@testset "perturbed solves with an overflowing RHS norm" begin
+    A = spdiagm(0 => [3.0, 3.0, 0.0])
+    t = prevfloat(1.5e308)
+    b = [t, t, 0.0]
+    alg = SupernodalLUFactorization(matching = false)
+    @test isinf(norm(b))
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    @test SNLU.nperturbed(cache.cacheval) > 0
+    expected = abs(BigFloat(3) * BigFloat(sol.u[1]) - BigFloat(t)) / BigFloat(t)
+    @test 0 < expected < eps(Float64)
+    @test sol.retcode == ReturnCode.Success
+    @test solve(LinearProblem(A, [t, t, 1.0]), alg).retcode == ReturnCode.Infeasible
+end
+
+@testset "backward error with subnormal denominators" begin
+    tiny = nextfloat(0.0)
+    A = spdiagm(0 => [1.5])
+    b = [2 * tiny]
+    alg = SupernodalLUFactorization(matching = false)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    abig, xbig, bbig = BigFloat(A[1, 1]), BigFloat(sol.u[1]), BigFloat(b[1])
+    ber = abs(abig * xbig - bbig) / (abs(abig) * abs(xbig) + abs(bbig))
+    @test ber == BigFloat(1) / 7
+    @test LinearSolve._snlu_backward_error_max(cache.cacheval, sol.u, b) ≈ Float64(ber)
+    @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+
+    sol = solve(LinearProblem(spdiagm(0 => [2.0]), b), alg)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u == [tiny]
+end
+
 @testset "residual check does not allocate a work vector" begin
     # The post-solve residual check on a perturbed factor used to allocate a
     # fresh n-vector (8n+104 = 2504 B at n=300); it now writes into the

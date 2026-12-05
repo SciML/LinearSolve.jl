@@ -53,6 +53,10 @@ mutable struct SupernodalLUFactor{Tv, Ti <: Integer}
     rowsfac::Vector{Vector{Int}}     # rows[s] relabelled to factor rows
     nperturbed::Int
     anorm::Float64                   # ‖M‖_max (NaN for non-Float64-convertible Tv)
+    anorm1::Float64                  # ‖A‖₁ for post-solve ber (NaN if unavailable)
+    anorminf::Float64                # ‖A‖∞ for post-solve ber (NaN if unavailable)
+    zero_rows::BitVector             # exact zero rows of the original matrix
+    has_zero_column::Bool
     eps_pivot::Float64
     A::SparseMatrixCSC{Tv, Ti}       # original matrix (iterative refinement)
     work::Vector{Tv}                 # solve workspace (length n)
@@ -489,6 +493,40 @@ function _factor_core!(F::SupernodalLUFactor{Tv}) where {Tv}
     @inbounds for k in 1:n
         F.p[k] = qf[prow[k]]
     end
+    _store_ber_anorms!(F)
+    return F
+end
+
+# ‖A‖₁ / ‖A‖∞ once per factorization for the post-solve backward-error check.
+function _store_ber_anorms!(F::SupernodalLUFactor{Tv}) where {Tv}
+    A = F.A
+    n = size(A, 1)
+    cp = getcolptr(A)
+    rv = rowvals(A)
+    xv = nonzeros(A)
+    Tr = typeof(abs(zero(Tv)))
+    r = fill!(F.ir_r, zero(Tv))
+    anorm1 = zero(Tr)
+    has_zero_column = false
+    @inbounds for j in 1:n
+        s = zero(Tr)
+        for p in cp[j]:(cp[j + 1] - 1)
+            a = abs(xv[p])
+            s += a
+            r[rv[p]] += a
+        end
+        anorm1 = max(anorm1, s)
+        has_zero_column |= iszero(s)
+    end
+    anorminf = zero(Tr)
+    @inbounds for i in eachindex(r)
+        s = abs(r[i])
+        anorminf = max(anorminf, s)
+        F.zero_rows[i] = iszero(s)
+    end
+    F.anorm1 = _scalarval(anorm1)
+    F.anorminf = _scalarval(anorminf)
+    F.has_zero_column = has_zero_column
     return F
 end
 

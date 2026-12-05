@@ -925,6 +925,146 @@ function _snlu_backward_error(F, y::AbstractVector, b::AbstractVector)
     return iszero(denom) ? zero(real(eltype(r))) : LinearAlgebra.norm(r) / denom
 end
 
+# Largest of the 2-norm / inf-norm backward errors; ‖A‖₁/‖A‖∞ come from the factor.
+function _snlu_cached_anorms(F)
+    Tr = real(eltype(F.ir_r))
+    if Tr !== BigFloat && !isnan(F.anorm1) && !isnan(F.anorminf)
+        return Tr(F.anorm1), Tr(F.anorminf)
+    end
+    # Compute in the native type when the Float64 cache cannot represent the norms.
+    r = F.ir_r
+    fill!(r, zero(eltype(r)))
+    cp = getcolptr(F.A)
+    rv = rowvals(F.A)
+    xv = nonzeros(F.A)
+    anorm1 = zero(Tr)
+    @inbounds for j in 1:size(F.A, 2)
+        s = zero(Tr)
+        for p in cp[j]:(cp[j + 1] - 1)
+            s += abs(xv[p])
+        end
+        anorm1 = max(anorm1, s)
+    end
+    @inbounds for j in 1:size(F.A, 2)
+        for p in cp[j]:(cp[j + 1] - 1)
+            r[rv[p]] += abs(xv[p])
+        end
+    end
+    anorminf = maximum(real, r; init = zero(Tr))
+    return anorm1, anorminf
+end
+
+function _snlu_backward_error_max(F, y::AbstractVector, b::AbstractVector)
+    r = F.ir_r
+    LinearAlgebra.mul!(r, F.A, y)
+    r .-= b
+    rn = LinearAlgebra.norm(r)
+    rni = LinearAlgebra.norm(r, Inf)
+    yn = LinearAlgebra.norm(y)
+    yni = LinearAlgebra.norm(y, Inf)
+    bn = LinearAlgebra.norm(b)
+    bni = LinearAlgebra.norm(b, Inf)
+    anorm1, anorminf = _snlu_cached_anorms(F)
+    denom = anorm1 * yn + bn
+    denomi = anorminf * yni + bni
+    Tr = real(eltype(r))
+    tiny_scale = Tr <: Union{Float16, Float32, Float64} &&
+        min(denom, denomi) < floatmin(Tr) && !(iszero(yni) && iszero(bni))
+    if tiny_scale || !(isfinite(rn) && isfinite(rni) && isfinite(denom) && isfinite(denomi))
+        return _snlu_scaled_error(F, y, b)
+    end
+    return max(_snlu_error_ratio(rn, denom), _snlu_error_ratio(rni, denomi))
+end
+
+_snlu_error_ratio(rn, denom) = iszero(rn) && iszero(denom) ? zero(rn) : rn / denom
+
+_snlu_scale(x::Real, e) = ldexp(Float64(x), e)
+_snlu_scale(x::Complex, e) = complex(_snlu_scale(real(x), e), _snlu_scale(imag(x), e))
+_snlu_max_component(x) = max(abs(Float64(real(x))), abs(Float64(imag(x))))
+
+@noinline function _snlu_scaled_error(
+        F::SNLU.SupernodalLUFactor{Tv}, y, b, rhs_relative::Bool = false
+    ) where {Tv <: Union{Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64}}
+    Tr = real(Tv)
+    am = maximum(_snlu_max_component, nonzeros(F.A); init = 0.0)
+    ym = maximum(_snlu_max_component, y; init = 0.0)
+    bm = maximum(_snlu_max_component, b; init = 0.0)
+    (isfinite(am) && isfinite(ym) && isfinite(bm)) || return convert(Tr, Inf)
+    (iszero(am) || iszero(ym)) && return iszero(bm) ? zero(Tr) : one(Tr)
+
+    # Normalize A and y independently before forming the product, then put A*y
+    # and b on one power-of-two scale. It cancels from both error ratios.
+    ae, ye = last(frexp(am)), last(frexp(ym))
+    product_exp = ae + ye
+    common_exp = iszero(bm) ? product_exp : max(product_exp, last(frexp(bm)))
+    weight = ldexp(1.0, product_exp - common_exp)
+    A = _snlu_scale.(F.A, -ae)
+    yw = _snlu_scale.(y, -ye)
+    bw = _snlu_scale.(b, -common_exp)
+    r = weight .* (A * yw) .- bw
+    rn = LinearAlgebra.norm(r)
+    bn = LinearAlgebra.norm(bw)
+    if rhs_relative
+        # A nonzero RHS rounded away on the common scale cannot certify consistency.
+        !iszero(bm) && bn < floatmin(Float64) && return convert(Tr, Inf)
+        return convert(Tr, _snlu_error_ratio(rn, bn))
+    end
+    denom = weight * LinearAlgebra.opnorm(A, 1) * LinearAlgebra.norm(yw) + bn
+    denomi = weight * LinearAlgebra.opnorm(A, Inf) * LinearAlgebra.norm(yw, Inf) +
+        LinearAlgebra.norm(bw, Inf)
+    ber = max(
+        _snlu_error_ratio(rn, denom),
+        _snlu_error_ratio(LinearAlgebra.norm(r, Inf), denomi),
+    )
+    return convert(Tr, ber)
+end
+
+function _snlu_scaled_error(
+        F::SNLU.SupernodalLUFactor{Tv}, y, b, rhs_relative::Bool = false
+    ) where {Tv}
+    return oftype(real(zero(Tv)), Inf)
+end
+
+function _snlu_backward_error_max(F, Y::AbstractMatrix, B::AbstractMatrix)
+    ber = zero(real(eltype(F.ir_r)))
+    for j in axes(Y, 2)
+        ber = max(ber, _snlu_backward_error_max(F, view(Y, :, j), view(B, :, j)))
+    end
+    return ber
+end
+
+function _snlu_inconsistent_zero_row(F, b)
+    i = findfirst(F.zero_rows)
+    while i !== nothing
+        for j in axes(b, 2)
+            iszero(b[i, j]) || return true
+        end
+        i = findnext(F.zero_rows, i + 1)
+    end
+    return false
+end
+
+function _snlu_rhs_residual_ok(F, y::AbstractVector, b::AbstractVector)
+    r = F.ir_r
+    LinearAlgebra.mul!(r, F.A, y)
+    r .-= b
+    rn = LinearAlgebra.norm(r)
+    bn = LinearAlgebra.norm(b)
+    Tr = real(eltype(r))
+    tiny_rhs = Tr <: Union{Float16, Float32, Float64} && 0 < bn < floatmin(Tr)
+    if tiny_rhs || !(isfinite(rn) && isfinite(bn))
+        return _snlu_scaled_error(F, y, b, true) <= 1.0e-6
+    end
+    return _snlu_error_ratio(rn, bn) <= 1.0e-6
+end
+
+function _snlu_rhs_residual_ok(F, Y::AbstractMatrix, B::AbstractMatrix)
+    for j in axes(Y, 2)
+        _snlu_rhs_residual_ok(F, view(Y, :, j), view(B, :, j)) || return false
+    end
+    return true
+end
+
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
@@ -975,17 +1115,25 @@ function SciMLBase.solve!(
             y = SNLU.solve!(cache.u, F, cache.b)
         end
     end
-    # Static pivoting never aborts: a numerically singular system factors with
-    # perturbed pivots and produces a finite but meaningless solution. When
-    # pivots were perturbed (rare), verify the residual (one sparse mat-vec)
-    # so singularity surfaces as `Infeasible` instead of a silent `Success`.
-    ok = all(isfinite, y)
+    # Measure ber on every solve; refine from current y above n*eps; else safety-fail.
+    # A perturbed zero row can inflate ‖y‖ enough to hide an inconsistent RHS.
+    ok = all(isfinite, y) && !_snlu_inconsistent_zero_row(F, cache.b)
+    residual_fail = false
+    shapes_match = (y isa AbstractVector && cache.b isa AbstractVector) ||
+        (y isa AbstractMatrix && cache.b isa AbstractMatrix)
+    if ok && eltype(y) == eltype(F.ir_r) && shapes_match
+        tol = size(As, 2) * eps(real(eltype(As)))
+        if !(_snlu_backward_error_max(F, y, cache.b) <= tol)
+            y = SNLU.solve!(cache.u, F, cache.b; refine = 3, resolve = false)
+            ok = all(isfinite, y)
+            residual_fail = ok && !(_snlu_backward_error_max(F, y, cache.b) <= tol)
+            ok = ok && !residual_fail
+        end
+    end
+    # Preserve the RHS-relative guard after static pivot perturbation, where
+    # large solution components can mask inconsistency in the normwise error.
     if ok && SNLU.nperturbed(F) > 0
-        r = F.ir_r                      # factor-owned residual buffer
-        LinearAlgebra.mul!(r, F.A, y)
-        r .-= cache.b
-        bn = LinearAlgebra.norm(cache.b)
-        ok = LinearAlgebra.norm(r) <= 1.0e-6 * max(bn, floatmin(real(eltype(r))))
+        ok = _snlu_rhs_residual_ok(F, y, cache.b)
     end
     return if ok
         SciMLBase.build_linear_solution(
@@ -996,8 +1144,13 @@ function SciMLBase.solve!(
             "Solver produced a non-finite or inaccurate solution; matrix is likely singular",
             cache.verbose, :solver_failure
         )
+        # Residual gate → APosterioriSafetyFailure (Infeasible means singular/non-finite).
+        # Default sparse-LU fallback treats both retcodes as QR triggers.
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing;
+            retcode = residual_fail && !F.has_zero_column && !any(F.zero_rows) ?
+                ReturnCode.APosterioriSafetyFailure :
+                ReturnCode.Infeasible
         )
     end
 end

@@ -416,23 +416,24 @@ function _refine_steps(F::SupernodalLUFactor, refine::Symbol)
 end
 
 """
-    solve!(x, F::SupernodalLUFactor, b; refine=:auto) -> x
+    solve!(x, F::SupernodalLUFactor, b; refine=:auto, resolve=true) -> x
     solve(F::SupernodalLUFactor, b; refine=:auto) -> x
 
 Solve `A x = b` (also accepts matrix right-hand sides).  `refine` is the
 number of iterative-refinement steps; `:auto` refines (up to 3 steps,
-stopping early on stagnation) whenever the factorization was numerically
-delicate — static pivot perturbation occurred or MC64 matching preprocessing
-was applied — and does 0 steps otherwise.  This is the accuracy-recovery
-mechanism the Schenk–Gärtner method prescribes for restricted pivoting.  Allocation-free after
-warmup.
+stopping early on stagnation) when static pivot perturbation occurred and
+does 0 steps otherwise. The LinearSolve wrapper can request further refinement
+after checking the backward error. Iterative refinement is the accuracy-recovery
+mechanism the Schenk–Gärtner method prescribes for restricted pivoting.
+In `solve!`, `resolve=false` skips the initial substitution and refines an
+initialized `x`. The in-place solve is allocation-free after warmup.
 """
 function solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector;
-        refine::Union{Symbol, Integer} = :auto
+        refine::Union{Symbol, Integer} = :auto, resolve::Bool = true
     ) where {Tv}
     nref = _refine_steps(F, refine)
-    _solve_once!(x, F, b)
+    resolve && _solve_once!(x, F, b)
     if nref > 0
         r = F.ir_r
         dx = F.ir_dx
@@ -452,22 +453,24 @@ end
 
 function solve!(
         X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::AbstractMatrix;
-        refine::Union{Symbol, Integer} = :auto
+        refine::Union{Symbol, Integer} = :auto, resolve::Bool = true
     ) where {Tv}
     size(X) == size(B) || throw(DimensionMismatch("X and B sizes differ"))
     nref = _refine_steps(F, refine)
     if nref == 0
-        return _solve_once!(X, F, B)
+        return resolve ? _solve_once!(X, F, B) : X
     end
     for r in 1:size(B, 2)                            # refined: column-by-column
-        solve!(view(X, :, r), F, view(B, :, r); refine = nref)
+        solve!(view(X, :, r), F, view(B, :, r); refine = nref, resolve)
     end
     return X
 end
 
-function solve(F::SupernodalLUFactor{Tv}, b::AbstractVecOrMat; kwargs...) where {Tv}
+function solve(
+        F::SupernodalLUFactor{Tv}, b::AbstractVecOrMat; refine::Union{Symbol, Integer} = :auto
+    ) where {Tv}
     x = similar(b, promote_type(Tv, eltype(b)))
-    return solve!(x, F, b; kwargs...)
+    return solve!(x, F, b; refine)
 end
 
 function LinearAlgebra.ldiv!(

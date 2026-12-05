@@ -17,8 +17,8 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test
             @test F \ b ≈ x
         end
     end
-    # Through `solve!`: each matrix has a different diagonal entry stored as zero, so the
-    # refactorization with the cached pivots is singular and `solve!` re-pivots.
+    # Through `solve!`: each matrix has a different diagonal entry stored as zero. Some
+    # refactorizations with the cached pivots are singular, causing `solve!` to re-pivot.
     cache = init(LinearProblem(A, b), KLUFactorization())
     solve!(cache)
     used = cache.cacheval.common.memusage
@@ -39,6 +39,53 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test
     @test repivots >= 2
     # One numeric factorization is alive at a time; the pivots, and so the fill, may differ.
     @test cache.cacheval.common.memusage < 2 * used
+end
+
+@testset "KLU pointer self-assignment and clearing" begin
+    KLU = LinearSolve.KLU
+    for Tv in (Float64, ComplexF64), Ti in unique((Int32, Int))
+        A = SparseMatrixCSC{Tv, Ti}(sparse(Tv[2 1; 1 3]))
+        x = Tv[1, 2]
+        b = A * x
+        F = KLU.klu(A)
+        used = F.common.memusage
+        symbolic = F._symbolic
+
+        # Assigning either pointer to itself must keep its allocation and factors valid.
+        F._numeric = F._numeric
+        @test F.common.memusage == used
+        @test F \ b ≈ x
+        F._symbolic = F._symbolic
+        @test F.common.memusage == used
+        @test F \ b ≈ x
+
+        # Clearing the numeric object retains its symbolic analysis for refactorization.
+        F._numeric = C_NULL
+        @test F._numeric == C_NULL
+        @test F._symbolic == symbolic
+        symbolic_used = F.common.memusage
+        @test 0 < symbolic_used < used
+        F._numeric = C_NULL
+        @test F.common.memusage == symbolic_used
+        KLU.klu_factor!(F)
+        @test F.common.memusage == used
+        @test F \ b ≈ x
+
+        # Clearing the analysis also releases the numeric object that depends on it.
+        F._symbolic = C_NULL
+        @test F._symbolic == C_NULL
+        @test F._numeric == C_NULL
+        @test F.common.memusage == 0
+        F._symbolic = C_NULL
+        @test F.common.memusage == 0
+        KLU.klu_factor!(F)
+        @test F.common.memusage == used
+        @test F \ b ≈ x
+        finalize(F)
+        @test F.common.memusage == 0
+        finalize(F)
+        @test F.common.memusage == 0
+    end
 end
 
 @testset "KLU refactorization refreshes unstable pivots" begin

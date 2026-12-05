@@ -217,7 +217,7 @@ end
 Base.transpose(K::AbstractKLUFactorization) = TransposeFact(K)
 
 # Storing a new symbolic or numeric object frees the one it replaces (port of KLU.jl), so
-# re-running `klu_factor!` or `klu_analyze!` does not leak. A numeric factorization belongs
+# re-running `klu_factor!` does not leak. A numeric factorization belongs
 # to its symbolic analysis, so replacing the analysis frees both. `@inline` and the separate
 # helpers let `s` fold away, so other field stores (`K.nzval = ...` in `klu!`) stay plain.
 @inline function setproperty!(klu::AbstractKLUFactorization, s::Symbol, x)

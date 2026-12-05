@@ -22,7 +22,12 @@ structure and never inferred from an array's shape, since a state can itself be 
 matrix and the two cannot be told apart otherwise.
 
 `J` is only ever applied and solved against, so it can be a matrix or a matrix-free
-operator; no assumption is made about its shape.
+operator. For a vector state of length `n`, a matrix or `SciMLOperators` operator `J` must
+be `n x n`. On a state of another shape, `J` acts on that shape, and its size is left to
+the algorithm.
+
+Every part is checked against the state and the border width, and a mismatch throws a
+`DimensionMismatch`.
 """
 struct BorderedLinearProblem{TJ, Tb, Tc, Td, Tf, Tg}
     J::TJ
@@ -33,26 +38,54 @@ struct BorderedLinearProblem{TJ, Tb, Tc, Td, Tf, Tg}
     g::Tg
 
     function BorderedLinearProblem(J, b, c, d, f, g)
-        mb, mc = _border_width(b), _border_width(c)
-        mb == mc || throw(
-            DimensionMismatch("b has border width $mb but c has $mc")
-        )
-        # Compare against the state rather than against `size(J, 1)`: `J` may be
-        # matrix-free, and the state may have any shape.
-        for (name, x) in (("b", b), ("c", c))
-            for (i, xi) in enumerate(_border_parts(x))
-                size(xi) == size(f) || throw(
-                    DimensionMismatch(
-                        "$name[$i] has size $(size(xi)), expected $(size(f)) to match the state"
-                    )
-                )
-            end
-        end
-        _check_border_rhs(g, mb)
+        _check_problem_sizes(J, b, c, d, f, g)
         return new{
             typeof(J), typeof(b), typeof(c), typeof(d), typeof(f), typeof(g),
         }(J, b, c, d, f, g)
     end
+end
+
+_check_problem_sizes(prob::BorderedLinearProblem) =
+    _check_problem_sizes(prob.J, prob.b, prob.c, prob.d, prob.f, prob.g)
+
+function _check_problem_sizes(J, b, c, d, f, g)
+    mb, mc = _border_width(b), _border_width(c)
+    mb == mc || throw(DimensionMismatch("b has border width $mb but c has $mc"))
+    # A vector state goes to `LinearSolve` with `J` as it is, so there `J` must be n x n.
+    if f isa AbstractVector && J isa Union{AbstractMatrix, AbstractSciMLOperator}
+        _check_jacobian_size(J, length(f))
+    end
+    for (name, x) in (("b", b), ("c", c)), (i, xi) in enumerate(_border_parts(x))
+        size(xi) == size(f) || throw(
+            DimensionMismatch(
+                "$name[$i] has size $(size(xi)), expected $(size(f)) to match the state"
+            )
+        )
+    end
+    if mb == 1
+        d isa Number || throw(
+            DimensionMismatch("d is a $(summary(d)), expected a scalar for a width-1 border")
+        )
+        g isa Number || throw(
+            DimensionMismatch("g is a $(summary(g)), expected a scalar for a width-1 border")
+        )
+    else
+        # A wrapper may provide its border block through Array(d) at solve time.
+        if d isa AbstractArray && size(d) != (mb, mb)
+            throw(DimensionMismatch("d has size $(size(d)), expected ($mb, $mb) to match the border width"))
+        end
+        length(g) == mb || throw(
+            DimensionMismatch("g has length $(length(g)), expected $mb to match the border width")
+        )
+    end
+    return nothing
+end
+
+function _check_jacobian_size(J, n)
+    size(J) == (n, n) || throw(
+        DimensionMismatch("J has size $(size(J)), expected ($n, $n) to match the state")
+    )
+    return nothing
 end
 
 # A single state of any shape is a width-1 border. A tuple, or a vector whose elements
@@ -64,11 +97,6 @@ _border_width(b::AbstractVector{<:AbstractArray}) = length(b)
 _border_parts(b) = (b,)
 _border_parts(b::Tuple) = b
 _border_parts(b::AbstractVector{<:AbstractArray}) = b
-
-_check_border_rhs(g, m) =
-    m == 1 || length(g) == m || throw(
-    DimensionMismatch("g has length $(length(g)), expected $m to match the border width")
-)
 
 """
     BorderedLinearSolution(v, σ, retcode)

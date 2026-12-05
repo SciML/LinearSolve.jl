@@ -36,6 +36,7 @@ sol = solve(prob, BorderingBLS(LUFactorization()))
 BorderedLinearSolve.BorderedLinearSolve
 BorderedLinearProblem
 solve(::BorderedLinearProblem, ::Any)
+reinit!(::Union{BorderedLinearSolve.BorderedCache, BorderedLinearSolve.DirectCache})
 BorderingBLS
 DirectBLS
 ```

@@ -598,10 +598,9 @@ function LinearSolve.init_cacheval(
     end
 end
 
-# After a refactorization with the cached pivots: re-pivot when it is singular, or when its
-# reciprocal pivot growth is below `sqrt(eps)`, unless fresh pivoting could not reach
-# `sqrt(eps)` either and the growth is within `repivot_ratio` of it (see the
-# `KLUFactorization` docstring). `repivot_ratio = Inf` is the absolute test.
+# The default Inf ratio retains the absolute growth check. A finite ratio opts into
+# an experimental comparison with the last fresh factorization's historical baseline;
+# this can mask unstable pivots in another block (see the KLUFactorization warning).
 function klu_needs_repivot(fact::KLU.KLUFactorization, repivot_ratio)
     fact.common.status == KLU.KLU_OK || return fact.common.status == KLU.KLU_SINGULAR
     growth = KLU.rgrowth(fact)

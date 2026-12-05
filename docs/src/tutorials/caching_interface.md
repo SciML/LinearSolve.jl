@@ -74,18 +74,23 @@ values of `A`. Thus storing the symbolic factorization can lead to some sizable
 gains.
 
 KLU's fast refactorization also reuses numerical pivots. Changing matrix values can
-make those pivots unstable even when the sparsity pattern stays fixed. A zero pivot
-triggers a fresh numerical factorization, retaining the symbolic analysis. Otherwise,
-LinearSolve checks reciprocal pivot growth against `sqrt(eps(Float64))`. If the last
-fresh factorization recorded `g0 < sqrt(eps(Float64))`, re-pivoting additionally requires
-growth below `repivot_ratio * g0` (`repivot_ratio = 1.0e-3` by default).
-`KLUFactorization(repivot_ratio = Inf)` restores the absolute check.
+make those pivots unstable even when the sparsity pattern stays fixed. By default, a zero
+pivot or reciprocal pivot growth below `sqrt(eps(Float64))` triggers a fresh numerical
+factorization, retaining the symbolic analysis. `repivot_ratio = Inf` is the default and
+preserves this absolute check.
 
-The relative check uses a historical baseline; it does not compare cached pivots with
-fresh pivots for the current matrix. It can avoid redundant factorizations, but a block
-with low reciprocal pivot growth can mask unstable cached pivots elsewhere because
-`rgrowth` is a minimum over columns. The criterion and default remain candidates for
-review, and the current tests do not establish numerical safety for that combination.
+A finite ratio, such as `KLUFactorization(repivot_ratio = 1.0e-3)`, opts into an experimental
+relaxation. When the last fresh factorization recorded `g0 < sqrt(eps(Float64))`,
+re-pivoting additionally requires growth below `repivot_ratio * g0`. This can avoid
+redundant factorizations on some workloads, but the baseline belongs to an earlier matrix.
+
+!!! warning "Experimental pivot reuse"
+
+    A block with low reciprocal pivot growth can mask unstable cached pivots elsewhere,
+    because `rgrowth` is a minimum over columns. A finite ratio can therefore return an
+    inaccurate solution with `ReturnCode.Success`; it is not a generally safe replacement
+    for the default check. Validate the relaxed behavior for the workload before opting in.
+
 The [KLU user guide](https://github.com/DrTimothyAldenDavis/SuiteSparse/blob/dev/KLU/Doc/KLU_UserGuide.tex)
 describes why refactorization requires a numerical stability check.
 

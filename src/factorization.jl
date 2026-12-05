@@ -1910,22 +1910,25 @@ function init_cacheval(
 end
 
 """
-`KLUFactorization(;reuse_symbolic=true, check_pattern=true, repivot_ratio=1.0e-3)`
+`KLUFactorization(;reuse_symbolic=true, check_pattern=true, repivot_ratio=Inf)`
 
 A fast sparse LU-factorization which specializes on sparsity patterns with “less structure”.
 
-Reused numerical pivots are checked after refactorization. A zero pivot triggers a fresh
-numerical factorization while retaining the symbolic analysis. Otherwise, reciprocal pivot
-growth is checked against `sqrt(eps(Float64))`. If the last fresh factorization recorded
-`g0 < sqrt(eps(Float64))`, re-pivoting additionally requires growth below
-`repivot_ratio * g0`. The default `repivot_ratio` is `1.0e-3`; `Inf` restores the absolute
-check. `repivot_ratio` must be nonnegative and not NaN.
+Reused numerical pivots are checked after refactorization. A zero pivot or reciprocal pivot
+growth below `sqrt(eps(Float64))` triggers a fresh numerical factorization while retaining
+the symbolic analysis. The default `repivot_ratio = Inf` preserves this absolute check.
 
-This relative check uses a historical baseline, not fresh pivots for the current matrix.
-It can avoid repeated factorizations when fresh pivoting also yields low reciprocal growth.
-However, a block with low reciprocal pivot growth can mask unstable cached pivots elsewhere,
-since the measure is a minimum over columns. The criterion and default remain candidates
-for review; the current tests do not establish numerical safety for that combination.
+A finite `repivot_ratio` opts into an experimental relaxation. If the last fresh
+factorization recorded `g0 < sqrt(eps(Float64))`, re-pivoting additionally requires growth
+below `repivot_ratio * g0`. For example, `repivot_ratio = 1.0e-3` permits growth down to one
+thousandth of that historical baseline. The value must be nonnegative and not NaN.
+
+!!! warning "Experimental pivot reuse"
+
+    A historical baseline does not measure fresh pivots for the current matrix. A block
+    with low reciprocal pivot growth can mask unstable cached pivots elsewhere, allowing
+    a finite ratio to return an inaccurate solution with `ReturnCode.Success`. Keep the
+    default absolute check unless the relaxed behavior has been validated for the workload.
 
 !!! note
 
@@ -1939,7 +1942,7 @@ for review; the current tests do not establish numerical safety for that combina
 Base.@kwdef struct KLUFactorization <: AbstractSparseFactorization
     reuse_symbolic::Bool = true
     check_pattern::Bool = true
-    repivot_ratio::Float64 = 1.0e-3
+    repivot_ratio::Float64 = Inf
     function KLUFactorization(reuse_symbolic, check_pattern, repivot_ratio)
         repivot_ratio >= 0 ||
             throw(ArgumentError("repivot_ratio must be nonnegative, got $repivot_ratio"))
@@ -1948,7 +1951,7 @@ Base.@kwdef struct KLUFactorization <: AbstractSparseFactorization
 end
 
 function KLUFactorization(reuse_symbolic::Bool, check_pattern::Bool)
-    return KLUFactorization(reuse_symbolic, check_pattern, 1.0e-3)
+    return KLUFactorization(reuse_symbolic, check_pattern, Inf)
 end
 
 function init_cacheval(

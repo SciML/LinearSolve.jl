@@ -1,6 +1,6 @@
 name = "BorderedLinearSolve"
 uuid = "23d1bec0-83c1-45bc-b5ed-38c76e62a0b7"
-version = "1.0.0"
+version = "1.3.1"
 authors = ["Jash Ambaliya"]
 
 [deps]
@@ -13,6 +13,7 @@ SciMLOperators = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
 LinearSolve = {path = "../.."}
 
 [compat]
+BlockDiagonals = "0.2"
 LinearAlgebra = "1.10"
 LinearSolve = "5"
 Pkg = "1"
@@ -25,6 +26,7 @@ Test = "<0.0.1, 1"
 julia = "1.10"
 
 [extras]
+BlockDiagonals = "0a1fb500-61f7-11e9-3c65-f5ef3456f9f0"
 Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
@@ -32,4 +34,4 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Pkg", "Random", "SafeTestsets", "SparseArrays", "Test"]
+test = ["BlockDiagonals", "Pkg", "Random", "SafeTestsets", "SparseArrays", "Test"]

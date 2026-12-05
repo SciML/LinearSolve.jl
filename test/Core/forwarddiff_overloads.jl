@@ -871,6 +871,18 @@ end
         end
         @test ForwardDiff.derivative(g, big"0.0") ≈ -84 / big(961)
     end
+
+    # the parent only takes writes in its own triangle
+    for W in (Symmetric, Hermitian), (T, uplo) in ((UpperTriangular, :U), (LowerTriangular, :L))
+        A(t) = W(T([4 + t one(t); one(t) 8 + 2t]), uplo)
+        function h(t)
+            cache = init(LinearProblem(A(t), [1.0, 2.0]), CholeskyFactorization())
+            cache.A = A(2t)
+            return sum(solve!(cache).u)
+        end
+        @test ForwardDiff.derivative(t -> sum(solve(LinearProblem(A(t), [1.0, 2.0]), CholeskyFactorization()).u), 0.0) ≈ -84 / 961
+        @test ForwardDiff.derivative(h, 0.0) ≈ -168 / 961
+    end
 end
 
 @testset "Sparse matrices" begin

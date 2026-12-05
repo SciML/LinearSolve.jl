@@ -843,8 +843,18 @@ end
 nodual_value!(out, x) = map!(nodual_value, out, x) # Update in-place
 # `Symmetric`/`Hermitian` reject `setindex!` off the diagonal, so fill the parent instead,
 # reading `x` through its wrapper since its other triangle may be unassigned
-function nodual_value!(out::Union{Symmetric, Hermitian}, x::Union{Symmetric, Hermitian})
+function nodual_value!(
+        out::Union{Symmetric{<:Any, S}, Hermitian{<:Any, S}}, x::Union{Symmetric, Hermitian}
+    ) where {S <: Union{DenseMatrix, SparseMatrixCSC}}
     nodual_value!(parent(out), x)
+    return out
+end
+# a structured parent, such as `UpperTriangular`, only takes writes in the triangle `out` reads
+function nodual_value!(out::Union{Symmetric, Hermitian}, x::Union{Symmetric, Hermitian})
+    P = parent(out)
+    for j in axes(P, 2), i in (out.uplo == 'U' ? (1:j) : (j:size(P, 1)))
+        P[i, j] = nodual_value(x[i, j])
+    end
     return out
 end
 nodual_value!(out::SparseMatrixCSC, x::SymHermSparseDual) = nodual_value!(out, SparseMatrixCSC(x))

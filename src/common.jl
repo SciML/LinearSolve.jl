@@ -306,19 +306,11 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     alias_A::Bool
     # Set by `resize!` until both A and b have been replaced at the announced row
     # count. The flags allow either assignment order without inspecting converted
-    # (possibly local-only) cache storage.
+    # cache storage.
     resize_state::Int
 end
 
-# Extensions whose array-like objects do not implement the Base size interface
-# can overload these two helpers (for example, HYPREMatrix/HYPREVector).
-@inline _problem_size(x) = size(x)
 @inline _problem_rows(x) = size(x, 1)
-
-# Extensions that replace A with an object exposing only local dimensions can
-# store the caller/global size in their cacheval and overload these hooks.
-_cache_problem_size(cache::LinearCache) = _problem_size(getfield(cache, :A))
-_set_cache_problem_size!(cache::LinearCache, size) = cache
 
 # Keep resize bookkeeping isbits and compact: 0 means no pending resize;
 # otherwise the row count plus two low flag bits are encoded in one Int.
@@ -348,10 +340,7 @@ end
     return nothing
 end
 
-function _reinit_problem_size(cache::LinearCache, A, b, u, full_replacement::Bool)
-    _check_linear_problem_sizes(A, b)
-    return _problem_size(A)
-end
+_check_reinit_problem_sizes(cache::LinearCache, A, b) = _check_linear_problem_sizes(A, b)
 
 @inline function _check_reinit_b_size(cache::LinearCache, b)
     getfield(cache, :resize_state) == 0 && return nothing
@@ -359,18 +348,7 @@ end
     return _check_cache_assignment_size(cache, :b, b)
 end
 
-@inline function _complete_cache_resize!(cache::LinearCache, name::Symbol, x)
-    return _complete_cache_resize!(cache, name, x, _problem_size(x))
-end
-
-@inline function _complete_cache_resize!(
-        cache::LinearCache, name::Symbol, x, new_problem_size
-    )
-    if name === :A
-        old_problem_size = _cache_problem_size(cache)
-        new_problem_size == old_problem_size ||
-            _set_cache_problem_size!(cache, new_problem_size)
-    end
+@inline function _complete_cache_resize!(cache::LinearCache, name::Symbol)
     resize_state = getfield(cache, :resize_state)
     if resize_state != 0
         nrows = (resize_state >> 2) - 1
@@ -417,7 +395,7 @@ Base.@constprop :aggressive
     end
     result = setfield!(cache, name, x)
     if name === :A || name === :b
-        _complete_cache_resize!(cache, name, original_x)
+        _complete_cache_resize!(cache, name)
     end
     return result
 end
@@ -445,7 +423,7 @@ end
     end
     result = setfield!(cache, name, x)
     if name === :A || name === :b
-        _complete_cache_resize!(cache, name, x)
+        _complete_cache_resize!(cache, name)
     end
     return result
 end
@@ -706,8 +684,28 @@ function _check_linear_problem_sizes(A, b)
     return nothing
 end
 
-@inline function _check_solve_problem_sizes(cache::LinearCache, adjoint::Bool)
-    A, b, u = getfield(cache, :A), getfield(cache, :b), getfield(cache, :u)
+# Operators built on non-batched FunctionOperators act on arrays of their
+# prototype shapes or on the flattened vectors, while `size(A)` only reports the
+# flattened lengths. Wrapped operators expose no prototype shapes, so a
+# reshaped operand is only checked by its length here.
+function _check_linear_problem_sizes(A::AbstractSciMLOperator, b)
+    size(b, 1) != size(A, 1) && length(b) == size(A, 1) && return nothing
+    return @invoke _check_linear_problem_sizes(A::Any, b)
+end
+
+function _check_linear_problem_sizes(A::SciMLOperators.FunctionOperator, b)
+    A.traits.batch && return @invoke _check_linear_problem_sizes(A::Any, b)
+    return _check_operator_shape(b, last(A.traits.sizes), size(A, 1), "b")
+end
+
+@inline function _check_operator_shape(x, shape, len, name)
+    size(x) == shape || size(x) == (len,) || throw(
+        DimensionMismatch("`$name` has size $(size(x)), expected $shape or ($len,).")
+    )
+    return nothing
+end
+
+@inline function _check_solve_operand_sizes(A, b, u, adjoint::Bool)
     m, n = size(A, 1), size(A, 2)
     rhs_rows, solution_rows = adjoint ? (n, m) : (m, n)
     _problem_rows(b) == rhs_rows || throw(
@@ -716,8 +714,34 @@ end
     if _problem_rows(u) != solution_rows || size(u, 2) != size(b, 2)
         throw(DimensionMismatch("`cache.u` must have $solution_rows rows and $(size(b, 2)) columns for this solve."))
     end
+    return nothing
+end
+
+function _check_solve_operand_sizes(A::AbstractSciMLOperator, b, u, adjoint::Bool)
+    m, n = adjoint ? reverse(size(A)) : size(A)
+    size(b, 1) != m && length(b) == m && length(u) == n && return nothing
+    return @invoke _check_solve_operand_sizes(A::Any, b, u, adjoint)
+end
+
+function _check_solve_operand_sizes(
+        A::SciMLOperators.FunctionOperator, b, u, adjoint::Bool
+    )
+    A.traits.batch && return @invoke _check_solve_operand_sizes(A::Any, b, u, adjoint)
+    m, n = adjoint ? reverse(size(A)) : size(A)
+    ushape, bshape = adjoint ? reverse(A.traits.sizes) : A.traits.sizes
+    _check_operator_shape(b, bshape, m, "cache.b")
+    _check_operator_shape(u, ushape, n, "cache.u")
+    if length(ushape) != 1 && (size(u) == ushape) != (size(b) == bshape)
+        throw(DimensionMismatch("`cache.b` and `cache.u` must both have the operator's prototype shapes or both be vectors."))
+    end
+    return nothing
+end
+
+@inline function _check_solve_problem_sizes(cache::LinearCache, adjoint::Bool)
+    A, b, u = getfield(cache, :A), getfield(cache, :b), getfield(cache, :u)
+    _check_solve_operand_sizes(A, b, u, adjoint)
     resize_state = getfield(cache, :resize_state)
-    if resize_state != 0 && _resize_rows(resize_state) == m
+    if resize_state != 0 && _resize_rows(resize_state) == size(A, 1)
         setfield!(cache, :resize_state, 0)
     end
     return nothing
@@ -1071,7 +1095,6 @@ function SciMLBase.reinit!(
     (; alg, cacheval, abstol, reltol, maxiters, verbose, assumptions, sensealg) = cache
 
     A_changed = !isnothing(A)
-    full_replacement = !isnothing(b) && !isnothing(u)
     isfresh = A_changed
     precsisfresh = !reuse_precs && (isfresh || !isnothing(p))
     isfresh |= cache.isfresh
@@ -1087,11 +1110,10 @@ function SciMLBase.reinit!(
     # `reinit!` is an explicit problem replacement, so it may change dimensions.
     # Validate and prepare every value before mutating anything: a failed b/u
     # conversion or extension wrapping must not leave a replacement A installed.
-    problem_size = if A_changed
-        _reinit_problem_size(cache, A, b, u, full_replacement)
+    if A_changed
+        _check_reinit_problem_sizes(cache, A, b)
     else
         _check_reinit_b_size(cache, b)
-        _cache_problem_size(cache)
     end
     A_prepared = _prepare_cache_assignment(cache, :A, A)
     b_prepared = _prepare_cache_assignment(cache, :b, b)
@@ -1099,8 +1121,7 @@ function SciMLBase.reinit!(
     p_prepared = _prepare_cache_assignment(cache, :p, p)
     Pl_prepared = _prepare_cache_assignment(cache, :Pl, Pl)
     Pr_prepared = _prepare_cache_assignment(cache, :Pr, Pr)
-    A_changed &&
-        setfield!(cache, :resize_state, _encode_resize_state(first(problem_size), false, false))
+    A_changed && setfield!(cache, :resize_state, 0)
 
     _setproperty!(cache, :A, A_prepared, A, false)
     _setproperty!(cache, :b, b_prepared, b, false)
@@ -1108,7 +1129,6 @@ function SciMLBase.reinit!(
     _setproperty!(cache, :p, p_prepared, p, false)
     _setproperty!(cache, :Pl, Pl_prepared, Pl, false)
     _setproperty!(cache, :Pr, Pr_prepared, Pr, false)
-    A_changed && _set_cache_problem_size!(cache, problem_size)
     cache.isfresh = isfresh
     cache.precsisfresh = precsisfresh
     return nothing

@@ -142,11 +142,14 @@ end
     copy!(nat_local, sol2.u)
     @test nat_local ≈ fill(8.0, 2)
 
-    @test_throws DimensionMismatch (cache_nat.b = fill(12.0, 5))
-    @test_throws DimensionMismatch (cache_nat.b = fill(12.0, 2))
-    @test_throws DimensionMismatch SciMLBase.reinit!(cache_nat; b = fill(12.0, 5))
-    @test_throws DimensionMismatch SciMLBase.reinit!(cache_nat; b = fill(12.0, 2))
+    for bad_b in (fill(12.0, 5), fill(12.0, 2))
+        cache_nat.b = bad_b
+        @test_throws DimensionMismatch solve!(cache_nat)
+        SciMLBase.reinit!(cache_nat; b = bad_b)
+        @test_throws DimensionMismatch solve!(cache_nat)
+    end
 
+    cache_nat.b = fill(16.0, 4)
     cache_nat.u = zeros(4)
     sol3 = solve!(cache_nat)
     @test sol3.retcode == SciMLBase.ReturnCode.Success
@@ -192,14 +195,16 @@ copy!(local_sol, sol.u)
 
 shifted_A = HYPREMatrix(comm, ilower + 1, iupper + 1)
 shifted_b = HYPREVector(comm, ilower + 1, iupper + 1)
-@test_throws DimensionMismatch (cache.A = shifted_A)
-@test_throws DimensionMismatch (cache.b = shifted_b)
-@test_throws DimensionMismatch SciMLBase.reinit!(cache; b = shifted_b)
-@test_throws DimensionMismatch SciMLBase.reinit!(
-    cache; A = shifted_A, b = shifted_b, u = cache.u
-)
+old_A, old_b = cache.A, cache.b
+for (new_A, new_b) in ((shifted_A, old_b), (old_A, shifted_b))
+    cache.A = new_A
+    cache.b = new_b
+    @test_throws DimensionMismatch solve!(cache)
+    SciMLBase.reinit!(cache; A = new_A, b = new_b, u = cache.u)
+    @test_throws DimensionMismatch solve!(cache)
+end
 
-SciMLBase.reinit!(cache; A = cache.A, b = cache.b, u = cache.u)
+SciMLBase.reinit!(cache; A = old_A, b = old_b, u = cache.u)
 sol = solve!(cache)
 @test sol.resid < TOL
 copy!(local_sol, sol.u)
@@ -244,18 +249,18 @@ copy!(local_sol, sol.u)
     end
 end
 
-@testset "complete native HYPRE repartitioning" begin
-    function native_diagonal_system(lower, upper, offset)
-        A = HYPREMatrix(comm, lower, upper)
-        b = HYPREVector(comm, lower, upper)
-        assembler = HYPRE.start_assemble!(A, b)
-        for idx in lower:upper
-            HYPRE.assemble!(assembler, [idx], fill(2.0, 1, 1), [2.0 * (idx + offset)])
-        end
-        HYPRE.finish_assemble!(assembler)
-        return A, b
+function native_diagonal_system(lower, upper, offset)
+    A = HYPREMatrix(comm, lower, upper)
+    b = HYPREVector(comm, lower, upper)
+    assembler = HYPRE.start_assemble!(A, b)
+    for idx in lower:upper
+        HYPRE.assemble!(assembler, [idx], fill(2.0, 1, 1), [2.0 * (idx + offset)])
     end
+    HYPRE.finish_assemble!(assembler)
+    return A, b
+end
 
+@testset "complete native HYPRE repartitioning" begin
     lower, upper = rank == 0 ? (1, 2) : (3, 4)
     A, b = native_diagonal_system(lower, upper, 0)
     alg = HYPREAlgorithm(HYPRE.PCG; comm)
@@ -264,9 +269,8 @@ end
 
     lower, upper = rank == 0 ? (1, 1) : (2, 4)
     new_A, new_b = native_diagonal_system(lower, upper, 2)
-    old_A, old_b, old_u = cache.A, cache.b, cache.u
-    @test_throws DimensionMismatch reinit!(cache; A = new_A, b = new_b)
-    @test cache.A === old_A && cache.b === old_b && cache.u === old_u
+    reinit!(cache; A = new_A, b = new_b)
+    @test_throws DimensionMismatch solve!(cache)
 
     reinit!(cache; A = new_A, b = new_b, u = zero(new_b))
     sol = solve!(cache)
@@ -274,6 +278,55 @@ end
     local_u = Vector{Float64}(undef, upper - lower + 1)
     copy!(local_u, sol.u)
     @test local_u ≈ (lower:upper) .+ 2
+end
+
+@testset "native HYPRE reinit in rank-local order" begin
+    alg = HYPREAlgorithm(HYPRE.PCG; comm)
+    systems = map((4, 6)) do n
+        lower, upper = rank == 0 ? (1, n ÷ 2) : (n ÷ 2 + 1, n)
+        cache = init(LinearProblem(native_diagonal_system(lower, upper, 0)...), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        (; cache, n, lower, upper)
+    end
+    for (; cache) in (rank == 0 ? systems : reverse(systems))
+        reinit!(cache; A = cache.A, b = cache.b, u = cache.u)
+    end
+    MPI.Barrier(comm)
+    for (; cache, n, lower, upper) in systems
+        cache.b = [2.0 * (i + 5) for i in 1:n]
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        local_u = Vector{Float64}(undef, upper - lower + 1)
+        copy!(local_u, sol.u)
+        @test local_u ≈ (lower:upper) .+ 5
+    end
+end
+
+@testset "complete HYPRE replacement with replicated $replicated" for replicated in (:u, :A, :b)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm)
+    old_lower, old_upper = rank == 0 ? (1, 2) : (3, 4)
+    cache = init(LinearProblem(native_diagonal_system(old_lower, old_upper, 0)...), alg)
+    @test SciMLBase.successful_retcode(solve!(cache))
+
+    lower, upper = rank == 0 ? (1, 3) : (4, 6)
+    new_A, new_b = native_diagonal_system(lower, upper, 2)
+    reinit!(
+        cache;
+        A = replicated === :A ? spdiagm(fill(2.0, 6)) : new_A,
+        b = replicated === :b ? [2.0 * (i + 2) for i in 1:6] : new_b,
+        u = replicated === :u ? zeros(6) : zero(new_b),
+    )
+    local_u = Vector{Float64}(undef, upper - lower + 1)
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    copy!(local_u, sol.u)
+    @test local_u ≈ (lower:upper) .+ 2
+
+    reinit!(cache; b = [2.0 * (i + 3) for i in 1:6])
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    copy!(local_u, sol.u)
+    @test local_u ≈ (lower:upper) .+ 3
 end
 
 # Automatic distributed construction failure retcode

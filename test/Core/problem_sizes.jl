@@ -1,6 +1,7 @@
 using LinearSolve, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
 using RecursiveFactorization
 using FastLapackInterface, IterativeSolvers
+using SciMLOperators: FunctionOperator
 
 matrix_for(alg, n, m = n) = alg isa KLUFactorization ? sparse(rand(n, m)) : rand(n, m)
 
@@ -211,6 +212,30 @@ end
         reinit!(cache; A = Matrix(2.0I, 3, 3), b = b_new, u = zeros(3))
         @test getfield(cache, :resize_state) == 0
         @test solve!(cache).u ≈ b_new / 2
+    end
+
+    @testset "non-batched FunctionOperator prototype shapes" begin
+        op!(w, v, u, p, t) = (w .= 2 .* v)
+        inv!(w, v, u, p, t) = (w .= v ./ 2)
+        Aop = FunctionOperator(op!, zeros(2, 2); op_inverse = inv!, batch = false)
+        b2 = fill(6.0, 2, 2)
+        for alg in (nothing, DirectLdiv!())
+            @test solve(LinearProblem(Aop, b2; u0 = zeros(2, 2)), alg).u ≈ fill(3.0, 2, 2)
+            @test solve(LinearProblem(Aop, vec(b2)), alg).u ≈ fill(3.0, 4)
+            cache = init(LinearProblem(Aop, b2; u0 = zeros(2, 2)), alg)
+            @test solve!(cache).u ≈ fill(3.0, 2, 2)
+            cache.b = fill(8.0, 2, 2)
+            @test solve!(cache).u ≈ fill(4.0, 2, 2)
+
+            @test_throws DimensionMismatch init(LinearProblem(Aop, reshape(b2, 4, 1)), alg)
+            @test_throws DimensionMismatch init(LinearProblem(Aop, fill(6.0, 3, 2)), alg)
+            @test_throws DimensionMismatch solve(LinearProblem(Aop, b2; u0 = zeros(4)), alg)
+            cache.b = fill(8.0, 2, 3)
+            @test_throws DimensionMismatch solve!(cache)
+
+            @test solve(LinearProblem(2 * Aop, b2; u0 = zeros(2, 2)), alg).u ≈ fill(1.5, 2, 2)
+            @test_throws DimensionMismatch init(LinearProblem(2 * Aop, fill(6.0, 3, 2)), alg)
+        end
     end
 
     @testset "StaticArrays solve and cache paths" begin

@@ -362,6 +362,8 @@ end
 
 function _generic_lu_solve!(cacheval, A, u, b, pivot, isfresh::Bool)
     if isfresh
+        # `A` is factorized in place, so reject bad arguments before it is overwritten.
+        _check_generic_lu_ldiv_args(u, b, size(A)...)
         fact = _generic_lufact!(
             A, pivot, cacheval.ipiv, cacheval.workspace; check = false
         )
@@ -548,17 +550,21 @@ end
     end
 end
 
-# 3-arg form matching `ldiv!(x, F, b)`: copy when `x !== b`, then in-place solve.
-# No size cutoff here, ever: choosing `GenericLUFactorization` is choosing the
-# generic back-solve; the size-aware path is `_smart_lu_ldiv!` below.
-function _generic_lu_ldiv!(x, F::LU, b)
+function _check_generic_lu_ldiv_args(x, b, m::Int, n::Int)
     require_one_based_indexing(x)
-    m, n = size(F)
     compatible_sizes = size(x) == size(b) ||
         (length(x) == n && length(b) == n && size(x, 2) == 1 && size(b, 2) == 1)
     if m != n || !compatible_sizes || size(b, 1) != n
         _throw_generic_lu_dim_mismatch(x, b, m, n)
     end
+    return nothing
+end
+
+# 3-arg form matching `ldiv!(x, F, b)`: copy when `x !== b`, then in-place solve.
+# No size cutoff here, ever: choosing `GenericLUFactorization` is choosing the
+# generic back-solve; the size-aware path is `_smart_lu_ldiv!` below.
+function _generic_lu_ldiv!(x, F::LU, b)
+    _check_generic_lu_ldiv_args(x, b, size(F)...)
     if x !== b
         copyto!(x, b)
     end

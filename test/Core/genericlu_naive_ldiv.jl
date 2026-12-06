@@ -288,3 +288,29 @@ end
     @test_throws DimensionMismatch solve!(cache)
     @test_throws "size(b) = (5, 6), size(x) = (10, 3)" solve!(cache)
 end
+
+@testset "GenericLU / default reject bad arguments before factorizing cache.A" begin
+    A = [4.0 2.0 1.0; 2.0 5.0 1.0; 1.0 1.0 3.0]
+    xref = [1.0, 2.0, 3.0]
+    b = A * xref
+    for alg in (nothing, GenericLUFactorization())
+        for warm in (false, true)
+            cache = init(LinearProblem(copy(A), copy(b)), alg)
+            if warm
+                solve!(cache)
+                cache.A = copy(A)
+            end
+            cache.b = b[1:2]
+            @test_throws DimensionMismatch solve!(cache)
+            @test cache.A == A
+            cache.b = copy(b)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ xref rtol = 1.0e-12
+        end
+
+        cache = init(LinearProblem(copy(A), copy(b); u0 = OffsetArray(zeros(3), 0:2)), alg)
+        @test_throws ArgumentError solve!(cache)
+        @test cache.A == A
+    end
+end

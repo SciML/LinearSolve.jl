@@ -37,20 +37,45 @@ BorderingBLS(inner) = BorderingBLS(; inner)
 
 Holds the `LinearSolve` cache for `J` across solves. Reusing it is the whole reason to
 prefer this over assembling the bordered matrix: the factorization or Krylov workspace
-built for `J` is kept, and `J` can be updated in place between outer steps.
+built for `J` is kept. After updating `J` in place between outer steps, pass it to
+[`reinit!`](@ref) so the next `solve!` refactors.
 """
-mutable struct BorderedCache{A, C, P}
+mutable struct BorderedCache{A, C, P, K}
     alg::A
     inner::C
     prob::P
+    # The `init` keywords for preparing a replacement inner cache.
+    kwargs::K
 end
 
-function SciMLBase.init(prob::BorderedLinearProblem, alg::BorderingBLS; kwargs...)
+SciMLBase.init(prob::BorderedLinearProblem, alg::BorderingBLS; kwargs...) =
+    BorderedCache(alg, _inner_cache(prob, alg, kwargs), prob, kwargs)
+
+function _inner_cache(prob::BorderedLinearProblem, alg::BorderingBLS, kwargs, protect_alias = false)
     # A state that is not a vector is flattened for the inner solve only; see
     # flatten.jl. The bordering algebra below always works in the state's own shape.
     op = _flatten_operator(prob.J, prob.f)
-    inner = init(LinearProblem(op, _rhs_copy(_flatten(prob.f, prob.f))), alg.inner; kwargs...)
-    return BorderedCache(alg, inner, prob)
+    # Initialization may write into an aliased matrix. Keep any live storage isolated
+    # while preparing its replacement, preserving the operator's concrete type.
+    if protect_alias && op isa AbstractMatrix
+        op = _copy_for_update(op)
+    end
+    return init(LinearProblem(op, _rhs_copy(_flatten(prob.f, prob.f))), alg.inner; kwargs...)
+end
+
+function _copy_for_update(A)
+    copied = copy(A)
+    return copied isa typeof(A) ? copied : deepcopy(A)
+end
+_copy_for_update(A::Adjoint) = adjoint(_copy_for_update(parent(A)))
+_copy_for_update(A::Transpose) = transpose(_copy_for_update(parent(A)))
+
+# Initialize the replacement independently so a backend error cannot change live factors.
+function _refresh!(cache::BorderedCache, prob, refactor::Bool)
+    if refactor || length(prob.f) != length(cache.inner.b)
+        cache.inner = _inner_cache(prob, cache.alg, cache.kwargs, cache.inner.alias_A)
+    end
+    return nothing
 end
 
 # The right-hand side is copied in. Some backends solve in place and overwrite `b`,
@@ -105,11 +130,12 @@ _combine(Δ, σ::AbstractVector) = sum(Δ[i] * σ[i] for i in eachindex(Δ))
 
 function SciMLBase.solve!(cache::BorderedCache{<:BorderingBLS})
     alg, prob = cache.alg, cache.prob
-    v, σ, rc = _bec(cache, prob.f, prob.g)
+    g = prob.g isa Base.Generator ? collect(prob.g) : prob.g
+    v, σ, rc = _bec(cache, prob.f, g)
 
     for _ in 1:(alg.k)
         rf = prob.f - _apply(prob.J, v) - _combine(_border_parts(prob.b), σ)
-        rg = prob.g - _cdot_all(prob.c, v) - _dmul(prob.d, σ)
+        rg = g - _cdot_all(prob.c, v) - _dmul(prob.d, σ)
         if max(norm(rf), norm(rg)) <= alg.tol
             break
         end

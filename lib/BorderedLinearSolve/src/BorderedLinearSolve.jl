@@ -23,14 +23,14 @@ See [`BorderedLinearProblem`](@ref), [`BorderingBLS`](@ref) and [`DirectBLS`](@r
 """
 module BorderedLinearSolve
 
-using LinearAlgebra: LinearAlgebra, dot, norm
+using LinearAlgebra: Adjoint, Transpose, dot, norm
 using LinearSolve: LinearSolve, LinearProblem, init, solve!
-using SciMLBase: SciMLBase, ReturnCode, solve
-using SciMLOperators: FunctionOperator
+using SciMLBase: SciMLBase, ReturnCode, reinit!, solve
+using SciMLOperators: AbstractSciMLOperator, FunctionOperator
 
 export BorderedLinearProblem, BorderingBLS, DirectBLS
 # Re-exported so the package can be used on its own, as the rest of SciML does.
-export solve, init, solve!
+export solve, init, solve!, reinit!
 
 include("problem.jl")
 include("flatten.jl")

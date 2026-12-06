@@ -180,3 +180,34 @@ end
     @test SciMLBase.successful_retcode(solns.retcode)
     @test solns.u ≈ Matrix(Ans) \ Vector(bns)
 end
+
+@testset "MMatrix/MVector default solve" begin
+    A = MMatrix{4, 4}(
+        [
+            4.0 1.0 0.0 2.0
+            1.0 5.0 1.0 0.0
+            0.0 1.0 6.0 1.0
+            2.0 0.0 1.0 7.0
+        ]
+    )
+    b = MVector(1.0, 2.0, 3.0, 4.0)
+    sol = solve(LinearProblem(A, b))
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u isa MVector{4, Float64}
+    @test norm(A * sol.u - b, Inf) <= 4eps(Float64)
+end
+
+@testset "Static least-squares solves retain small singular values" begin
+    A = SMatrix{3, 2, Float16}(1, 0, 0, 0, 2^-9, 0)
+    b = SVector{3, Float16}(0, 1, 0)
+    prob = LinearProblem(A, b)
+    for sol in (
+            solve!(init(prob)),
+            solve(prob, SVDFactorization()),
+            solve!(init(prob, SVDFactorization())),
+        )
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u === SVector{2, Float16}(0, 512)
+        @test iszero(A * sol.u - b)
+    end
+end

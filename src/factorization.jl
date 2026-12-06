@@ -1914,6 +1914,16 @@ end
 
 A fast sparse LU-factorization which specializes on sparsity patterns with “less structure”.
 
+`A` must be backed by CPU sparse CSC storage (an `AbstractSparseMatrixCSC`, a
+CPU `AbstractSparseMatrix` wrapper providing host CSC buffers for `Float64` or
+`ComplexF64` elements, or an operator that concretizes to one). Supported
+element types are `Float16`, `Float32`, `Float64`, `ComplexF16`, `ComplexF32`,
+and `ComplexF64`, with `Int32` indices on all builds and `Int64` indices on
+64-bit builds. For a complex `A` and a real floating-point right-hand side,
+the default solution storage is complex with the right-hand side's precision.
+An explicit `u0` supplies the solution storage and must be able to represent
+the solution.
+
 Reused numerical pivots are checked after refactorization. If a pivot becomes zero
 or reciprocal pivot growth falls below `sqrt(eps(Float64))`, the numerical
 factorization is recomputed with new pivots while retaining the symbolic analysis.

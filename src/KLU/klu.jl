@@ -527,6 +527,9 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                     (K.common.status == KLU_OK) || (check && kluerror(K.common))
                 end
             end
+            # `K._numeric = ...` is a plain `setfield!`; free the previous numeric
+            # factorization only once the new one is validated, so a thrown error keeps it.
+            _free_numeric(K)
             K._numeric = num
             return K
         end

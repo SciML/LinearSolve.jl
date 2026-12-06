@@ -550,6 +550,9 @@ end
     return (verbose_spec, verbose)
 end
 
+@inline _unscaled_operator(A) = A
+@inline _unscaled_operator(A::SciMLOperators.ScaledOperator) = _unscaled_operator(A.L)
+
 """
     __init_u0_from_Ab(A, b)
 
@@ -565,19 +568,24 @@ same element type as `b` and sized to match the number of columns in `A`.
 A zero-initialized vector of size `(size(A, 2),)` with element type matching `b`.
 For a matrix (batched) right-hand side `b` of size `(size(A, 1), k)`, returns a
 zero-initialized matrix of size `(size(A, 2), k)` so that each column of `u0`
-corresponds to a column of `b`.
+corresponds to a column of `b`. For a nonbatched `FunctionOperator` with a
+shaped right-hand side, uses the operator's input prototype shape.
 
 ## Specializations
 - For static matrices (`SMatrix`): Returns a static vector (`SVector`)
 - For regular matrices: Returns a similar vector to `b` with appropriate size
 """
 function __init_u0_from_Ab(A, b)
-    u0 = similar(b, size(A, 2))
-    fill!(u0, false)
-    return u0
-end
-function __init_u0_from_Ab(A, b::AbstractMatrix)
-    u0 = similar(b, size(A, 2), size(b, 2))
+    op = _unscaled_operator(A)
+    dims = if op isa SciMLOperators.FunctionOperator && !op.traits.batch &&
+            b isa AbstractArray && size(b) == op.traits.sizes[2]
+        op.traits.sizes[1]
+    elseif b isa AbstractMatrix
+        (size(A, 2), size(b, 2))
+    else
+        (size(A, 2),)
+    end
+    u0 = similar(b, dims...)
     fill!(u0, false)
     return u0
 end
@@ -657,6 +665,145 @@ function _check_square_A_support(alg::SciMLLinearSolveAlgorithm, A)
                 "`KrylovJL_LSMR()` (tall) / `KrylovJL_CRAIGMR()` (wide)."
         )
     )
+    return nothing
+end
+
+@noinline function _throw_nonmatrix_A(A)
+    throw(DimensionMismatch("Operator `A` must be 2-dimensional, got size $(size(A))."))
+end
+@noinline function _throw_b_length_mismatch(m::Int, n::Int, len::Int)
+    throw(DimensionMismatch("Right-hand side `b` has length $len, expected $m to match `size(A, 1)` ($m×$n)."))
+end
+@noinline function _throw_b_rows_mismatch(m::Int, n::Int, rows::Int)
+    throw(DimensionMismatch("Right-hand side `b` has $rows rows, expected $m to match `size(A, 1)` ($m×$n)."))
+end
+@noinline function _throw_b_ndims_mismatch(b)
+    throw(DimensionMismatch("Right-hand side `b` must be a vector or matrix, got $(ndims(b))-dimensional array of size $(size(b))."))
+end
+@noinline function _throw_u_vec_for_mat_b(n::Int, b, u)
+    throw(DimensionMismatch("Solution `u` is a vector of length $(length(u)), expected a matrix of size ($n, $(size(b, 2))) to match batched `b`."))
+end
+@noinline function _throw_u_length_mismatch(m::Int, n::Int, len::Int)
+    throw(DimensionMismatch("Solution `u` has length $len, expected $n to match `size(A, 2)` ($m×$n)."))
+end
+@noinline function _throw_u_matrix_mismatch(m::Int, n::Int, b, u)
+    throw(DimensionMismatch("Solution `u` has size $(size(u)), expected ($n, $(size(b, 2))) to match `A` ($m×$n) and `b` ($(size(b, 1))×$(size(b, 2)))."))
+end
+@noinline function _throw_u_mat_for_vec_b(n::Int, u)
+    throw(DimensionMismatch("Solution `u` is a matrix of size $(size(u)), expected a vector of length $n to match vector `b`."))
+end
+@noinline function _throw_u_rows_mismatch(m::Int, n::Int, rows::Int)
+    throw(DimensionMismatch("Solution `u` has $rows rows, expected $n to match `size(A, 2)` ($m×$n)."))
+end
+@noinline function _throw_u_ndims_mismatch(u)
+    throw(DimensionMismatch("Solution `u` must be a vector or matrix, got $(ndims(u))-dimensional array of size $(size(u))."))
+end
+
+@inline _operator_size(A::AbstractMatrix) = size(A)
+@inline _operator_size(A::AbstractArray) = _throw_nonmatrix_A(A)
+@inline _operator_size(A::LinearAlgebra.Factorization) = size(A)
+@inline function _operator_size(A::AbstractSciMLOperator)
+    s = size(A)
+    length(s) == 2 && return s
+    length(s) == 0 && return nothing
+    return _throw_nonmatrix_A(A)
+end
+@inline _operator_size(::Union{Number, UniformScaling}) = nothing
+@inline function _operator_size(A)
+    applicable(size, A) || return nothing
+    s = size(A)
+    return length(s) == 2 ? s : nothing
+end
+
+"""
+    _check_problem_dimensions(A, b, u)
+
+Validate that the operator `A`, right-hand side `b`, and solution container `u`
+(when `u !== nothing`) have mutually compatible dimensions, throwing a
+`DimensionMismatch` otherwise.
+"""
+@inline function _check_problem_dimensions(A, b, u)
+    sA = _operator_size(A)
+    sA === nothing && return nothing
+    m, n = sA
+    if b isa AbstractVector
+        length(b) == m || _throw_b_length_mismatch(m, n, length(b))
+    elseif b isa AbstractMatrix
+        size(b, 1) == m || _throw_b_rows_mismatch(m, n, size(b, 1))
+    elseif b isa AbstractArray
+        _throw_b_ndims_mismatch(b)
+    end
+    u === nothing && return nothing
+    if u isa AbstractVector
+        b isa AbstractMatrix && _throw_u_vec_for_mat_b(n, b, u)
+        length(u) == n || _throw_u_length_mismatch(m, n, length(u))
+    elseif u isa AbstractMatrix
+        if b isa AbstractMatrix
+            (size(u, 1) == n && size(u, 2) == size(b, 2)) ||
+                _throw_u_matrix_mismatch(m, n, b, u)
+        elseif b isa AbstractArray
+            _throw_u_mat_for_vec_b(n, u)
+        else
+            size(u, 1) == n || _throw_u_rows_mismatch(m, n, size(u, 1))
+        end
+    elseif u isa AbstractArray
+        _throw_u_ndims_mismatch(u)
+    end
+    return nothing
+end
+
+@inline function _check_problem_dimensions(A::AbstractSciMLOperator, b, u)
+    # The flattened size of an operator with an unknown layout cannot describe
+    # shaped buffers. Leave those checks to the operator's action.
+    if !(A isa Union{MatrixOperator, IdentityOperator, SciMLOperators.NullOperator}) &&
+            (
+            (b isa AbstractArray && !(b isa AbstractVector)) ||
+                (u isa AbstractArray && !(u isa AbstractVector))
+        )
+        return nothing
+    end
+    return invoke(_check_problem_dimensions, Tuple{Any, Any, Any}, A, b, u)
+end
+
+@inline _check_problem_dimensions(A::SciMLOperators.ScaledOperator, b, u) =
+    _check_problem_dimensions(_unscaled_operator(A), b, u)
+
+@inline function _check_batched_operator_dimensions(A, b, u)
+    m, n = size(A)
+    if b isa AbstractVecOrMat
+        size(b, 1) == m || _throw_b_rows_mismatch(m, n, size(b, 1))
+    elseif b isa AbstractArray
+        _throw_b_ndims_mismatch(b)
+    end
+    if u isa AbstractVecOrMat
+        size(u, 1) == n || _throw_u_rows_mismatch(m, n, size(u, 1))
+        # Julia reports a second dimension of one for vectors.
+        if b isa AbstractVecOrMat && size(u, 2) != size(b, 2)
+            _throw_u_matrix_mismatch(m, n, b, u)
+        end
+    elseif u isa AbstractArray
+        _throw_u_ndims_mismatch(u)
+    end
+    return nothing
+end
+
+@inline function _check_problem_dimensions(A::SciMLOperators.FunctionOperator, b, u)
+    if A.traits.batch
+        return _check_batched_operator_dimensions(A, b, u)
+    end
+
+    # Solving maps the operator's output (b) back to its input (u).
+    input_shape, output_shape = A.traits.sizes
+    if b isa AbstractArray && size(b) ∉ (output_shape, (size(A, 1),))
+        throw(DimensionMismatch("Right-hand side `b` has size $(size(b)), expected $output_shape or a vector of length $(size(A, 1))."))
+    end
+    if u isa AbstractArray && size(u) ∉ (input_shape, (size(A, 2),))
+        throw(DimensionMismatch("Solution `u` has size $(size(u)), expected $input_shape or a vector of length $(size(A, 2))."))
+    end
+    if b isa AbstractArray && u isa AbstractArray &&
+            (size(b) == output_shape) != (size(u) == input_shape)
+        throw(DimensionMismatch("Right-hand side `b` and solution `u` must both match the FunctionOperator prototype shapes or both be vectors."))
+    end
     return nothing
 end
 
@@ -761,6 +908,7 @@ function __init(
     )
     (; A, b, u0, p) = prob
     _check_matrix_support(A)
+    _check_problem_dimensions(A, b, u0)
 
     # Integer-eltype problems are solved as their float (or joint-promoted)
     # counterparts, matching `\`; see `__promote_int_arrays`. This happens before
@@ -943,6 +1091,7 @@ function SciMLBase.reinit!(
     b = isnothing(b) ? cache.b : b
     u = isnothing(u) ? cache.u : u
     p = isnothing(p) ? cache.p : p
+    _check_problem_dimensions(A, b, u)
     Pl = cache.Pl
     Pr = cache.Pr
 
@@ -1011,6 +1160,7 @@ solution is written into `cache.u` as usual.
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...
     )
+    _check_problem_dimensions(cache.A, cache.b, cache.u)
     adjoint && return _solve_adjoint!(cache, args...; kwargs...)
     return solve!(cache, cache.alg, args...; kwargs...)
 end
@@ -1096,6 +1246,7 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::Nothing, args...; kwargs...
     )
+    _check_problem_dimensions(prob.A, prob.b, prob.u0)
     u = __static_default_ldiv(prob.A, prob.b)
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing; retcode = ReturnCode.Success
@@ -1106,6 +1257,7 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::SciMLLinearSolveAlgorithm, args...; kwargs...
     )
+    _check_problem_dimensions(prob.A, prob.b, prob.u0)
     if alg === nothing || alg isa DirectLdiv!
         u = prob.A \ prob.b
     elseif alg isa LUFactorization

@@ -257,7 +257,8 @@ calling the constructor directly.
   - `assumptions::OperatorAssumptions{issq}`: Properties promised about `A`.
   - `sensealg::S`: Sensitivity algorithm associated with the solve.
   - `sparse_reduction::Tred`: State for persistent sparse-pattern reduction, or `nothing`.
-  - `alias_A::Bool`: Whether the caller permits replacing or mutating `A`.
+  - `alias_A::Bool`: Whether the solver may use the caller's coefficient matrix directly,
+    including for in-place factorization when supported by the algorithm.
 
 # Interface rules
 
@@ -303,6 +304,8 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     # never `nothing`). `true` means the user permitted overwriting `A`, which
     # also permits in-place refactorization (e.g. `lu!(A)`) after `cache.A = X`.
     alias_A::Bool
+    generic_factorization_invalid::Bool
+    generic_factorization_work::Union{Nothing, TA}
 end
 
 # `@inline` is load-bearing: `name` must constant-propagate into the body so the
@@ -330,6 +333,7 @@ end
     if name === :A
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
+        setfield!(cache, :generic_factorization_invalid, false)
         if cache.cacheval isa DefaultLinearSolverInit
             # No `A_backup` refresh here: every algorithm the default can fall back from
             # snapshots `A` at solve time instead.
@@ -919,7 +923,7 @@ function __init(
         typeof(sensealg), typeof(sparse_reduction),
     }(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A
+        maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A, false, nothing
     )
     return cache
 end
@@ -939,6 +943,7 @@ function SciMLBase.reinit!(
     isfresh |= cache.isfresh
     precsisfresh |= cache.precsisfresh
 
+    invalid = isnothing(A) && cache.generic_factorization_invalid
     A = isnothing(A) ? cache.A : A
     b = isnothing(b) ? cache.b : b
     u = isnothing(u) ? cache.u : u
@@ -947,6 +952,7 @@ function SciMLBase.reinit!(
     Pr = cache.Pr
 
     cache.A = A
+    cache.generic_factorization_invalid = invalid
     cache.b = b
     cache.u = u
     cache.p = p
@@ -988,7 +994,15 @@ function SciMLBase.solve(
     if cache isa LinearCache && cache.A isa Matrix && !cache.alias_A && cache.A !== prob.A
         setfield!(cache, :alias_A, true)
     end
+    # Keep default forward inference independent of the explicit adjoint fallback.
+    if cache isa LinearCache && cache.alg isa DefaultLinearSolver
+        return _solve_default!(cache)
+    end
     return solve!(cache)
+end
+
+function _solve_default!(cache::LinearCache)
+    return solve!(cache, cache.alg)
 end
 
 """
@@ -1016,12 +1030,21 @@ solution is written into `cache.u` as usual.
 end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
-    # The reuse is only possible once a factorization exists, and a fresh `A` has not
-    # been factorized yet.
-    cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    alg = cache.alg
+    if cache.isfresh
+        setup = solve!(cache, alg, args...; kwargs...)
+        if cache.isfresh && !SciMLBase.successful_retcode(setup.retcode) &&
+                (
+                _can_reuse_cache_factorization(alg, cache.cacheval) ||
+                    _default_adjoint_uses_forward_factors(alg)
+            )
+            return setup
+        end
+    end
+    u, retcode = _adjoint_solve_result(cache, cache.b)
+    copyto!(cache.u, u)
     return SciMLBase.build_linear_solution(
-        cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        alg, cache.u, nothing, cache; retcode
     )
 end
 

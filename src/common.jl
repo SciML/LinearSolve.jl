@@ -1019,7 +1019,8 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     # The reuse is only possible once a factorization exists, and a fresh `A` has not
     # been factorized yet.
     cache.isfresh && solve!(cache, cache.alg, args...; kwargs...)
-    copyto!(cache.u, _adjoint_solve(cache, cache.b))
+    # An empty solution needs no solve, and sparse LU leaves an empty `A` unfactorized
+    isempty(cache.u) || copyto!(cache.u, _adjoint_solve(cache, cache.b))
     return SciMLBase.build_linear_solution(
         cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
     )

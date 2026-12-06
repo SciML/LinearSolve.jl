@@ -518,3 +518,100 @@ end
     @test berr(A2, reused.u, b) <= 10 * berr(A2, fresh.u, b) + 1.0e-18
     @test berr(A2, reused.u, b) < n * eps(Float64)
 end
+
+@testset "in-place pattern edits of the caller's matrix are not mistaken for reuse" begin
+    # Saddle-point [K B'; B 0]: the factor must not share its recorded pattern with a
+    # matrix the caller later edits in place.
+    k = 12
+    T = spdiagm(-1 => -ones(k - 1), 0 => 2 * ones(k), 1 => -ones(k - 1))
+    K = kron(sparse(I, k, k), T) + kron(T, sparse(I, k, k)) + 0.1 * I
+    n = k * k
+    p = n ÷ 4
+    B = sparse(repeat(1:p, inner = 2), [mod1(4i + d, n) for i in 1:p for d in 0:1], 1.0, p, n)
+    A0 = [K B'; B spzeros(p, p)]
+    b = randn(size(A0, 1))
+    alg = SupernodalLUFactorization()
+    A_small = copy(A0)
+    A_small[1, 2] = 0.0
+    A_small[2, 1] = 0.0
+    dropzeros!(A_small)
+
+    for (edit!, dnnz) in (
+            (A -> (nonzeros(A)[7] = 0.0; dropzeros!(A)), -1),
+            (A -> (A[2, size(A, 2)] = 2.0), 1),
+            # drop one entry and insert another: only the structural comparison sees it
+            (A -> (nonzeros(A)[7] = 0.0; dropzeros!(A); A[2, size(A, 2)] = 2.0), 0),
+            # an in-place copy of a matrix with a smaller stored pattern, as a Newton
+            # matrix refreshed from a Jacobian does
+            (A -> copyto!(A, A_small), -2),
+        )
+        A = copy(A0)
+        cache = init(LinearProblem(A, b), alg)
+        solve!(cache)
+        F = cache.cacheval
+        edit!(A)
+        @test nnz(A) == nnz(A0) + dnnz
+        @test LinearSolve.pattern_changed(F, A)
+        cache.A = A
+        sol = solve!(cache)
+        @test cache.cacheval !== F
+        @test sol.retcode == ReturnCode.Success
+        @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+    end
+
+    # same stored pattern, new values still takes the numeric-only path
+    A = copy(A0)
+    cache = init(LinearProblem(A, b), alg)
+    solve!(cache)
+    F = cache.cacheval
+    nonzeros(A) .*= 1.5
+    @test !LinearSolve.pattern_changed(F, A)
+    cache.A = A
+    sol = solve!(cache)
+    @test cache.cacheval === F
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+
+    # move the last entry of one column of B' to the front of the next: `nnz` and the
+    # row indices are unchanged, only the column starts see it
+    A = copy(A0)
+    cache = init(LinearProblem(A, b), alg)
+    solve!(cache)
+    F = cache.cacheval
+    rows = copy(rowvals(A))
+    A.colptr[n + 2] -= 1
+    @test rowvals(A) == rows && nnz(A) == nnz(A0)
+    @test length(nzrange(A, n + 1)) == 1 && issorted(rowvals(A)[nzrange(A, n + 2)])
+    @test LinearSolve.pattern_changed(F, A)
+    cache.A = A
+    sol = solve!(cache)
+    @test cache.cacheval !== F
+    @test sol.retcode == ReturnCode.Success
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+end
+
+@testset "pattern check column starts with empty columns" begin
+    pattern(colptr) = SparseMatrixCSC(3, 3, colptr, [1, 3], [1.0, 1.0])
+    F = SNLU.snlu(pattern([1, 2, 2, 3]); check = false)
+    @test !LinearSolve.pattern_changed(F, pattern([1, 2, 2, 3]))
+    @test LinearSolve.pattern_changed(F, pattern([1, 1, 2, 3]))   # into the empty column
+    @test LinearSolve.pattern_changed(F, pattern([1, 2, 3, 3]))
+
+    # emptying the last column in place leaves the row-index buffer untouched, so only
+    # the final column start differs
+    D = sparse(1.0I, 3, 3)
+    F = SNLU.snlu(D)
+    @test !LinearSolve.pattern_changed(F, D)
+    D.colptr[end] -= 1
+    @test nnz(D) == 2 && rowvals(D) == 1:3
+    @test LinearSolve.pattern_changed(F, D)
+end
+
+@testset "unchecked pattern reuse is validated against the supplied matrix" begin
+    # `check_pattern = false` with a different pattern of the same `nnz` factors the wrong
+    # matrix; the residual check on the perturbed factor has to catch that.
+    alg = SupernodalLUFactorization(check_pattern = false, matching = false)
+    cache = init(LinearProblem(sparse([1, 2], [1, 2], [1.0, 1.0e-10]), [1.0, 0.0]), alg)
+    solve!(cache)
+    cache.A = sparse([2, 2], [1, 2], [1.0, 1.0e-10], 2, 2)
+    @test solve!(cache).retcode == ReturnCode.Infeasible
+end

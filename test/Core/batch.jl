@@ -115,6 +115,132 @@ end
     @test sol.u ≈ Matrix(Ans) \ Bns rtol = 1.0e-8
 end
 
+@testset "KLU batched RHS with padded output" begin
+    @testset "$T" for T in (Float32, Float64)
+        A = sparse(T[3 1; 2 5])
+        B = T[5 10; -1 -2]
+        expected = A \ B
+        @test expected ≈ [2 4; -1 -2]
+
+        storage = fill(-99.0, 3, 2)
+        u0 = view(storage, 1:2, :)
+        prob = LinearProblem(A, B; u0)
+        alg = KLUFactorization()
+        sol = solve(prob, alg)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ expected
+        @test storage[3, :] == [-99.0, -99.0]
+
+        cache = init(prob, alg)
+        for scale in (1, 2)
+            fill!(storage, -99.0)
+            cache.b = scale * B
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u === u0
+            @test sol.u ≈ scale * expected
+            @test storage[3, :] == [-99.0, -99.0]
+        end
+
+        # A fresh adjoint solve runs the forward solve to build the factorization.
+        fill!(storage, -99.0)
+        sol = solve!(init(prob, alg); adjoint = true)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ adjoint(A) \ B
+        @test storage[3, :] == [-99.0, -99.0]
+    end
+end
+
+@testset "KLU structured batched RHS" begin
+    A = sparse([3.0 1; 2 5])
+    alg = KLUFactorization()
+    @testset "$(nameof(typeof(B))), padded output = $padded" for B in (
+                Diagonal([5.0, -2.0]),
+                Bidiagonal([5.0, -2.0], [10.0], :U),
+                Tridiagonal([-1.0], [5.0, -2.0], [10.0]),
+            ), padded in (false, true)
+        storage = fill(-99.0, padded ? 3 : 2, 2)
+        u0 = padded ? view(storage, 1:2, :) : storage
+        expected = A \ Matrix(B)
+        sol = solve(LinearProblem(A, B; u0), alg)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ expected
+        if padded
+            @test storage[3, :] == [-99.0, -99.0]
+        end
+    end
+end
+
+@testset "KLU rejects mismatched RHS and output dimensions" begin
+    A = sparse([3.0 1; 2 5])
+    alg = KLUFactorization()
+    u0 = fill(-99.0, 3)
+    @test_throws DimensionMismatch solve(LinearProblem(A, 1.0:2.0; u0), alg)
+    @test all(==(-99.0), u0)
+
+    B = [5.0 10; -1 -2]
+    for padded in (false, true)
+        storage = fill(-99.0, padded ? 3 : 2, 3)
+        u0 = padded ? view(storage, 1:2, :) : storage
+        @test_throws DimensionMismatch solve(LinearProblem(A, B; u0), alg)
+        @test all(==(-99.0), storage)
+    end
+
+    # The direct path must also reject extra RHS rows before copying into u0.
+    B_extra_row = [5.0 10; -1 -2; 7 14]
+    u0_packed = fill(-99.0, size(B_extra_row))
+    @test_throws DimensionMismatch solve(LinearProblem(A, B_extra_row; u0 = u0_packed), alg)
+    @test all(==(-99.0), u0_packed)
+end
+
+@testset "KLU complex structured RHS with real factors" begin
+    A = sparse([3.0 1; 2 5])
+    B = Diagonal(Number[5im, -2im])
+    expected = A \ Matrix{ComplexF64}(B)
+    @testset "padded output = $padded" for padded in (false, true)
+        storage = fill(-99.0 + 0.0im, padded ? 3 : 2, 2)
+        u0 = padded ? view(storage, 1:2, :) : storage
+        sol = solve(LinearProblem(A, B; u0), KLUFactorization())
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u === u0
+        @test sol.u ≈ expected
+        if padded
+            @test storage[3, :] == [-99.0, -99.0]
+        end
+    end
+end
+
+@testset "KLU strided vector output" begin
+    A = sparse([3.0 1; 2 5])
+    b = [5.0, -1.0]
+    storage = fill(-99.0, 4)
+    u0 = view(storage, 1:2:3)
+    sol = solve(LinearProblem(A, b; u0), KLUFactorization())
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.u === u0
+    @test sol.u ≈ A \ b
+    @test storage[2:2:4] == [-99.0, -99.0]
+end
+
+@testset "KLU packed output avoids a staging buffer" begin
+    function cached_allocations(cache)
+        solve!(cache)
+        return @allocated solve!(cache)
+    end
+
+    n_alloc = 64
+    A = spdiagm(0 => fill(2.0, n_alloc))
+    diagonal = Diagonal(ones(n_alloc))
+    for B in (diagonal, Matrix(diagonal))
+        u0 = zeros(n_alloc, n_alloc)
+        cache = init(LinearProblem(A, B; u0), KLUFactorization())
+        @test cached_allocations(cache) < sizeof(u0)
+    end
+end
+
 @testset "Cache reuse: new b and new A" begin
     A1 = rand(n, n) + n * I
     A2 = rand(n, n) + n * I

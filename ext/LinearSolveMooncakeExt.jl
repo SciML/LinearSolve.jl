@@ -113,6 +113,11 @@ function Mooncake.rrule!!(
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        if sensealg.linsolve === missing
+            for (u, v) in LinearSolve._rectangular_qr_cotangent(cache, b_orig, u_fwd, ∂u, λ)
+                ∂A = ∂A .+ u .* adjoint(v)
+            end
+        end
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

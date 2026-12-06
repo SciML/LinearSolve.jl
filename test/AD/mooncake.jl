@@ -395,3 +395,16 @@ end
     A_grad = en_jac[2] |> vec
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
+
+@testset "Rectangular QR solve: $name" for (name, A, alg) in (
+        ("wide", [1.0 0.2 0.3; 0.1 1.0 -0.4], QRFactorization(ColumnNorm())),
+        ("wide default", [1.0 0.2 0.3; 0.1 1.0 -0.4], nothing),
+    )
+    b = [1.0, 2.0]
+    loss(A, b) = dot([1.0, -2.0, 3.0], solve(LinearProblem(A, b), alg).u)
+    _, (_, dA, db) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(loss, copy(A), copy(b)), loss, copy(A), copy(b)
+    )
+    @test dA ≈ FiniteDiff.finite_difference_gradient(A -> loss(A, b), A) rtol = 1.0e-6
+    @test db ≈ FiniteDiff.finite_difference_gradient(b -> loss(A, b), b) rtol = 1.0e-6
+end

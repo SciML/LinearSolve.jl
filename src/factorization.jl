@@ -637,6 +637,9 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 else
                     fact = lu!(cacheval, A, check = false)
                 end
+            elseif A isa Matrix && cacheval isa LU && eltype(cacheval) !== eltype(A)
+                # Out-of-place LU normalizes the factor scalar type.
+                fact = lu(A, _normalize_pivot(alg.pivot); check = false)
             elseif cache.alias_A && !issparsematrix(A) &&
                     !(A isa GPUArraysCore.AnyGPUArray) &&
                     ArrayInterface.can_setindex(typeof(A))
@@ -790,7 +793,12 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.lu_instance(convert(AbstractMatrix, A))
+    Amat = convert(AbstractMatrix, A)
+    luinst = ArrayInterface.lu_instance(Amat)
+    if Amat isa Matrix && luinst isa LinearAlgebra.LU && eltype(luinst) !== eltype(Amat)
+        return lu(similar(Amat, 0, 0); check = false)
+    end
+    return luinst
 end
 
 function init_cacheval(

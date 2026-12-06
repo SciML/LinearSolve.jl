@@ -65,6 +65,12 @@ end
   - `abstol`: New absolute tolerance, or `nothing` when it is unchanged.
   - `reltol`: New relative tolerance, or `nothing` when it is unchanged.
 
+A supplied tolerance is passed as the caller gave it, so its type can differ
+from the eltype of `cache.abstol` and `cache.reltol`. The only exception is a
+`ForwardDiff.Dual` that cannot be converted to the cache's tolerance type, such
+as a `Dual` given to a `Float64` cache. Its `Dual` layers are unwrapped until
+the conversion works, and the hook gets the unwrapped value.
+
 # Interface rules
 
 Define this hook as `nothing` for an algorithm that reads `cache.abstol` and

@@ -823,6 +823,24 @@ partial_vals(x::AbstractArray{<:Dual}) = map(ForwardDiff.partials, x)
 partial_vals(x) = nothing
 partial_vals!(out, x) = map!(partial_vals, out, x) # Update in-place
 
+# Keep a Dual tolerance that the cache fields can store, such as in a Dual or
+# `Taylor1{<:Dual}` cache. When the conversion has no method for this Dual, unwrap
+# one Dual layer and try again. Other conversion errors are rethrown.
+function LinearSolve._tolerance_value(::Type{T}, tol::Dual) where {T}
+    tol isa T && return tol
+    try
+        convert(T, tol)
+        return tol
+    catch err
+        err isa MethodError && any(x -> x === tol, err.args) || rethrow()
+    end
+    return LinearSolve._tolerance_value(T, ForwardDiff.value(tol))
+end
+# A float field never stores a Dual, so skip the conversion that would throw.
+function LinearSolve._tolerance_value(::Type{T}, tol::Dual) where {T <: Union{Float16, Float32, Float64}}
+    return LinearSolve._tolerance_value(T, ForwardDiff.value(tol))
+end
+
 # Add recursive handling for nested dual values
 nodual_value(x) = x
 nodual_value(x::Dual{T, V, P}) where {T, V <: AbstractFloat, P} = ForwardDiff.value(x)

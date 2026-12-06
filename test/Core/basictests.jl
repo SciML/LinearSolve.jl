@@ -103,6 +103,19 @@ function test_tolerance_update(alg, prob, u)
     return
 end
 
+@testset "update_tolerances! accepts Dual tolerances" begin
+    prob = LinearProblem(rand(4, 4) + 4I, rand(4))
+    for alg in (nothing, KrylovJL_GMRES(), LinearSolve.DirectLdiv!())
+        ForwardDiff.derivative(0.0) do x
+            cache = init(prob, alg; abstol = x + 1.0e-8, reltol = x + 1.0e-6)
+            LinearSolve.update_tolerances!(cache; abstol = x + 1.0e-10, reltol = x + 1.0e-9)
+            @test cache.abstol === 1.0e-10
+            @test cache.reltol === 1.0e-9
+            return x
+        end
+    end
+end
+
 @testset "LinearSolve" begin
     @testset "Default Linear Solver" begin
         test_interface(nothing, prob1, prob2)

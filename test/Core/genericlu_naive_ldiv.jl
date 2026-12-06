@@ -1,4 +1,4 @@
-using LinearSolve, LinearAlgebra, Test, Random
+using LinearSolve, LinearAlgebra, Test, Random, OffsetArrays
 
 Random.seed!(1145)
 
@@ -209,4 +209,108 @@ end
     ) === which(
         LinearSolve._smart_lu_ldiv!, Tuple{Matrix{BigFloat}, luB, Matrix{BigFloat}}
     )
+end
+
+@testset "GenericLU / default reject OffsetArray u0" begin
+    n = 10
+    A = rand(n, n) + n * I
+    b = rand(n)
+    u0 = OffsetArray(zeros(n), 0:(n - 1))
+    for alg in (nothing, GenericLUFactorization())
+        @test_throws ArgumentError solve(LinearProblem(A, b; u0 = u0), alg)
+    end
+end
+
+@testset "GenericLU / default accept OffsetArray b" begin
+    n = 10
+    A = rand(n, n) + n * I
+    b = rand(n)
+    b_off = OffsetArray(copy(b), 0:(n - 1))
+    xref = A \ b
+    for alg in (nothing, GenericLUFactorization())
+        sol = solve(LinearProblem(A, b_off), alg)
+        @test sol.u ≈ xref rtol = 1.0e-12
+    end
+end
+
+@testset "GenericLU accepts vector and one-column matrix single-RHS combinations" begin
+    n = 10
+    A = rand(n, n) + n * I
+    b = rand(n)
+    xref = A \ b
+    for alg in (nothing, GenericLUFactorization())
+        sol = solve(
+            LinearProblem(copy(A), reshape(copy(b), n, 1); u0 = zeros(n)), alg
+        )
+        @test sol.u ≈ xref rtol = 1.0e-12
+        sol = solve(
+            LinearProblem(copy(A), copy(b); u0 = zeros(n, 1)), alg
+        )
+        @test vec(sol.u) ≈ xref rtol = 1.0e-12
+    end
+end
+
+@testset "GenericLU rejects wrong-length cache.b" begin
+    n = 10
+    A = rand(n, n) + n * I
+    b = rand(n)
+    cache = init(LinearProblem(A, b), GenericLUFactorization())
+    solve!(cache)
+    cache.b = rand(n - 2)
+    @test_throws DimensionMismatch solve!(cache)
+    cache = init(LinearProblem(copy(A), copy(b)), GenericLUFactorization())
+    solve!(cache)
+    cache.b = rand(n + 2)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
+@testset "GenericLU rejects rectangular cache.A" begin
+    n = 10
+    A = rand(n, n) + n * I
+    cache = init(LinearProblem(copy(A), rand(n)), GenericLUFactorization())
+    solve!(cache)
+    cache.A = rand(n, n - 4)
+    @test_throws DimensionMismatch solve!(cache)
+
+    cache = init(LinearProblem(copy(A), rand(n)), GenericLUFactorization())
+    solve!(cache)
+    cache.A = rand(n - 4, n)
+    cache.b = rand(n - 4)
+    cache.u = zeros(n - 4)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
+@testset "GenericLU reports matrix sizes for a wrong-size matrix cache.b" begin
+    n = 10
+    cache = init(LinearProblem(rand(n, n) + n * I, rand(n, 3)), GenericLUFactorization())
+    solve!(cache)
+    cache.b = rand(5, 6)
+    @test_throws DimensionMismatch solve!(cache)
+    @test_throws "size(b) = (5, 6), size(x) = (10, 3)" solve!(cache)
+end
+
+@testset "GenericLU / default reject bad arguments before factorizing cache.A" begin
+    A = [4.0 2.0 1.0; 2.0 5.0 1.0; 1.0 1.0 3.0]
+    xref = [1.0, 2.0, 3.0]
+    b = A * xref
+    for alg in (nothing, GenericLUFactorization())
+        for warm in (false, true)
+            cache = init(LinearProblem(copy(A), copy(b)), alg)
+            if warm
+                solve!(cache)
+                cache.A = copy(A)
+            end
+            cache.b = b[1:2]
+            @test_throws DimensionMismatch solve!(cache)
+            @test cache.A == A
+            cache.b = copy(b)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ xref rtol = 1.0e-12
+        end
+
+        cache = init(LinearProblem(copy(A), copy(b); u0 = OffsetArray(zeros(3), 0:2)), alg)
+        @test_throws ArgumentError solve!(cache)
+        @test cache.A == A
+    end
 end

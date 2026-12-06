@@ -91,6 +91,48 @@ end
 # Overload set_(A|b|u) in order to keep track of "isfresh" for all of them
 const LinearCacheHYPRE = LinearCache{<:Any, <:Any, <:Any, <:Any, <:Any, HYPRECache}
 
+_compatible_hypre_comms(a, b) = a == b || MPI.Comm_compare(a, b) == MPI.CONGRUENT
+
+function _check_hypre_problem_layout(A, b, u; collective::Bool = false)
+    matches = (A.ilower, A.iupper) == (b.ilower, b.iupper) &&
+        (A.jlower, A.jupper) == (u.ilower, u.iupper) &&
+        _compatible_hypre_comms(A.comm, b.comm) && _compatible_hypre_comms(A.comm, u.comm)
+    if collective
+        matches = MPI.Allreduce(matches, &, A.comm)
+    end
+    matches || throw(DimensionMismatch("HYPRE inputs must share a communicator and compatible owned ranges."))
+    return nothing
+end
+
+function _hypre_global_rows(A::HYPREMatrix)
+    local_rows = max(0, Int(A.iupper - A.ilower + 1))
+    is_distributed_comm(A.comm) && return MPI.Allreduce(local_rows, +, A.comm)
+    return local_rows
+end
+
+function LinearSolve._check_solve_problem_sizes(cache::LinearCacheHYPRE, ::Bool)
+    return _check_hypre_problem_layout(cache.A, cache.b, cache.u)
+end
+
+# HYPRE wrappers may hold rank-local ranges, so replacements staged through
+# `reinit!` are validated by `solve!` against each other rather than up front.
+LinearSolve._check_reinit_problem_sizes(::LinearCacheHYPRE, A, b) = nothing
+LinearSolve._check_reinit_b_size(::LinearCacheHYPRE, b) = nothing
+
+function LinearSolve._prepare_cache_assignment(
+        cache::LinearCacheHYPRE, name::Symbol, x
+    )
+    if name === :A
+        return auto_hypre_matrix(cache.alg, x)
+    elseif name === :b || name === :u
+        return auto_hypre_vector(cache.alg, x)
+    end
+    return LinearSolve._convert_cache_field(cache, name, x)
+end
+
+LinearSolve._setproperty!(cache::LinearCacheHYPRE, name::Symbol, x, _, ::Bool) =
+    setproperty!(cache, name, x)
+
 function Base.setproperty!(cache::LinearCacheHYPRE, name::Symbol, x)
     if name === :A
         cache.cacheval.isfresh_A = true
@@ -139,6 +181,16 @@ function SciMLBase.init(
         kwargs...
     )
     (; A, b, u0, p) = prob
+    if A isa HYPREMatrix
+        if !(b isa HYPREVector)
+            nrows_A = _hypre_global_rows(A)
+            nrows_A == size(b, 1) || throw(
+                DimensionMismatch("`A` has $nrows_A rows, but `b` has $(size(b, 1)) rows.")
+            )
+        end
+    elseif !(b isa HYPREVector)
+        LinearSolve._check_linear_problem_sizes(A, b)
+    end
 
     if haskey(kwargs, :alias_A) || haskey(kwargs, :alias_b)
         aliases = LinearAliasSpecifier()
@@ -202,6 +254,7 @@ function SciMLBase.init(
     A = auto_hypre_matrix(alg, A)
     b = auto_hypre_vector(alg, b)
     u0 = u0 === nothing ? nothing : auto_hypre_vector(alg, u0)
+    _check_hypre_problem_layout(A, b, u0 === nothing ? b : u0; collective = true)
 
     # Create solution vector/initial guess
     if u0 === nothing
@@ -222,7 +275,7 @@ function SciMLBase.init(
         typeof(__issquare(assumptions)), typeof(sensealg), Nothing,
     }(
         A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verb_spec, assumptions, sensealg, nothing, alias_A
+        maxiters, verb_spec, assumptions, sensealg, nothing, alias_A, 0
     )
     return cache
 end
@@ -310,7 +363,13 @@ function create_solver(alg::HYPREAlgorithm, cache::LinearCache)
 end
 
 # TODO: How are args... and kwargs... supposed to be used here?
-function SciMLBase.solve!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg, args...; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::HYPREAlgorithm) = true
+
+function LinearSolve._solve_checked!(cache::LinearCache, alg::HYPREAlgorithm, args...; kwargs...)
     # It is possible to reach here without HYPRE.Init() being called if HYPRE structures are
     # only to be created here internally (i.e. when cache.A::SparseMatrixCSC and not a
     # ::HYPREMatrix created externally by the user). Be nice to the user and call it :)

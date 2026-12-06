@@ -28,7 +28,15 @@ function LinearSolve.init_cacheval(
     )
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::FastLUFactorization; kwargs...
+    )
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::FastLUFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::FastLUFactorization; kwargs...
     )
     A = cache.A
@@ -94,7 +102,15 @@ function LinearSolve.init_cacheval(
     )
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::FastQRFactorization; kwargs...
+    )
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::FastQRFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::FastQRFactorization{P};
         kwargs...
     ) where {P}

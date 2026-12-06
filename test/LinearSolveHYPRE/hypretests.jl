@@ -246,6 +246,33 @@ test_update_tolerances()
 @test LinearSolve.needs_concrete_A(HYPREAlgorithm(HYPRE.BoomerAMG))
 @test isempty(LinearSolve.algorithm_interface_issues(HYPREAlgorithm(HYPRE.PCG)))
 
+@testset "dimension validation" begin
+    alg = HYPREAlgorithm(HYPRE.PCG)
+    A = sparse(rand(10, 10) + 10I)
+    @test_throws DimensionMismatch init(LinearProblem(A, rand(9)), alg)
+    @test_throws DimensionMismatch init(LinearProblem(A, rand(11)), alg)
+    @test_throws DimensionMismatch init(
+        LinearProblem(HYPREMatrix(A), HYPREVector(rand(9))), alg
+    )
+
+    A10 = sparse(2.0I, 10, 10)
+    cache = init(LinearProblem(A10, fill(4.0, 10)), alg)
+    @test to_array(solve!(cache).u) ≈ fill(2.0, 10)
+    cache.b = rand(9)
+    @test_throws DimensionMismatch solve!(cache)
+    reinit!(cache; A = sparse(2.0I, 12, 12), b = fill(4.0, 12))
+    @test_throws DimensionMismatch solve!(cache)
+
+    reinit!(cache; A = sparse(2.0I, 12, 12), b = fill(6.0, 12), u = zeros(12))
+    @test to_array(solve!(cache).u) ≈ fill(3.0, 12)
+
+    resize!(cache, 14)
+    cache.b = fill(8.0, 14)
+    cache.A = sparse(2.0I, 14, 14)
+    cache.u = zeros(14)
+    @test to_array(solve!(cache).u) ≈ fill(4.0, 14)
+end
+
 # Test MPI execution
 # Pass the active project explicitly: the group env (test/hypre) is activated
 # in-process by Pkg.activate, which child processes do not inherit — without

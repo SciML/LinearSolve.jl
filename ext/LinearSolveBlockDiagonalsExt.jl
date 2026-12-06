@@ -139,6 +139,7 @@ function SciMLBase.solve!(
         SciMLBase.solve!,
         Tuple{LinearSolve.LinearCache, LUFactorization}, cache, alg; kwargs...
     )
+    LinearSolve._check_solve_problem_sizes(cache, false)
 
     if cache.isfresh
         # `lu!` overwrites the blocks it factorizes. The residual check needs the

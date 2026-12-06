@@ -1006,15 +1006,16 @@ lambda = solve!(cache; adjoint = true).u   # adjoint(A) lambda = c, same factori
 
 Algorithms that have not opted into reusing their factorization for an adjoint solve
 fall back to factorizing `adjoint(A)`, so the keyword is always answerable. The
-solution is written into `cache.u` as usual.
+solution is written into `cache.u` if it has the same shape.
 
-For a non-square `A`, call `solve!(cache)` before assigning the adjoint right-hand side,
-which has `size(A, 2)` rows. The solution has `size(A, 1)` rows, so it is returned in its
-own storage and `cache.u` is left alone. With a QR factorization it is the adjoint of the
-forward solution map applied to `b`. That satisfies `adjoint(A) x = b` whenever `A` has
-full numerical rank and the system is consistent. Otherwise it need not be a least-squares
-solution: the directions a pivoted QR truncates and the columns a wide sparse QR leaves
-out of its basic solution do not contribute.
+For a non-square `A`, this procedure requires `cache.b` to accept both the forward and
+adjoint dimensions, as with a `Vector` or `Matrix`. Call `solve!(cache)` before assigning
+the adjoint right-hand side, which has `size(A, 2)` rows. The solution has `size(A, 1)` rows
+and is returned in its own storage. When the adjoint solve reuses SPQR or rectangular
+column-pivoted QR, it applies the adjoint of the forward solution map to `b`. For full
+numerical rank and a consistent adjoint system, the result satisfies `adjoint(A) x = b`.
+Pivoted QR drops truncated directions, and SPQR drops columns outside its basic solution.
+The result can therefore differ from a least-squares solution to the adjoint system.
 """
 @inline function SciMLBase.solve!(
         cache::LinearCache, args...; adjoint::Bool = false, kwargs...

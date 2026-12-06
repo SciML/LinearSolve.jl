@@ -71,6 +71,18 @@ end
     db, = Zygote.gradient(b -> dot(dy, solve(LinearProblem(A, b), alg).u), SVector(0.0, 1.0))
     @test db ≈ [0, 1 / 3.5e-8] rtol = 1.0e-6
 
+    for alg in (QRFactorization(ColumnNorm()), nothing)
+        prob(b) = LinearProblem(copy(A), b; u0 = zeros(Float32, 3))
+        b = [1.0, 2.0]
+        cache = init(prob(b), alg)
+        @test solve!(cache).u == Float32[1, 0, 0]
+        cache.b = dy
+        @test iszero(solve!(cache; adjoint = true).u)
+        _, pullback = Zygote.pullback(solve, prob(b), alg)
+        dprob, _ = pullback((; u = dy))
+        @test iszero(dprob.b)
+    end
+
     cache = init(LinearProblem(zeros(0, 3), zeros(0)), alg)
     solve!(cache)
     @test LinearSolve._adjoint_solve(cache, dy) == zeros(0)
@@ -107,6 +119,14 @@ end
         reference = (loss(perturb(h)) - loss(perturb(-h))) / 2h
         @test real(dot(dA, dir)) ≈ reference rtol = 1.0e-5
     end
+
+    A = sparse([1.0 0; 1 0])
+    direction = sparse([1.0 0; 0 0])
+    square_loss(A) = solve(LinearProblem(A, [1.0, 0.0]), QRFactorization()).u[1]
+    dA, = Zygote.gradient(square_loss, A)
+    h = 1.0e-5
+    reference = (square_loss(A + h * direction) - square_loss(A - h * direction)) / 2h
+    @test dot(dA, direction) ≈ reference atol = 1.0e-9
 end
 
 @testset "Public adjoint solve of a rectangular system" begin
@@ -127,6 +147,16 @@ end
         cache.b = copy(b)
         @test solve!(cache).u ≈ forward
     end
+end
+
+@testset "Tall pivoted QR adjoint truncates the forward rank" begin
+    A = [1.0 0; 0 2.0e-16; 0 0]
+    alg = QRFactorization(ColumnNorm())
+    cache = init(LinearProblem(A, [1.0, 2.0, 3.0]), alg)
+    @test solve!(cache).u == [1, 0]
+    cache.b = [0.0, 1.0]
+    @test iszero(solve!(cache; adjoint = true).u)
+    @test LinearSolve._adjoint_solve(cache, [0.0 2; 1 3]) == [0 2; 0 0; 0 0]
 end
 
 @testset "Wide out-of-place banded QR adjoint" begin

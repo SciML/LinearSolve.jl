@@ -123,8 +123,8 @@ umfpack_control_imports = (
 linearsolve_internal_imports = (
     Symbol("@get_cacheval"), :AbstractFactorization, :AbstractKrylovSubspaceMethod,
     :BLISLUFactorization, :DEFAULT_PRECS, :DefaultAlgorithmChoice, :DefaultLinearSolver,
-    :LinearCache, :SciMLLinearSolveAlgorithm, :__init, :blas_info_msg, :default_alias_A,
-    :defaultalg, :do_factorization, :get_blas_operation_info, :init_cacheval,
+    :LinearCache, :SciMLLinearSolveAlgorithm, :__init, :_typed_copy, :blas_info_msg,
+    :default_alias_A, :defaultalg, :do_factorization, :get_blas_operation_info, :init_cacheval,
 )
 
 # LinearSolve's own non-public names reached as `LinearSolve.x` (or

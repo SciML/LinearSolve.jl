@@ -1,12 +1,15 @@
 module LinearSolveForwardDiffExt
 
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, __init, LinearVerbosity,
-    DefaultLinearSolver, GenericLUFactorization, LinearSolveAdjoint,
+    AbstractFactorization, AbstractKrylovSubspaceMethod, DefaultLinearSolver,
+    GenericLUFactorization, LinearSolveAdjoint,
     OperatorAssumptions, PureKLUFactorization, SparspakFactorization, defaultalg,
-    default_alias_A
+    default_alias_A, _typed_copy
 using ConcreteStructs: @concrete
-using LinearAlgebra: LinearAlgebra, ColumnNorm, QRPivoted, lmul!, mul!, qr
+using LinearAlgebra: LinearAlgebra, ColumnNorm, Diagonal, Hermitian, QRPivoted,
+    Symmetric, Tridiagonal, lmul!, mul!, qr
 using SparseArrays: SparseArrays, SparseMatrixCSC, nonzeros
+using StaticArraysCore: SMatrix
 using ForwardDiff: ForwardDiff, Dual, Partials
 using SciMLBase: SciMLBase, LinearAliasSpecifier, LinearProblem, init, solve, solve!
 using SciMLOperators: issquare
@@ -69,6 +72,7 @@ const DualAbstractLinearProblem = Union{
     # Cache validity flags for when partials of A or b changes
     A_partials_valid
     b_partials_valid
+    A_needs_sync::Bool # Replacing A or setting isfresh = true schedules a refresh.
 
     dual_A
     dual_b
@@ -479,6 +483,10 @@ function __dual_init(
     )
     (; A, b, u0, p) = prob
     new_A = nodual_value(A)
+    if A isa SMatrix && alg isa Union{AbstractFactorization, DefaultLinearSolver}
+        # The cache uses the vector back-solve and may factor its workspace in place.
+        new_A = Matrix(new_A)
+    end
     new_b = nodual_value(b)
     new_u0 = nodual_value(u0)
 
@@ -548,8 +556,15 @@ function __dual_init(
     # assignments in _solve_direct_dual! (b may be plain Float64 when only A is Dual).
     if _use_direct_dual_solve(alg)
         dual_b_init = eltype(b) <: ForwardDiff.Dual ? b : dual_type.(b)
+        direct_A = if A isa SMatrix
+            Matrix(A)
+        elseif non_partial_cache.alias_A && !default_alias_A(alg, A, b)
+            _typed_copy(A)
+        else
+            A
+        end
         dual_linear_cache_init = __init(
-            LinearProblem(A, dual_b_init), alg;
+            LinearProblem(direct_A, dual_b_init), alg;
             alias, abstol, reltol, maxiters, verbose, Pl, Pr, assumptions, sensealg, kwargs...
         )
     else
@@ -571,7 +586,8 @@ function __dual_init(
         similar(new_b),                # primal_b_cache
         true,  # Cache is initially valid
         true,
-        A,
+        false,
+        non_partial_cache.alias_A ? A : _typed_copy(A),
         b,
         dual_u_init,
         dual_linear_cache_init
@@ -602,18 +618,27 @@ function SciMLBase.solve!(
         DT <:
         ForwardDiff.Dual,
     }
+    linear_cache = getfield(cache, :linear_cache)
+    # The inner cache also starts fresh at init, when its matrix is already current.
+    if getfield(cache, :A_needs_sync)
+        # The matrix setter also invalidates the preconditioners.
+        precsisfresh = linear_cache.precsisfresh
+        sync_A!(cache, getfield(cache, :dual_A))
+        linear_cache.precsisfresh = precsisfresh
+    end
+
     # Check if this algorithm can work directly with Duals (e.g., GenericLUFactorization)
     # In that case, we solve the dual problem directly without separating primal/partials.
     # Only worthwhile when A itself carries duals: with duals just in b, the split
     # path (one primal factorization + partials back-solves) is strictly cheaper
     # than factorizing in dual arithmetic.
-    if _use_direct_dual_solve(getfield(cache, :linear_cache).alg) &&
+    if _use_direct_dual_solve(linear_cache.alg) &&
             get_dual_type(getfield(cache, :dual_A)) !== nothing
         return _solve_direct_dual!(cache, alg, args...; kwargs...)
     end
 
     primal_sol = linearsolve_forwarddiff_solve!(
-        cache::DualLinearCache, getfield(cache, :linear_cache).alg, args...; kwargs...
+        cache::DualLinearCache, linear_cache.alg, args...; kwargs...
     )
 
     # Construct dual solution from primal solution and partials
@@ -637,8 +662,6 @@ end
 function _solve_direct_dual!(
         cache::DualLinearCache{DT}, alg, args...; kwargs...
     ) where {DT <: ForwardDiff.Dual}
-    # Get the dual A and b
-    dual_A = getfield(cache, :dual_A)
     dual_b = getfield(cache, :dual_b)
 
     # When only A carries duals, b is a plain array — promote it so the
@@ -651,11 +674,6 @@ function _solve_direct_dual!(
     linear_cache = getfield(cache, :linear_cache)
     dual_cache = getfield(cache, :dual_linear_cache)
 
-    # Update A (and trigger re-factorisation) when the outer primal cache signals
-    # that A has changed via its isfresh flag, which is set by setA!.
-    if linear_cache.isfresh
-        dual_cache.A = default_alias_A(alg, dual_A, dual_b) ? dual_A : copy(dual_A)
-    end
     dual_cache.b .= dual_b
 
     # solve! on the regular LinearCache directly with the dual values (bypasses ForwardDiff extension)
@@ -682,14 +700,72 @@ function _solve_direct_dual!(
 end
 
 function setA!(dc::DualLinearCache, A)
-    # Put the Dual-stripped versions in the LinearCache
-    prop = nodual_value!(getproperty(dc.linear_cache, :A), A) # Update in-place
-    setproperty!(dc.linear_cache, :A, prop) # Does additional invalidation logic etc.
+    A = convert(fieldtype(typeof(dc), :dual_A), A)
+    setfield!(dc, :dual_A, dc.linear_cache.alias_A ? A : _typed_copy(A))
+    setfield!(dc, :A_partials_valid, false)
+    # Writes through cache.A before the next solve belong to this replacement.
+    dc.isfresh = true
+    dc.precsisfresh = true
+    return nothing
+end
 
+function sync_A!(dc::DualLinearCache, A)
+    linear_cache = getfield(dc, :linear_cache)
+    sync_primal_A!(linear_cache, A)
+    refresh_A_partials!(dc, A)
+    dual_cache = getfield(dc, :dual_linear_cache)
+    if linear_cache.isfresh && dual_cache !== nothing && get_dual_type(A) !== nothing
+        alias_A = dual_cache.alias_A && default_alias_A(dual_cache.alg, A, getfield(dc, :dual_b))
+        dual_cache.A = alias_A ? A : _typed_copy(A)
+    end
+    setfield!(dc, :A_needs_sync, false)
+    return nothing
+end
+
+function sync_primal_A!(linear_cache, A)
+    isfresh = linear_cache.isfresh
+    primal_A = linear_cache.A
+    krylov = linear_cache.alg isa AbstractKrylovSubspaceMethod
+    share_A = linear_cache.alias_A && krylov &&
+        A isa typeof(primal_A) && get_dual_type(A) === nothing
+    reuse = !isfresh && !(linear_cache isa DualLinearCache)
+    prop = if reuse && !krylov
+        # Keep the old matrix storage alive for factors that share it.
+        new_A = nodual_value(A)
+        new_A === A ? _typed_copy(new_A) : new_A
+    else
+        share_A || primal_A === A ? A : sync_primal_matrix!(primal_A, A)
+    end
+    if reuse
+        # Changing the operand does not invalidate reusable factors or workspace.
+        setfield!(linear_cache, :A, convert(typeof(primal_A), prop))
+        return nothing
+    end
+    setproperty!(linear_cache, :A, prop) # Preserve algorithm-specific invalidation.
+    # The outer solve can take the direct path without solving the nested cache.
+    if linear_cache isa DualLinearCache
+        linear_cache.isfresh = isfresh
+        sync_A!(linear_cache, getfield(linear_cache, :dual_A))
+    end
+    return nothing
+end
+
+sync_primal_matrix!(out, A) = nodual_value!(out, A)
+sync_primal_matrix!(::SMatrix, A) = nodual_value(A)
+function sync_primal_matrix!(out::Union{Symmetric, Hermitian, Diagonal, Tridiagonal}, A)
+    return copyto!(out, nodual_value(A))
+end
+
+function refresh_A_partials!(dc::DualLinearCache, A)
     # Update partials only when A actually carries Duals; otherwise there is
     # nothing to extract and the partials slot may be unallocated.
-    setfield!(dc, :dual_A, A)
     if get_dual_type(A) !== nothing
+        if getfield(dc, :partials_A) isa Union{SMatrix, Symmetric, Hermitian, Diagonal, Tridiagonal}
+            partials = partial_vals(A)
+            setfield!(dc, :partials_A, partials)
+            setfield!(dc, :partials_A_list, partials_to_list(partials))
+            return setfield!(dc, :A_partials_valid, true)
+        end
         if scatter_partials!(getfield(dc, :partials_A_list), A)
             # The list is now current, so `partials_A` is never read back; keep
             # its structure valid anyway, since the index arrays are shared.
@@ -751,6 +827,9 @@ function SciMLBase.reinit!(
         p = nothing,
         reuse_precs = false
     )
+    precsisfresh = cache.linear_cache.precsisfresh ||
+        (!reuse_precs && (!isnothing(A) || !isnothing(p)))
+
     if !isnothing(A)
         setA!(cache, A)
     end
@@ -767,11 +846,6 @@ function SciMLBase.reinit!(
         cache.linear_cache.p = nodual_value(p)
     end
 
-    isfresh = !isnothing(A)
-    precsisfresh = !reuse_precs && (isfresh || !isnothing(p))
-    isfresh |= cache.linear_cache.isfresh
-    precsisfresh |= cache.linear_cache.precsisfresh
-    cache.linear_cache.isfresh = true
     cache.linear_cache.precsisfresh = precsisfresh
 
     return nothing
@@ -787,6 +861,9 @@ function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
         setu!(dc, val)
     elseif sym === :p
         setproperty!(dc.linear_cache, :p, nodual_value(val))
+    elseif sym === :isfresh
+        setproperty!(dc.linear_cache, :isfresh, val)
+        dc.linear_cache.isfresh && setfield!(dc, :A_needs_sync, true)
     elseif hasfield(DualLinearCache, sym)
         setfield!(dc, sym, val)
     elseif hasfield(LinearSolve.LinearCache, sym)
@@ -833,6 +910,11 @@ function nodual_value(x::AbstractArray{<:Dual})
     # both the AbstractFloat and the nested-Dual case above, without the scalar
     # read of `first(x)`, which a GPU array disallows.
     return nodual_value!(similar(x, ForwardDiff.valtype(eltype(x))), x)
+end
+function nodual_value(x::Union{Symmetric{<:Dual}, Hermitian{<:Dual}})
+    # With explicit dimensions, similar allocates ordinary backing storage.
+    # The wrapper's indexing still reads the authoritative triangle of x.
+    return nodual_value!(similar(x, ForwardDiff.valtype(eltype(x)), size(x)), x)
 end
 nodual_value!(out, x) = map!(nodual_value, out, x) # Update in-place
 

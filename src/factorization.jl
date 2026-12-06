@@ -554,7 +554,9 @@ end
 function _generic_lu_ldiv!(x, F::LU, b)
     require_one_based_indexing(x)
     m, n = size(F)
-    if m != n || size(x) != size(b) || size(b, 1) != n
+    compatible_sizes = size(x) == size(b) ||
+        (length(x) == n && length(b) == n && size(x, 2) == 1 && size(b, 2) == 1)
+    if m != n || !compatible_sizes || size(b, 1) != n
         _throw_generic_lu_dim_mismatch(x, b, m, n)
     end
     if x !== b

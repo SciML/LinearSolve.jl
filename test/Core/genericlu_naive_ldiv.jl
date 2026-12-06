@@ -233,6 +233,23 @@ end
     end
 end
 
+@testset "GenericLU accepts vector and one-column matrix single-RHS combinations" begin
+    n = 10
+    A = rand(n, n) + n * I
+    b = rand(n)
+    xref = A \ b
+    for alg in (nothing, GenericLUFactorization())
+        sol = solve(
+            LinearProblem(copy(A), reshape(copy(b), n, 1); u0 = zeros(n)), alg
+        )
+        @test sol.u ≈ xref rtol = 1.0e-12
+        sol = solve(
+            LinearProblem(copy(A), copy(b); u0 = zeros(n, 1)), alg
+        )
+        @test vec(sol.u) ≈ xref rtol = 1.0e-12
+    end
+end
+
 @testset "GenericLU rejects wrong-length cache.b" begin
     n = 10
     A = rand(n, n) + n * I

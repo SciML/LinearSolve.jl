@@ -496,9 +496,9 @@ end
 function _has_cpu_csc_buffers(A::AbstractSparseMatrix{T, Ti}) where {T, Ti}
     applicable(getcolptr, A) && applicable(rowvals, A) && applicable(nonzeros, A) ||
         return false
-    return getcolptr(A) isa Vector{Ti} &&
-        rowvals(A) isa Vector{Ti} &&
-        nonzeros(A) isa Vector{T}
+    colptr, rowval, nzval = getcolptr(A), rowvals(A), nonzeros(A)
+    return colptr isa AbstractVector{Ti} && rowval isa AbstractVector{Ti} &&
+        nzval isa AbstractVector{T} && applicable(SparseMatrixCSC, size(A)..., colptr, rowval, nzval)
 end
 
 function _init_klu_wrapper_cacheval(

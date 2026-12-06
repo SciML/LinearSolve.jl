@@ -28,8 +28,8 @@ Base.size(A::NonCSCMatrix) = size(A.data)
 Base.getindex(A::NonCSCMatrix, i::Int, j::Int) = A.data[i, j]
 SparseArrays.nonzeros(A::NonCSCMatrix) = nonzeros(A.data)
 
-struct ForwardingCSCMatrix{T, Ti} <: SparseArrays.AbstractSparseMatrix{T, Ti}
-    data::SparseMatrixCSC{T, Ti}
+struct ForwardingCSCMatrix{T, Ti, A <: SparseArrays.AbstractSparseMatrixCSC{T, Ti}} <: SparseArrays.AbstractSparseMatrix{T, Ti}
+    data::A
 end
 
 Base.size(A::ForwardingCSCMatrix) = size(A.data)
@@ -87,13 +87,17 @@ end
             KLUFactorization()
         )
 
-        for T in (Float64, ComplexF64), reuse_symbolic in (true, false)
-            A = ForwardingCSCMatrix(sparse(T[2 0; 0 4]))
-            b = T[6, 12]
-            expected = T[3, 3]
-            sol = solve(LinearProblem(A, b), KLUFactorization(; reuse_symbolic))
-            @test SciMLBase.successful_retcode(sol)
-            @test sol.u ≈ expected
+        for storage in (identity, SparseArrays.fixed)
+            @testset "$storage, $T, reuse_symbolic=$reuse_symbolic" for T in (Float64, ComplexF64), reuse_symbolic in (true, false)
+                A = ForwardingCSCMatrix(storage(sparse(T[2 0; 0 4])))
+                b = T[6, 12]
+                expected = T[3, 3]
+                for operator in (A, MatrixOperator(A))
+                    sol = solve(LinearProblem(operator, b), KLUFactorization(; reuse_symbolic))
+                    @test SciMLBase.successful_retcode(sol)
+                    @test sol.u ≈ expected
+                end
+            end
         end
 
         cache = init(

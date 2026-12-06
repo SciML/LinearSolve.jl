@@ -2476,6 +2476,16 @@ struct SparspakFactorization <: AbstractSparseFactorization
     end
 end
 
+function _check_batched_rhs_support(
+        alg::SparspakFactorization, b::AbstractMatrix, u0
+    )
+    if size(b, 2) == 1 && u0 isa AbstractVector && length(u0) == size(b, 1) &&
+            ArrayInterface.can_setindex(u0)
+        return nothing
+    end
+    return _throw_vector_rhs_only(alg)
+end
+
 """
     STRUMPACKFactorization(; use_initial_guess = false, options = String[],
                            compression = nothing, rel_tol = nothing, abs_tol = nothing,

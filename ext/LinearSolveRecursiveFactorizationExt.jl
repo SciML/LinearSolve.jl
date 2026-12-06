@@ -146,8 +146,10 @@ function LinearSolve.init_cacheval(
     u_32 = similar(u, T32)
     luinst = ArrayInterface.lu_instance(rand(T32, 0, 0))
     ipiv = Vector{LinearAlgebra.BlasInt}(undef, min(m, n))
+    refine_buffers = LinearSolve._refine_buffers(alg, u)
+
     # Return tuple with pre-allocated arrays
-    return (luinst, ipiv, A_32, b_32, u_32)
+    return (luinst, ipiv, A_32, b_32, u_32, refine_buffers)
 end
 
 function SciMLBase.solve!(
@@ -159,7 +161,8 @@ function SciMLBase.solve!(
 
     if cache.isfresh
         # Get pre-allocated arrays from cacheval
-        luinst, ipiv, A_32, b_32, u_32 = LinearSolve.@get_cacheval(cache, :RF32MixedLUFactorization)
+        luinst, ipiv, A_32, b_32, u_32, refine_buffers =
+            LinearSolve.@get_cacheval(cache, :RF32MixedLUFactorization)
         # Compute 32-bit type on demand and copy A
         T32 = eltype(A) <: Complex ? ComplexF32 : Float32
         A_32 .= T32.(A)
@@ -170,7 +173,7 @@ function SciMLBase.solve!(
         end
 
         fact = RecursiveFactorization.lu!(A_32, ipiv, Val(P), Val(T), check = false)
-        cache.cacheval = (fact, ipiv, A_32, b_32, u_32)
+        cache.cacheval = (fact, ipiv, A_32, b_32, u_32, refine_buffers)
 
         if !LinearAlgebra.issuccess(fact)
             return SciMLBase.build_linear_solution(
@@ -178,11 +181,13 @@ function SciMLBase.solve!(
             )
         end
 
+        LinearSolve._reset_refine_norm!(refine_buffers)
         cache.isfresh = false
     end
 
     # Get the factorization and pre-allocated arrays from the cache
-    fact_cached, ipiv, A_32, b_32, u_32 = LinearSolve.@get_cacheval(cache, :RF32MixedLUFactorization)
+    fact_cached, ipiv, A_32, b_32, u_32, refine_buffers =
+        LinearSolve.@get_cacheval(cache, :RF32MixedLUFactorization)
 
     # Compute types on demand for conversions
     T32 = eltype(cache.A) <: Complex ? ComplexF32 : Float32
@@ -197,8 +202,9 @@ function SciMLBase.solve!(
     # Convert back to original precision
     cache.u .= Torig.(u_32)
 
+    iters = LinearSolve._mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
+        alg, cache.u, nothing, nothing; retcode = ReturnCode.Success, iters
     )
 end
 
@@ -278,6 +284,18 @@ function supernodal_panel_solve_backend!(
         throw(ArgumentError("unknown supernodal panel operation: $operation"))
     end
     return B
+end
+
+# Lower-precision correction solve for iterative refinement. `b_32` has the shape of `r`
+# and is free once the main solve is done, so it serves as scratch space.
+function LinearSolve._lowprec_solve!(
+        d::AbstractVecOrMat, cache, ::RF32MixedLUFactorization{P, T}, r::AbstractVecOrMat
+    ) where {P, T}
+    fact, _, _, b_32 = LinearSolve.@get_cacheval(cache, :RF32MixedLUFactorization)
+    b_32 .= r
+    _rf_ldiv!(b_32, fact, b_32, Val(P), Val(T))
+    d .= b_32
+    return d
 end
 
 # Re-caches the default solve path, which this extension invalidates via

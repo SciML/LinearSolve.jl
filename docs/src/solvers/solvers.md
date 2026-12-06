@@ -65,12 +65,52 @@ while maintaining Float64 interfaces. These methods are particularly effective f
 
 Available mixed precision solvers:
 - `MKL32MixedLUFactorization` - CPUs with MKL
+- `OpenBLAS32MixedLUFactorization` - CPUs with OpenBLAS
+- `RF32MixedLUFactorization` - CPUs, using RecursiveFactorization.jl
 - `AppleAccelerate32MixedLUFactorization` - Apple CPUs with Accelerate
 - `CUDAOffload32MixedLUFactorization` - NVIDIA GPUs with CUDA
 - `MetalOffload32MixedLUFactorization` - Apple GPUs with Metal
 
 These methods automatically handle the precision conversion, making them easy drop-in replacements
 when reduced precision is acceptable for the factorization step.
+
+##### Iterative refinement
+
+By default these solvers return the Float32 solution, with a relative residual of about
+`1e-7`. The `refine = N` keyword adds up to `N` steps of iterative refinement, which
+compute the residual in the precision of `A` and reuse the Float32 factorization.
+`sol.iters` is the number of steps taken.
+
+```julia
+using LinearSolve, LinearAlgebra
+
+A = rand(1000, 1000) + 10I
+b = rand(1000)
+prob = LinearProblem(A, b)
+
+# Float32 accuracy, about 1e-6
+sol = solve(prob, OpenBLAS32MixedLUFactorization())
+@show norm(A * sol.u - b) / norm(b)
+
+# Float64 accuracy, about 1e-15, after 2 or 3 refinement steps
+sol = solve(prob, OpenBLAS32MixedLUFactorization(refine = 10))
+@show norm(A * sol.u - b) / norm(b) sol.iters
+```
+
+**When to use refinement:**
+- `cond(A)` is below about `1e7`. There 3 or 4 steps give a solution as accurate as a
+  Float64 LU. For worse conditioned matrices, use a Float64 factorization.
+- The library factorizes much faster in Float32 than in Float64. A large `refine` costs
+  nothing extra, since refinement stops at working precision.
+- Each factorization is used for few solves. Every refinement step adds a product with
+  `A` and a Float32 solve, so with many right-hand sides per factorization a cached
+  Float64 solve is faster.
+
+The default `refine_update = :standard` is classical iterative refinement.
+`refine_update = :linesearch` is the stable iterative refinement of
+[Wu, Squillante, Kalantzis and Horesh](https://doi.org/10.1016/j.cam.2025.116746)
+(Algorithm 2), which scales each correction by the step that minimizes the residual
+norm. It never raises the residual, at the cost of one more product with `A` per step.
 
 !!! note
     

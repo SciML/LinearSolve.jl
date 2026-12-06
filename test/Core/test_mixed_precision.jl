@@ -8,6 +8,25 @@ using LinearSolve
 
 Random.seed!(123)
 
+# Correction solves for testing the shared refinement loop
+struct NaNCorrection end
+(::NaNCorrection)(d, r) = fill!(d, NaN)
+
+struct ExactCorrection{TA}
+    A::TA
+end
+(c::ExactCorrection)(d, r) = ldiv!(d, lu(c.A), r)
+
+# Bytes allocated by a `solve!` that reuses the cached factorization
+function cached_solve_allocs(alg, A, b)
+    cache = init(LinearProblem(A, b), alg)
+    solve!(cache)
+    cache.b = rand(length(b))
+    solve!(cache)
+    cache.b = rand(length(b))
+    return @allocated solve!(cache)
+end
+
 @testset "Mixed Precision LU Factorizations" begin
     n = 100
     A = rand(Float64, n, n)
@@ -136,4 +155,195 @@ end
     # These would error without the appropriate packages loaded, which is expected
     @test_throws Exception CUDAOffload32MixedLUFactorization()
     @test_throws Exception MetalOffload32MixedLUFactorization()
+end
+
+# Iterative refinement for mixed-precision LU (opt-in via `refine = N`)
+@testset "Mixed Precision LU: Iterative Refinement" begin
+    # Backends that can actually run on this machine. MKL/AppleAccelerate/OpenBLAS
+    # are gated; RF32 is added below if RecursiveFactorization loads.
+    backends = Any[]
+    LinearSolve.usemkl && push!(backends, MKL32MixedLUFactorization)
+    LinearSolve.useopenblas && push!(backends, OpenBLAS32MixedLUFactorization)
+    LinearSolve.appleaccelerate_isavailable() &&
+        push!(backends, AppleAccelerate32MixedLUFactorization)
+    if Base.find_package("RecursiveFactorization") !== nothing
+        @eval using RecursiveFactorization
+        push!(backends, RF32MixedLUFactorization)
+    end
+    if Sys.isapple() && Base.find_package("Metal") !== nothing
+        @eval using Metal
+        Metal.functional() && push!(backends, MetalOffload32MixedLUFactorization)
+    end
+
+    # The default is cond(A) ~ 1e5: the Float32 factorization alone gives ~1e-8 backward
+    # error, while refinement against the Float64 matrix reaches ~1e-16.
+    function illcond(::Type{T}, n, decades = 5) where {T}
+        Q1, _ = qr(randn(T, n, n))
+        Q2, _ = qr(randn(T, n, n))
+        return Matrix(Q1) * Diagonal(exp10.(range(0, -decades, length = n))) * Matrix(Q2)'
+    end
+    backward_err(A, x, b) = norm(A * x - b) / (norm(A) * norm(x) + norm(b))
+
+    @testset "Constructor validation" begin
+        @test_throws ArgumentError OpenBLAS32MixedLUFactorization(refine_update = :bogus)
+        @test OpenBLAS32MixedLUFactorization().refine == 0
+        @test OpenBLAS32MixedLUFactorization().refine_update === :standard
+    end
+
+    @testset "Shared loop: guard and update rules" begin
+        A = [2.0 0.0; 0.0 2.0]
+        b = [1.0, 1.0]
+        for rule in (:standard, :linesearch)
+            update = LinearSolve._update_rule(rule)
+            bufs() = (zeros(2), zeros(2), zeros(2))
+
+            # A NaN correction must leave the solution untouched
+            u = [0.4, 0.4]
+            info = LinearSolve._refine!(
+                NaNCorrection(), u, A, b, bufs(), update; maxiters = 3
+            )
+            @test u == [0.4, 0.4]
+            @test info.iters == 0
+
+            # An exact correction reaches the solution in one step and stops
+            u = [0.4, 0.4]
+            info = LinearSolve._refine!(
+                ExactCorrection(A), u, A, b, bufs(), update; maxiters = 5, tol = 1.0e-12
+            )
+            @test u ≈ [0.5, 0.5]
+            @test info.converged
+            @test info.iters == 1
+        end
+        @test_throws ArgumentError LinearSolve._update_rule(:bogus)
+
+        # Each column of a matrix right-hand side gets its own line-search α, so a column
+        # of the candidate matches the candidate for that column alone
+        Am = randn(4, 4)
+        dm, um, rm = randn(4, 3), randn(4, 3), randn(4, 3)
+        rm[:, 2] .*= 1.0e6
+        cm = LinearSolve._candidate!(
+            copy(dm), similar(dm), um, rm, Am, LinearSolve.LineSearchUpdate()
+        )
+        for j in 1:3
+            cj = LinearSolve._candidate!(
+                dm[:, j], zeros(4), um[:, j], rm[:, j], Am, LinearSolve.LineSearchUpdate()
+            )
+            @test cm[:, j] ≈ cj
+        end
+    end
+
+    for Alg in backends
+        @testset "$(nameof(Alg))" begin
+            n = 40
+            Random.seed!(42)
+            A = illcond(Float64, n)
+            b = randn(n)
+            B = randn(n, 3)
+
+            @testset "vector RHS, :standard" begin
+                x0 = solve(LinearProblem(A, b), Alg(refine = 0)).u
+                x5 = solve(LinearProblem(A, b), Alg(refine = 5)).u
+                @test backward_err(A, x0, b) > 1.0e-10   # unrefined is F32-accurate only
+                @test backward_err(A, x5, b) < 1.0e-14
+            end
+
+            @testset "matrix RHS" begin
+                X0 = solve(LinearProblem(A, B), Alg(refine = 0)).u
+                X5 = solve(LinearProblem(A, B), Alg(refine = 5)).u
+                @test backward_err(A, X0, B) > 1.0e-10
+                @test backward_err(A, X5, B) < 1.0e-14
+            end
+
+            @testset ":linesearch" begin
+                x = solve(
+                    LinearProblem(A, b), Alg(refine = 5, refine_update = :linesearch)
+                ).u
+                @test all(isfinite, x)
+                @test backward_err(A, x, b) < 1.0e-14
+            end
+
+            @testset "refine = 0 adds nothing" begin
+                # The default constructor and an explicit refine = 0 are identical, and
+                # allocate no refinement buffers.
+                x_default = solve(LinearProblem(A, b), Alg()).u
+                x_zero = solve(LinearProblem(A, b), Alg(refine = 0)).u
+                @test x_default == x_zero
+                @test last(init(LinearProblem(A, b), Alg()).cacheval) == ()
+
+                # It is the plain Float32 solve
+                Aw = randn(n, n) + 10I
+                bw = randn(n)
+                x32 = Float64.(lu(Float32.(Aw)) \ Float32.(bw))
+                @test solve(LinearProblem(Aw, bw), Alg()).u ≈ x32 rtol = 1.0e-5
+            end
+
+            @testset "cond = 1e9: the residual is never worse" begin
+                # The Float32 factors are useless here, so refinement cannot converge,
+                # but it must not make the residual larger.
+                Ah = illcond(Float64, n, 9)
+                bh = randn(n)
+                x0 = solve(LinearProblem(Ah, bh), Alg(refine = 0)).u
+                for update in (:standard, :linesearch)
+                    x = solve(
+                        LinearProblem(Ah, bh), Alg(refine = 10, refine_update = update)
+                    ).u
+                    @test norm(Ah * x - bh) <= norm(Ah * x0 - bh)
+                end
+            end
+
+            if Alg in (
+                    MKL32MixedLUFactorization, OpenBLAS32MixedLUFactorization,
+                    AppleAccelerate32MixedLUFactorization,
+                )
+                @testset "refinement adds no allocations to a cached solve" begin
+                    @test cached_solve_allocs(Alg(refine = 3), A, b) <=
+                        cached_solve_allocs(Alg(refine = 0), A, b)
+                end
+            end
+
+            @testset "complex" begin
+                Ac = illcond(ComplexF64, n)
+                bc = randn(ComplexF64, n)
+                x0 = solve(LinearProblem(Ac, bc), Alg(refine = 0)).u
+                x5 = solve(LinearProblem(Ac, bc), Alg(refine = 5)).u
+                @test backward_err(Ac, x5, bc) < 1.0e-14
+                @test backward_err(Ac, x5, bc) < backward_err(Ac, x0, bc)
+                x5l = solve(
+                    LinearProblem(Ac, bc), Alg(refine = 5, refine_update = :linesearch)
+                ).u
+                @test all(isfinite, x5l)
+                @test backward_err(Ac, x5l, bc) < 1.0e-14
+            end
+
+            @testset "cache reuse" begin
+                cache = init(LinearProblem(A, b), Alg(refine = 5))
+                @test backward_err(A, solve!(cache).u, b) < 1.0e-14
+                b2 = randn(n)
+                cache.b = b2
+                @test backward_err(A, solve!(cache).u, b2) < 1.0e-14
+                A2 = illcond(Float64, n)
+                cache.A = A2
+                cache.b = b
+                @test backward_err(A2, solve!(cache).u, b) < 1.0e-14
+            end
+
+            @testset "steps are reported and refinement stops at roundoff" begin
+                @test solve(LinearProblem(A, b), Alg()).iters == 0
+                # A well-conditioned matrix reaches roundoff in a few steps, so most of
+                # the allowed steps are skipped
+                Aw = illcond(Float64, n, 2)
+                sol = solve(LinearProblem(Aw, b), Alg(refine = 20))
+                @test 1 <= sol.iters <= 4
+                @test backward_err(Aw, sol.u, b) < 1.0e-14
+
+                # The cached norm of A, used by the stopping test, follows a new matrix
+                cache = init(LinearProblem(Aw, b), Alg(refine = 20))
+                solve!(cache)
+                cache.A = 1000 .* Aw
+                sol = solve!(cache)
+                @test backward_err(1000 .* Aw, sol.u, b) < 1.0e-14
+                @test sol.iters <= 4
+            end
+        end
+    end
 end

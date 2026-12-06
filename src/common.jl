@@ -582,15 +582,25 @@ function __init_u0_from_Ab(A, b::AbstractMatrix)
     return u0
 end
 __init_u0_from_Ab(::SMatrix{S1, S2}, b) where {S1, S2} = zeros(SVector{S2, eltype(b)})
+__init_u0_from_Ab(::MMatrix{S1, S2}, b) where {S1, S2} = zeros(MVector{S2, eltype(b)})
+__init_u0_from_Ab(::SMatrix{S1, S2}, b::MVector) where {S1, S2} = zeros(MVector{S2, eltype(b)})
+__init_u0_from_Ab(::MMatrix{S1, S2}, b::SVector) where {S1, S2} = zeros(SVector{S2, eltype(b)})
 function __init_u0_from_Ab(::SMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
+    return _init_static_mat_u0(Val(S2), b)
+end
+function __init_u0_from_Ab(::MMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
+    return _init_static_mat_u0(Val(S2), b)
+end
+function _init_static_mat_u0(::Val{S2}, b::AbstractMatrix) where {S2}
     u0 = similar(b, S2, size(b, 2))
     fill!(u0, false)
     return u0
 end
-function __init_u0_from_Ab(
-        ::SMatrix{S1, S2}, ::SMatrix{S1b, S2b, Tb}
-    ) where {S1, S2, S1b, S2b, Tb}
+function _init_static_mat_u0(::Val{S2}, ::SMatrix{S1b, S2b, Tb}) where {S2, S1b, S2b, Tb}
     return zeros(SMatrix{S2, S2b, Tb})
+end
+function _init_static_mat_u0(::Val{S2}, ::MMatrix{S1b, S2b, Tb}) where {S2, S1b, S2b, Tb}
+    return zeros(MMatrix{S2, S2b, Tb})
 end
 
 """
@@ -1027,16 +1037,137 @@ end
 
 # Special Case for StaticArrays
 const StaticLinearProblem = LinearProblem{
-    uType, iip, <:SMatrix,
-    <:Union{<:SMatrix, <:SVector},
+    uType, iip, <:Union{<:SMatrix, <:MMatrix},
+    <:Union{<:SMatrix, <:SVector, <:MMatrix, <:MVector},
 } where {uType, iip}
 
 function SciMLBase.solve(prob::StaticLinearProblem, args...; kwargs...)
     return SciMLBase.solve(prob, nothing, args...; kwargs...)
 end
 
+@inline __static_formula_scale_ok(x, n) = true
+
+@inline function __static_formula_scale_ok(x::T, n) where {T <: Union{Float16, Float32, Float64}}
+    # Each term in the determinant and numerator contains n factors. Bound
+    # nonzero factors away from underflow and leave headroom for the sums.
+    lo = ldexp(one(T), cld(exponent(floatmin(T)), n))
+    hi = ldexp(one(T), fld(exponent(floatmax(T)), n) - 2)
+    return iszero(x) || lo <= abs(x) <= hi
+end
+
+@inline function __static_formula_scale_ok(x::Complex, n)
+    return __static_formula_scale_ok(real(x), n) && __static_formula_scale_ok(imag(x), n)
+end
+
+__static_retry_eltype(::Type{T}) where {T} = T
+__static_retry_eltype(::Type{T}) where {T <: Union{Float16, Float32, Float64}} = Rational{BigInt}
+__static_retry_eltype(::Type{<:Rational}) = Rational{BigInt}
+__static_retry_eltype(::Type{Complex{T}}) where {T} = Complex{__static_retry_eltype(T)}
+
+__static_residual_abs(x) = abs(x)
+__static_residual_abs(x::Complex) = abs(real(x)) + abs(imag(x))
+
+function __static_scaled_residual_ok(A, b, u, tol)
+    # Check each row and RHS against the magnitude of its own terms. A large
+    # unrelated row or column must not hide a lost contribution to the solve.
+    for j in axes(b, 2), i in axes(A, 1)
+        r = b[i, j]
+        scale = __static_residual_abs(r)
+        for k in axes(A, 2)
+            term = A[i, k] * u[k, j]
+            r -= term
+            scale += __static_residual_abs(term)
+        end
+        isfinite(r) && isfinite(scale) && __static_residual_abs(r) <= tol * scale || return false
+    end
+    return true
+end
+
+__static_rounding_ok(x, y, tol) = abs(x - y) <= tol * abs(x)
+function __static_rounding_ok(x::Complex, y::Complex, tol)
+    return __static_rounding_ok(real(x), real(y), tol) &&
+        __static_rounding_ok(imag(x), imag(y), tol)
+end
+
+@noinline function __static_retry_ldiv(A, b, u, require_exact = false)
+    T = promote_type(eltype(A), eltype(b), eltype(u))
+    W = __static_retry_eltype(T)
+    require_exact && W === T && return u, ReturnCode.APosterioriSafetyFailure
+    # Exact promotion on the exceptional IEEE path protects both the pivot
+    # reciprocal and LU updates across the full input exponent range.
+    Aw, bw = W === T ? (A, b) : (Matrix{W}(A), Array{W}(b))
+    F = lu(Aw, RowMaximum(); check = false)
+    LinearAlgebra.issuccess(F) || return u, ReturnCode.Failure
+
+    x = F \ bw
+    u = try
+        convert(typeof(u), x)
+    catch err
+        (err isa InexactError || err isa OverflowError) || rethrow()
+        return u, ReturnCode.APosterioriSafetyFailure
+    end
+    all(isfinite, u) || return u, ReturnCode.APosterioriSafetyFailure
+    R = real(eltype(u))
+    tol = convert(real(W), applicable(eps, R) ? 8 * eps(R) : zero(R))
+    uw = W === T ? u : Array{W}(u)
+    if W !== T && !all(((x, y),) -> __static_rounding_ok(x, y, tol), zip(x, uw))
+        return u, ReturnCode.APosterioriSafetyFailure
+    end
+    ok = __static_scaled_residual_ok(Aw, bw, uw, tol)
+    return u, ok ? ReturnCode.Success : ReturnCode.APosterioriSafetyFailure
+end
+
+@inline function __static_formula_cancellation_ok(A, b, u, n)
+    n <= 1 && return true
+    # Column maxima bound the products in Cramer's rule, up to n! terms.
+    # Retry when either the determinant or a numerator is small relative to
+    # its product bound, even if the computed solution has a small residual.
+    scales = ntuple(j -> maximum(abs, A[:, j]), n)
+    ratio = abs(LinearAlgebra.det(A)) / prod(scales)
+    isfinite(ratio) && ratio >= 1 / 32 || return false
+    for j in axes(b, 2)
+        rhs_scale = maximum(abs, b[:, j])
+        iszero(rhs_scale) && continue
+        for i in axes(A, 2)
+            abs(u[i, j]) * scales[i] * ratio >= rhs_scale / 32 || return false
+        end
+    end
+    return true
+end
+
+@inline function __static_small_ldiv(A, b)
+    n = size(A, 1)
+    size(b, 1) == n || throw(DimensionMismatch("right-hand side must have $n rows"))
+    Aw, bw, _ = __promote_int_arrays(A, b, nothing)
+    if n == 1 && iszero(Aw[1])
+        retcode = all(isfinite, bw) ? ReturnCode.Failure : ReturnCode.APosterioriSafetyFailure
+        return zero(bw) / oneunit(eltype(Aw)), retcode
+    end
+
+    # For scalars, apply a range check to division as well as multiplication.
+    scale_ok = x -> __static_formula_scale_ok(x, max(n, 2))
+    rounded_inputs = (A !== Aw && A != Aw) || (b !== bw && b != bw)
+    bounded_rational = any(T -> T <: Rational && T !== Rational{BigInt}, (real(eltype(Aw)), real(eltype(bw))))
+    if rounded_inputs || bounded_rational || !all(scale_ok, Aw) || !all(scale_ok, bw)
+        u = zero(bw) / oneunit(eltype(Aw))
+        all(isfinite, A) && all(isfinite, b) || return u, ReturnCode.APosterioriSafetyFailure
+        return __static_retry_ldiv(A, b, u, rounded_inputs)
+    end
+
+    u = Aw \ bw
+    R = real(eltype(u))
+    tol = applicable(eps, R) ? 8 * eps(R) : zero(R)
+    if all(isfinite, u) && __static_scaled_residual_ok(Aw, bw, u, tol) &&
+            __static_formula_cancellation_ok(Aw, bw, u, n)
+        return u, ReturnCode.Success
+    end
+
+    all(isfinite, A) && all(isfinite, b) || return u, ReturnCode.APosterioriSafetyFailure
+    return __static_retry_ldiv(A, b, u)
+end
+
 """
-    __static_default_ldiv(A, b)
+    __static_default_ldiv(A, b) -> (u, retcode)
 
 Solve for the static-array default algorithm. For square `A`, singular input is
 rescued with an SVD least-squares solve (min-norm pseudo-solution), mirroring
@@ -1044,39 +1175,32 @@ the dense default's LU -> pivoted-QR `safetyfallback`. SVD is used instead of
 QR because `qr(::SMatrix) \\ b` least-squares is not defined in StaticArrays
 (see `defaultalg(::SMatrix)`).
 """
-function __static_default_ldiv(A::SMatrix{N, N}, b) where {N}
-    # StaticArrays' square `\` uses direct inverse formulas for N <= 3 (never
-    # throws; singular input silently yields Inf/NaN) and `lu(A) \ b` with
-    # `check = true` (throws SingularException) for larger sizes. Keep `A \ b`
-    # for N <= 3 so nonsingular results stay bit-identical to `\`; for larger
-    # sizes `lu(A, check = false) \ b` is the same computation as `A \ b`
-    # without the throw.
+function __static_default_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
+    # Small StaticArrays solves use direct formulas. Larger solves use LU
+    # directly so a singular factorization can fall through to SVD.
     if N <= 3
-        # Fully inlined: StaticArrays' small-size formulas have
-        # inlining-context-dependent FMA contraction, so results may differ
-        # from a bare `A \ b` in the last bit.
-        u = A \ b
-        # Only rescue on factorization failure: a nonsingular `A` with
-        # non-finite `u` (e.g. non-finite `b`) returns `u` as-is, matching the
-        # dense LU behavior.
-        if all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
-            return u
-        end
+        u, retcode = __static_small_ldiv(A, b)
+        retcode !== ReturnCode.Failure && return u, retcode
+        # A zero scalar has the zero minimum-norm solution, including for batches.
+        N == 1 && return u, ReturnCode.Success
+        # An unscaled SVD can itself overflow or underflow on these inputs.
+        scale_ok = x -> __static_formula_scale_ok(x, N)
+        all(scale_ok, A) && all(scale_ok, b) || return u, retcode
+        u = svd(A) \ b
+        return u, all(isfinite, u) ? ReturnCode.Success : ReturnCode.APosterioriSafetyFailure
     else
         F = lu(A, check = false)
         if LinearAlgebra.issuccess(F)
-            return F \ b
+            return F \ b, ReturnCode.Success
         end
     end
-    return svd(A) \ b
+    return svd(A) \ b, ReturnCode.Success
 end
-__static_default_ldiv(A, b) = A \ b
+__static_default_ldiv(A, b) = (A \ b, ReturnCode.Success)
 
-function __static_gesv_ldiv(A::SMatrix{N, N}, b) where {N}
+function __static_gesv_ldiv(A::Union{SMatrix{N, N}, MMatrix{N, N}}, b) where {N}
     if N <= 3
-        u = A \ b
-        ok = all(isfinite, u) || LinearAlgebra.issuccess(lu(A, check = false))
-        return u, ok
+        return __static_small_ldiv(A, b)
     else
         F = lu(A, check = false)
         ok = LinearAlgebra.issuccess(F)
@@ -1085,7 +1209,7 @@ function __static_gesv_ldiv(A::SMatrix{N, N}, b) where {N}
         # promoted eltype to keep the return type-stable; the caller replaces
         # `u` on failure.
         u = ok ? F \ b : zero(b) / oneunit(eltype(A))
-        return u, ok
+        return u, ok ? ReturnCode.Success : ReturnCode.Failure
     end
 end
 function __static_gesv_ldiv(A, b)
@@ -1096,9 +1220,14 @@ function SciMLBase.solve(
         prob::StaticLinearProblem,
         alg::Nothing, args...; kwargs...
     )
-    u = __static_default_ldiv(prob.A, prob.b)
+    u, retcode = __static_default_ldiv(prob.A, prob.b)
+    if prob.A isa MMatrix && retcode === ReturnCode.Success &&
+            prob.u0 isa AbstractArray{eltype(u)} && ArrayInterface.can_setindex(typeof(prob.u0)) &&
+            axes(prob.u0) == axes(u)
+        u = copyto!(prob.u0, u)
+    end
     return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing; retcode = ReturnCode.Success
+        alg, u, nothing, nothing; retcode
     )
 end
 
@@ -1108,7 +1237,10 @@ function SciMLBase.solve(
     )
     if alg === nothing || alg isa DirectLdiv!
         u = prob.A \ prob.b
-    elseif alg isa LUFactorization
+    elseif alg isa LUFactorization && (
+            (prob.A isa SMatrix && prob.b isa Union{SMatrix, SVector}) ||
+                (alg.pivot isa RowMaximum && !alg.residualsafety)
+        )
         F = lu(prob.A, check = false)
         if !LinearAlgebra.issuccess(F)
             # Match dense `LUFactorization` on singular input: report Failure
@@ -1123,17 +1255,16 @@ function SciMLBase.solve(
         # The static analog of the dense `gesv` driver: a one-shot
         # factorize-and-solve whose singular failures are reported through the
         # return code — no SVD rescue (that is the default algorithm's
-        # behavior, which gesv semantics do not include). Uses the direct
-        # small-size formulas, so this is the fastest explicit static
-        # algorithm at small N.
-        u, gesv_ok = __static_gesv_ldiv(prob.A, prob.b)
-        if !gesv_ok
+        # behavior, which gesv semantics do not include). Small systems use
+        # the direct formula when it passes the numerical checks.
+        u, retcode = __static_gesv_ldiv(prob.A, prob.b)
+        if retcode !== ReturnCode.Success
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
             return SciMLBase.build_linear_solution(
-                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, u, nothing, nothing; retcode
             )
         end
-    elseif alg isa QRFactorization
+    elseif alg isa QRFactorization && prob.A isa SMatrix
         u = qr(prob.A) \ prob.b
     elseif alg isa CholeskyFactorization
         u = cholesky(prob.A) \ prob.b

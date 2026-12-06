@@ -300,6 +300,15 @@ This is the one place that decides how an adjoint solve is carried out, so the p
 """
 function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
+    if _is_direct_ldiv(alg)
+        # The reverse-mode rules take a vector, so a singular `adjoint(A)` throws here
+        # rather than handing the pullback a meaningless one.
+        T = promote_type(eltype(A), eltype(b))
+        x = similar(b, T, (size(A, 1), Base.tail(size(b))...))
+        info = _direct_adjoint_ldiv!(x, A, b)
+        info === nothing || throw(LinearAlgebra.SingularException(info))
+        return x
+    end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached
 

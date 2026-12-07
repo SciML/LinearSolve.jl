@@ -245,7 +245,7 @@ end
 function _gmres_start!(l::BatchedLayout, z, V, r₀)
     β = _norm2(l.batch(r₀), 1)
     z[1] .= vec(β)
-    V[1] .= vec(l.batch(r₀) ./ β)
+    l.batch(V[1]) .= l.batch(r₀) ./ β
     return nothing
 end
 
@@ -257,8 +257,11 @@ function _gmres_orth_step!(::ScalarLayout, R, k::Int, V, i::Int, q)
 end
 
 function _gmres_orth_step!(l::BatchedLayout, R, k::Int, V, i::Int, q)
-    sum!(R[k]', l.batch(V[i]) .* l.batch(q))
-    q .-= vec(R[k]' .* l.batch(V[i]))
+    Vb = l.batch(V[i])
+    qb = l.batch(q)
+    fill!(R[k], zero(eltype(R[k])))
+    Base.mapreducedim!(identity, +, R[k]', Broadcast.instantiate(Broadcast.broadcasted(*, Vb, qb)))
+    qb .-= R[k]' .* Vb
     return nothing
 end
 
@@ -324,7 +327,7 @@ function _gmres_next_v!(::ScalarLayout, V, z, q, Hbis, ζₖ₊₁, k::Int)
 end
 
 function _gmres_next_v!(l::BatchedLayout, V, z, q, Hbis, ζₖ₊₁, k::Int)
-    V[k + 1] .= vec(l.batch(q) ./ Hbis')
+    l.batch(V[k + 1]) .= l.batch(q) ./ Hbis'
     z[k + 1] .= ζₖ₊₁
     return nothing
 end
@@ -368,7 +371,7 @@ function _gmres_add_correction!(::ScalarLayout, xr, V, y, i::Int)
 end
 
 function _gmres_add_correction!(l::BatchedLayout, xr, V, y, i::Int)
-    xr .+= vec(l.batch(V[i]) .* y[i]')
+    l.batch(xr) .+= l.batch(V[i]) .* y[i]'
     return nothing
 end
 

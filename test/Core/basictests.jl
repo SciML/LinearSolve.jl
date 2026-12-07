@@ -782,6 +782,23 @@ end
         end
     end
 
+    @testset "Simple GMRES blocked layout allocations" begin
+        bs, nblk = 8, 500
+        Random.seed!(1)
+        Ab = blockdiag([sparse(randn(bs, bs) + 6I) for _ in 1:nblk]...)
+        bb = rand(bs * nblk)
+        kw = (; abstol = 1.0e-10, reltol = 1.0e-10, maxiters = 1000)
+        cacheb = init(LinearProblem(Ab, copy(bb)), SimpleGMRES(; blocksize = bs); kw...)
+        ub = copy(solve!(cacheb).u)
+        @test ub ≈ solve(LinearProblem(Ab, bb), SimpleGMRES(); kw...).u rtol = 1.0e-8
+        @test norm(Ab * ub - bb) < 1.0e-8 * norm(bb)
+
+        cacheb.b = bb
+        solve!(cacheb)
+        cacheb.b = bb
+        @test (@allocated solve!(cacheb)) < 1_000_000
+    end
+
     # The Arnoldi loop builds its Krylov space from `Pl \ (b - Ax)`, so the
     # starting residual has to be preconditioned the same way. `_init_cacheval`
     # applied `Pl` instead of `Pl \ `, which seeded the first pass with the wrong

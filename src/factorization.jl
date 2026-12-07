@@ -1029,8 +1029,48 @@ end
 # `QRFactorization` factors a dense `Matrix` copy of them.
 const _QR_DENSE_COPY_TYPES = Union{Tridiagonal, SymTridiagonal, Bidiagonal}
 
+# QR of an `M × N` `SMatrix` `A`, as `StaticArrays.QR` has no `\`. Without pivoting, `fact`
+# factorizes `A'` for a wide `A`, which gives the minimum-norm solution. With pivoting it is
+# the dense factorization, which truncates the rank.
+struct StaticQR{M, N, F}
+    fact::F
+end
+
+function _static_qr(A::SMatrix{M, N}, pivot) where {M, N}
+    fact = pivot isa NoPivot ? qr(M < N ? A' : A, pivot) : qr(Matrix(A), pivot)
+    return StaticQR{M, N, typeof(fact)}(fact)
+end
+
+function Base.:\(F::StaticQR{M, N}, b::AbstractVecOrMat) where {M, N}
+    (; Q, R) = F.fact
+    return M < N ? Q * (LowerTriangular(R') \ b) : UpperTriangular(R) \ (Q' * b)
+end
+function Base.:\(F::StaticQR{M, N, <:LinearAlgebra.QRPivoted}, b::AbstractVector) where {M, N}
+    return SVector{N}(F.fact \ Vector(b))
+end
+function Base.:\(F::StaticQR{M, N, <:LinearAlgebra.QRPivoted}, b::AbstractMatrix) where {M, N}
+    return F.fact \ Matrix(b)
+end
+function Base.:\(F::StaticQR{M, N, <:LinearAlgebra.QRPivoted}, b::SMatrix{M, K}) where {M, N, K}
+    return SMatrix{N, K}(F.fact \ Matrix(b))
+end
+
+LinearAlgebra.ldiv!(x::AbstractVecOrMat, F::StaticQR, b::AbstractVecOrMat) =
+    copyto!(x, F \ b)
+
+function LinearAlgebra.issuccess(F::StaticQR)
+    d = LinearAlgebra.diag(F.fact.R)
+    any(iszero, d) && return false
+    eltype(d) <: BLASELTYPES || return true
+    # The relative threshold of `_qr_rank_deficient`
+    dmin, dmax = extrema(abs, d)
+    return dmin > length(d) * eps(real(eltype(d))) * dmax
+end
+LinearAlgebra.issuccess(::StaticQR{M, N, <:LinearAlgebra.QRPivoted}) where {M, N} = true
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
+    A isa SMatrix && return _static_qr(A, alg.pivot)
     if ArrayInterface.can_setindex(typeof(A))
         # Sparse CSC (SPQR) does not accept a pivoting strategy, and CUDA's
         # `qr` does not accept extra args either. Use the no-arg `qr(A)`
@@ -1069,6 +1109,7 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     A_ = convert(AbstractMatrix, A)
+    A_ isa SMatrix && return _static_qr(A_, alg.pivot)
     # Matches the wide GPU branch of `do_factorization`: the slot has to be typed for
     # what will be stored in it, not for a plain `QR`.
     if A_ isa GPUArraysCore.AnyGPUArray && !is_cusparse(A_) && is_underdetermined(A_)
@@ -2365,7 +2406,10 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.bunchkaufman_instance(convert(AbstractMatrix, A))
+    A_ = convert(AbstractMatrix, A)
+    # `bunchkaufman_instance` factorizes an `SMatrix`, and `A` need not be symmetric
+    A_ isa SMatrix && (A_ = Matrix{eltype(A_)}(undef, 0, 0))
+    return ArrayInterface.bunchkaufman_instance(A_)
 end
 
 function SciMLBase.solve!(
@@ -2379,7 +2423,12 @@ function SciMLBase.solve!(
         cache.cacheval = fact
         cache.isfresh = false
     end
-    y = ldiv!(cache.u, @get_cacheval(cache, :NormalBunchKaufmanFactorization), A' * cache.b)
+    if A isa SMatrix
+        cache.u = @get_cacheval(cache, :NormalBunchKaufmanFactorization) \ (A' * cache.b)
+        y = cache.u
+    else
+        y = ldiv!(cache.u, @get_cacheval(cache, :NormalBunchKaufmanFactorization), A' * cache.b)
+    end
     return SciMLBase.build_linear_solution(
         alg, y, nothing, nothing;
         retcode = ReturnCode.Success

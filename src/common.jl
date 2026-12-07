@@ -1134,7 +1134,14 @@ function SciMLBase.solve(
             )
         end
     elseif alg isa QRFactorization
-        u = qr(prob.A) \ prob.b
+        F = _static_qr(prob.A, alg.pivot)
+        if !LinearAlgebra.issuccess(F)
+            u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
+            return SciMLBase.build_linear_solution(
+                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+            )
+        end
+        u = F \ prob.b
     elseif alg isa CholeskyFactorization
         u = cholesky(prob.A) \ prob.b
     elseif alg isa NormalCholeskyFactorization

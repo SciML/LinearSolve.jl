@@ -255,6 +255,15 @@ end
             sol = solve!(cache)
             @test sol.retcode == ReturnCode.Failure
             @test cudss_ext.matching_enabled(cache.cacheval)
+
+            # Matching already on is redone too: its scalings may be stale.
+            cache = init(LinearProblem(dA, CuVector(b_nan)), LUFactorization())
+            matched = cache.cacheval
+            @test cudss_ext.matching_enabled(matched)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Failure
+            @test cache.cacheval !== matched
+            @test cudss_ext.matching_enabled(cache.cacheval)
         end
     end
 end

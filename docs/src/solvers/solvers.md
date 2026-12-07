@@ -120,8 +120,8 @@ improvements for sparse systems on CUDA-capable GPUs and are particularly effect
 for large sparse matrices that can benefit from GPU parallelization. `CUDSS` is more
 for `Float32` while `CUSOLVERRFFactorization` is for `Float64`. On the cuDSS path,
 matching is turned on for matrices with a mostly zero diagonal, and a non-finite
-solution is never returned as `Success`: it is retried once with matching when the
-factorization had none, and otherwise returned as `ReturnCode.Failure`.
+solution is never returned as `Success`: it is retried once from a fresh matched
+analysis (uniform batches excepted), and otherwise returned as `ReturnCode.Failure`.
 
 While these sparse factorizations are based on implementations in other languages,
 and therefore constrained to standard number types (`Float64`,  `Float32` and

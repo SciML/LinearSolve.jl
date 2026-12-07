@@ -59,8 +59,10 @@ end
 
 LinearSolve._checks_lu_finiteness(::CudssSolver) = true
 
+# Also when matching is already on: a reused analysis keeps matching scalings computed
+# from earlier values, and those can fail on new ones.
 function LinearSolve._retry_lu!(cache, F::CudssSolver, A::CuSparseMatrixCSR)
-    (is_batch(A) || matching_enabled(F)) && return false
+    is_batch(A) && return false
     G = lu!(lu_analysis(A, true), A)
     cache.cacheval = G
     LinearSolve._ldiv!(cache.u, G, cache.b)

@@ -57,43 +57,53 @@ end
     @test !LinearSolve._cudss_auto_matching(0, 0)
 end
 
-# A matrix whose "factorization" returns NaN until it is redone with matching, which
-# is how cuDSS behaves on `saddle`. `can_match = false` models a retry that is not
-# possible (matching already on), `starts_matched = true` a backend that is fine, and
-# `scratch_matches = true` a from-scratch factorization that matches up front, as the
-# cuDSS one does for a mostly zero diagonal.
+# A matrix whose "factorization" returns NaN until it is redone from scratch with
+# matching, which is how cuDSS behaves on `saddle`. The mock's retry follows the cuDSS
+# extension's rule: a single system is always refactored once from a fresh matched
+# analysis of the current values. `can_retry = false` models a uniform batch, which is
+# not retried; `starts_matched = true` a backend that is fine; `scratch_matches = true`
+# a from-scratch factorization that matches up front, as the cuDSS one does for a mostly
+# zero diagonal; `stale = true` a factorization that is matched and still solves to NaN,
+# as one reusing matching scalings computed from earlier values can.
 struct NaNUntilMatched <: AbstractMatrix{Float64}
     A::Matrix{Float64}
-    can_match::Bool
+    can_retry::Bool
     starts_matched::Bool
     scratch_matches::Bool
+    stale::Bool
 end
-NaNUntilMatched(A, can_match, starts_matched) = NaNUntilMatched(A, can_match, starts_matched, false)
+function NaNUntilMatched(A, can_retry, starts_matched, scratch_matches = false)
+    return NaNUntilMatched(A, can_retry, starts_matched, scratch_matches, false)
+end
 Base.size(M::NaNUntilMatched) = size(M.A)
 Base.getindex(M::NaNUntilMatched, i::Int, j::Int) = M.A[i, j]
-Base.copy(M::NaNUntilMatched) = NaNUntilMatched(copy(M.A), M.can_match, M.starts_matched, M.scratch_matches)
+function Base.copy(M::NaNUntilMatched)
+    return NaNUntilMatched(copy(M.A), M.can_retry, M.starts_matched, M.scratch_matches, M.stale)
+end
 
 mutable struct MatchingMockLU
     F::LU{Float64, Matrix{Float64}, Vector{Int}}
     matched::Bool
+    finite::Bool
     retries::Int
 end
-mock_lu(M::NaNUntilMatched) = MatchingMockLU(lu(M.A), M.starts_matched, 0)
+mock_lu(M::NaNUntilMatched) = MatchingMockLU(lu(M.A), M.starts_matched, M.starts_matched && !M.stale, 0)
 LinearSolve.ArrayInterface.lu_instance(M::NaNUntilMatched) = mock_lu(M)
 LinearAlgebra.lu(M::NaNUntilMatched; check = false) = mock_lu(M)
 LinearAlgebra.lu(M::NaNUntilMatched, ::LinearAlgebra.PivotingStrategy; check = false) = mock_lu(M)
 LinearAlgebra.lu!(M::NaNUntilMatched, ::LinearAlgebra.PivotingStrategy; check = false) = mock_lu(M)
 function LinearSolve._lu_from_scratch(M::NaNUntilMatched)
-    return MatchingMockLU(lu(M.A), M.starts_matched || M.scratch_matches, 0)
+    matched = M.starts_matched || M.scratch_matches
+    return MatchingMockLU(lu(M.A), matched, matched && !M.stale, 0)
 end
 function LinearAlgebra.ldiv!(x::AbstractVector, F::MatchingMockLU, b::AbstractVector)
-    return F.matched ? ldiv!(x, F.F, b) : fill!(x, NaN)
+    return F.finite ? ldiv!(x, F.F, b) : fill!(x, NaN)
 end
 
 LinearSolve._checks_lu_finiteness(::MatchingMockLU) = true
 function LinearSolve._retry_lu!(cache, F::MatchingMockLU, A::NaNUntilMatched)
-    A.can_match || return false
-    F.matched = true
+    A.can_retry || return false
+    F.matched = F.finite = true
     F.retries += 1
     ldiv!(cache.u, F, cache.b)
     return true
@@ -125,10 +135,35 @@ end
         @test cache.cacheval.retries == 1
     end
 
+    # Matching scalings depend on the values they were computed from; reused after the
+    # values change they can solve to NaN. Matching being on is no reason not to redo it.
+    @testset "a matched factorization that solves to NaN is redone once" begin
+        cache = init(LinearProblem(NaNUntilMatched(A0, true, true, false, true), b), LUFactorization())
+        @test cache.cacheval.matched
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ A0 \ b
+        @test cache.cacheval.retries == 1
+    end
+
     @testset "NaN and no retry possible: Failure, never Success" begin
         cache = init(LinearProblem(NaNUntilMatched(A0, false, false), b), LUFactorization())
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Failure
+    end
+
+    # With `b` aliased to `u`, the first solve overwrites `b` with NaN, so the retry
+    # cannot recover the system; it has to end in Failure, not a wrong Success.
+    @testset "b aliased to u: Failure, never Success" begin
+        bu = copy(b)
+        cache = init(
+            LinearProblem(NaNUntilMatched(A0, true, false), bu; u0 = bu),
+            LUFactorization(); alias = LinearAliasSpecifier(alias_b = true)
+        )
+        @test cache.u === cache.b
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Failure
+        @test cache.cacheval.retries == 1
     end
 
     # Without symbolic reuse every factorization starts from scratch; it has to pick up

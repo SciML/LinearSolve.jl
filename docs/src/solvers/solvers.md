@@ -43,7 +43,7 @@ A non-square `A` is solved in the least-squares (tall `A`) or minimum-norm
 than a column-pivoted QR, and automatically re-solves with
 `QRFactorization(ColumnNorm())` when the factorization shows that `A` is
 rank-deficient — an unpivoted QR cannot solve a rank-deficient system, and would
-otherwise return either all zeros with `ReturnCode.Failure` or an overflowing
+otherwise return either all zeros with `ReturnCode.Singular` or an overflowing
 solution. The wide case always uses the column-pivoted QR.
 
 If you select an algorithm explicitly, pick one that can handle a rank-deficient
@@ -51,7 +51,7 @@ If you select an algorithm explicitly, pick one that can handle a rank-deficient
 the same rank truncation LAPACK's `xGELSY` and hence `A \ b` uses),
 `SVDFactorization()` (slowest, most robust), or the least-squares Krylov methods
 `KrylovJL_LSMR()` (tall) and `KrylovJL_CRAIGMR()` (wide). An explicitly requested
-`QRFactorization()` reports `ReturnCode.Failure` on an exactly rank-deficient
+`QRFactorization()` reports `ReturnCode.Singular` on an exactly rank-deficient
 matrix rather than falling back.
 
 #### Mixed Precision Methods

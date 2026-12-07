@@ -71,6 +71,11 @@ function CRC.rrule(
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
+        if sensealg.linsolve === missing
+            for (u, v) in LinearSolve._rectangular_qr_cotangent(cache, cache.b, sol.u, ∂u, λ)
+                ∂A = ∂A .+ u .* adjoint(v)
+            end
+        end
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

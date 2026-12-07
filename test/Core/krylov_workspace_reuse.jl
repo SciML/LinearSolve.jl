@@ -192,6 +192,8 @@ end
 
     for (name, alg, M) in cases
         expected = M \ rhs
+        M_updated = M + I
+        expected_updated = M_updated \ rhs
         @testset "$name" begin
             bb = copy(rhs)
             sol = solve(LinearProblem(M, bb; u0 = bb), alg; solve_kwargs...)
@@ -199,33 +201,37 @@ end
             @test sol.u === bb
             @test sol.u ≈ expected rtol = 1.0e-6
 
-            for overlap in (:same, :view, :partial)
+            for overlap in (:same, :view, :disjoint, :partial, :column)
                 buf = zeros(2n)
-                b = overlap === :partial ? view(buf, 1:n) : copy(rhs)
+                b = if overlap === :column
+                    view(reshape(buf, n, 2), :, 1)
+                elseif overlap in (:disjoint, :partial)
+                    view(buf, 1:n)
+                else
+                    copy(rhs)
+                end
                 u = if overlap === :same
                     b
                 elseif overlap === :view
                     view(b, :)
+                elseif overlap in (:disjoint, :column)
+                    view(buf, (n + 1):2n)
                 else
                     view(buf, 4:(n + 3))
                 end
                 b .= rhs
                 cache = init(LinearProblem(M, b; u0 = u), alg; solve_kwargs...)
-                ws = nothing
-                for step in 1:2
-                    b .= rhs
-                    cache.A = copy(M)
-                    sol_c = solve!(cache)
-                    @test sol_c.retcode == ReturnCode.Success
-                    @test sol_c.u ≈ expected rtol = 1.0e-6
-                    if overlap !== :partial
-                        if step == 1
-                            ws = cache.cacheval
-                        else
-                            @test cache.cacheval === ws
-                        end
-                    end
-                end
+                sol_c = solve!(cache)
+                @test sol_c.retcode == ReturnCode.Success
+                @test sol_c.u ≈ expected rtol = 1.0e-6
+                ws = cache.cacheval
+
+                b .= rhs
+                cache.A = M_updated
+                sol_updated = solve!(cache)
+                @test sol_updated.retcode == ReturnCode.Success
+                @test sol_updated.u ≈ expected_updated rtol = 1.0e-6
+                @test cache.cacheval === ws
             end
         end
     end

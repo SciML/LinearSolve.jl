@@ -1160,3 +1160,21 @@ end
         @test sol_ns.u ≈ qr(Atall, NoPivot()) \ btall
     end
 end
+
+@testset "__setfield! only writes fields that can hold the value" begin
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
+    cacheval = init(LinearProblem([4.0 1.0; 1.0 3.0], [6.0, 7.0]), alg).cacheval
+    args = (cacheval, alg, cacheval.LUFactorization)
+    code = only(code_lowered(LinearSolve.__setfield!, typeof.(args))).code
+    written = Symbol[]
+    for node in code
+        Meta.isexpr(node, :call, 4) || continue
+        f = node.args[1] isa Core.SSAValue ? code[node.args[1].id] : node.args[1]
+        f isa GlobalRef && f.name === :setfield! && push!(written, node.args[3].value)
+    end
+    @test :LUFactorization in written
+    @test all(written) do name
+        hasfield(typeof(cacheval), name) &&
+            typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
+    end
+end

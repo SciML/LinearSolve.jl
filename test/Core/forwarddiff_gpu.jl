@@ -102,4 +102,15 @@ end
         @test value_error(resolved, reference) < 1.0e-12
         @test partials_error(resolved, reference) < 1.0e-12
     end
+
+    @testset "Symmetric A" begin
+        cache = init(
+            LinearProblem(Symmetric(JLArray(A)), JLArray(b)), KrylovJL_GMRES();
+            abstol = 1.0e-14, reltol = 1.0e-14
+        )
+        solution = Array(solve!(cache).u)
+        reference = solve(LinearProblem(Symmetric(A), b), LUFactorization()).u
+        @test value_error(solution, reference) < 1.0e-12
+        @test partials_error(solution, reference) < 1.0e-12
+    end
 end

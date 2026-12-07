@@ -59,15 +59,19 @@ end
 
 # A matrix whose "factorization" returns NaN until it is redone with matching, which
 # is how cuDSS behaves on `saddle`. `can_match = false` models a retry that is not
-# possible (matching already on), `starts_matched = true` a backend that is fine.
+# possible (matching already on), `starts_matched = true` a backend that is fine, and
+# `scratch_matches = true` a from-scratch factorization that matches up front, as the
+# cuDSS one does for a mostly zero diagonal.
 struct NaNUntilMatched <: AbstractMatrix{Float64}
     A::Matrix{Float64}
     can_match::Bool
     starts_matched::Bool
+    scratch_matches::Bool
 end
+NaNUntilMatched(A, can_match, starts_matched) = NaNUntilMatched(A, can_match, starts_matched, false)
 Base.size(M::NaNUntilMatched) = size(M.A)
 Base.getindex(M::NaNUntilMatched, i::Int, j::Int) = M.A[i, j]
-Base.copy(M::NaNUntilMatched) = NaNUntilMatched(copy(M.A), M.can_match, M.starts_matched)
+Base.copy(M::NaNUntilMatched) = NaNUntilMatched(copy(M.A), M.can_match, M.starts_matched, M.scratch_matches)
 
 mutable struct MatchingMockLU
     F::LU{Float64, Matrix{Float64}, Vector{Int}}
@@ -79,6 +83,9 @@ LinearSolve.ArrayInterface.lu_instance(M::NaNUntilMatched) = mock_lu(M)
 LinearAlgebra.lu(M::NaNUntilMatched; check = false) = mock_lu(M)
 LinearAlgebra.lu(M::NaNUntilMatched, ::LinearAlgebra.PivotingStrategy; check = false) = mock_lu(M)
 LinearAlgebra.lu!(M::NaNUntilMatched, ::LinearAlgebra.PivotingStrategy; check = false) = mock_lu(M)
+function LinearSolve._lu_from_scratch(M::NaNUntilMatched)
+    return MatchingMockLU(lu(M.A), M.starts_matched || M.scratch_matches, 0)
+end
 function LinearAlgebra.ldiv!(x::AbstractVector, F::MatchingMockLU, b::AbstractVector)
     return F.matched ? ldiv!(x, F.F, b) : fill!(x, NaN)
 end
@@ -123,9 +130,37 @@ end
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Failure
     end
+
+    # Without symbolic reuse every factorization starts from scratch; it has to pick up
+    # matching itself instead of solving unmatched first and retrying.
+    @testset "reuse_symbolic = false factors from scratch with matching, no retry" begin
+        cache = init(
+            LinearProblem(NaNUntilMatched(A0, true, false, true), b),
+            LUFactorization(reuse_symbolic = false);
+            alias = LinearAliasSpecifier(alias_A = false)
+        )
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ A0 \ b
+        @test cache.cacheval.matched
+        @test cache.cacheval.retries == 0
+        cache.A = NaNUntilMatched(2 * A0, true, false, true)
+        sol = solve!(cache)
+        @test sol.u ≈ (2 * A0) \ b
+        @test cache.cacheval.retries == 0
+    end
+end
+
+@testset "uniform batches are recognised by CUDSS.jl's rule" begin
+    colval = [1, 2, 1, 2]
+    @test LinearSolve._csr_nbatch(colval, rand(4)) == 1
+    @test LinearSolve._csr_nbatch(colval, rand(8)) == 2
+    @test LinearSolve._csr_nbatch(Int32[], Float64[]) == 1
 end
 
 @testset "dense CPU LU does not opt in to the finiteness check" begin
     @test !LinearSolve._checks_lu_finiteness(lu(rand(3, 3)))
     @test !LinearSolve._retry_lu!(nothing, lu(rand(3, 3)), rand(3, 3))
+    A = rand(3, 3) + 3I
+    @test LinearSolve._lu_from_scratch(A).factors ≈ lu(A).factors
 end

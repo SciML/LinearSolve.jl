@@ -818,6 +818,10 @@ const CUDSS_MATCHING_ZERO_DIAGONAL_FRACTION = 0.1
 
 _cudss_auto_matching(nzero, n) = nzero > CUDSS_MATCHING_ZERO_DIAGONAL_FRACTION * n
 
+# Matrices in a uniform cuDSS batch, by CUDSS.jl's rule: the batch shares `colval` and
+# stores its values one matrix after another in `nzval`.
+_csr_nbatch(colval, nzval) = isempty(colval) ? 1 : length(nzval) ÷ length(colval)
+
 # Number of rows of a 1-based CSR matrix with no nonzero diagonal entry, missing or
 # stored as zero. Only the first `rowptr[end] - 1` values are read, so the strided
 # `nzval` of a uniform batch is judged by its first matrix.

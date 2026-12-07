@@ -624,6 +624,10 @@ end
 _checks_lu_finiteness(F) = false
 _retry_lu!(cache, F, A) = false
 
+# A factorization that reuses nothing from the cache. The CUDSS extension makes it pick
+# matching the way `init` does, rather than take cuDSS's unmatched default.
+_lu_from_scratch(A) = lu(A, check = false)
+
 function _lu_result_ok!(cache, F, A, y)
     _checks_lu_finiteness(F) || return true
     all(isfinite, y) && return true
@@ -684,7 +688,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                     copyto!(cacheval.factors, A)
                     fact = _lu_reusing_ipiv!(cacheval.factors, cacheval.ipiv)
                 else
-                    fact = lu(A, check = false)
+                    fact = _lu_from_scratch(A)
                 end
             end
         catch e

@@ -232,13 +232,29 @@ end
             @test cudss_ext.matching_enabled(cache.cacheval)
         end
 
-        @testset "an unmatched analysis that returns NaN is retried with matching" begin
+        # Whether the unmatched analysis gives NaN on this matrix depends on the GPU and the
+        # cuDSS version (it was reported with CUDSS.jl 0.8.1 on an H100), so only the end
+        # result is asserted here; the next testset forces the retry.
+        @testset "an unmatched analysis ends with a finite solution" begin
             cache = init(LinearProblem(dA, db), LUFactorization())
             cache.cacheval = cudss_ext.lu_analysis(dA, false)
             sol = solve!(cache)
             @test SciMLBase.successful_retcode(sol)
             @test all(isfinite, Array(sol.u))
             @test relres(sol.u) < 1.0e-10
+        end
+
+        # A NaN in `b` makes every solve non-finite, so the retry is certain to run and
+        # certain to fail: it must leave a matched factorization and report Failure.
+        @testset "a non-finite solution is retried with matching, then fails" begin
+            b_nan = copy(b)
+            b_nan[1] = NaN
+            cache = init(LinearProblem(dA, CuVector(b_nan)), LUFactorization())
+            cache.cacheval = cudss_ext.lu_analysis(dA, false)
+            @test !cudss_ext.matching_enabled(cache.cacheval)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Failure
+            @test cudss_ext.matching_enabled(cache.cacheval)
         end
     end
 end

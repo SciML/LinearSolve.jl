@@ -2,7 +2,7 @@ module LinearSolveCUDSSExt
 
 using LinearSolve: LinearSolve
 using CUDSS: CUDSS, CudssSolver, cudss, cudss_get, cudss_set
-using LinearAlgebra: LinearAlgebra, lu!
+using LinearAlgebra: LinearAlgebra, lu, lu!
 
 const CuSparseMatrixCSR = CUDSS.cuSPARSE.CuSparseMatrixCSR
 
@@ -42,15 +42,25 @@ function lu_analysis(A::CuSparseMatrixCSR, matching::Bool)
     return solver
 end
 
+# `lu_analysis` describes a single system. A uniform batch keeps the setup LinearSolve
+# used before (no matching, no retry), and is only checked for a finite result.
+is_batch(A::CuSparseMatrixCSR) = LinearSolve._csr_nbatch(A.colVal, A.nzVal) > 1
+
 function LinearSolve.cudss_lu_instance(A::CuSparseMatrixCSR)
+    is_batch(A) && return invoke(LinearSolve.cudss_lu_instance, Tuple{Any}, A)
     matching = LinearSolve._cudss_auto_matching(zero_diagonal_count(A), size(A, 1))
     return lu_analysis(A, matching)
+end
+
+function LinearSolve._lu_from_scratch(A::CuSparseMatrixCSR)
+    is_batch(A) && return lu(A; check = false)
+    return lu!(LinearSolve.cudss_lu_instance(A), A)
 end
 
 LinearSolve._checks_lu_finiteness(::CudssSolver) = true
 
 function LinearSolve._retry_lu!(cache, F::CudssSolver, A::CuSparseMatrixCSR)
-    matching_enabled(F) && return false
+    (is_batch(A) || matching_enabled(F)) && return false
     G = lu!(lu_analysis(A, true), A)
     cache.cacheval = G
     LinearSolve._ldiv!(cache.u, G, cache.b)

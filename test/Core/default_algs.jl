@@ -88,11 +88,11 @@ solve(prob)
 A = spzeros(2, 2)
 # test that solving a singular problem doesn't error
 prob = LinearProblem(A, ones(2))
-@test solve(prob, UMFPACKFactorization()).retcode == ReturnCode.Infeasible
-@test solve(prob, KLUFactorization()).retcode == ReturnCode.Infeasible
-@test solve(prob, PureKLUFactorization()).retcode == ReturnCode.Infeasible
+@test solve(prob, UMFPACKFactorization()).retcode == ReturnCode.Singular
+@test solve(prob, KLUFactorization()).retcode == ReturnCode.Singular
+@test solve(prob, PureKLUFactorization()).retcode == ReturnCode.Singular
 # Column-pivoted sparse QR is rank-revealing: it returns a least-squares
-# solution (Success) rather than Infeasible on a singular system.
+# solution (Success) rather than Singular on a singular system.
 @test SciMLBase.successful_retcode(solve(prob, SparseColumnPivotedQRFactorization()).retcode)
 
 # Non-square sparse QR mirrors the KLU/UMFPACK structure split: less-structured
@@ -124,13 +124,13 @@ end
 
 # Singular matrix with an *explicit stored zero* pivot: KLU/PureKLU report
 # `KLU_OK` but produce a non-finite solution. The finiteness guard must surface
-# that as `Infeasible` rather than a silent `Success` with NaNs.
+# that as `Singular` rather than a silent `Success` with NaNs.
 let A_ez = sparse([1, 2], [1, 2], [1.0, 0.0], 2, 2), b_ez = ones(2)
     klu_sol = solve(LinearProblem(A_ez, b_ez), KLUFactorization())
-    @test klu_sol.retcode == ReturnCode.Infeasible
+    @test klu_sol.retcode == ReturnCode.Singular
     @test !any(isnan, klu_sol.u)  # not a silent NaN Success
     @test solve(LinearProblem(A_ez, b_ez), PureKLUFactorization()).retcode ==
-        ReturnCode.Infeasible
+        ReturnCode.Singular
 end
 
 # Generic (non-BLAS) element types such as BigFloat use the pure-Julia PureKLU as
@@ -390,7 +390,7 @@ sol = solve(
         LinearSolve.DefaultAlgorithmChoice.LUFactorization; safetyfallback = false
     )
 )
-@test sol.retcode === ReturnCode.Failure
+@test sol.retcode === ReturnCode.Singular
 @test sol.u == zeros(4)
 
 sol = solve(prob)
@@ -687,11 +687,11 @@ end
 # solver retries with sparse column-pivoted QR (SPQR).
 let
     # 1) Structurally singular small sparse matrix: direct KLU returns
-    # Infeasible; default solver falls back and returns Success.
+    # Singular; default solver falls back and returns Success.
     A_singular = spzeros(3, 3)
     b_singular = ones(3)
     @test solve(LinearProblem(A_singular, b_singular), KLUFactorization()).retcode ===
-        ReturnCode.Infeasible
+        ReturnCode.Singular
     sol = solve(LinearProblem(A_singular, b_singular))
     @test sol.retcode === ReturnCode.Success
     @test all(iszero, sol.u)  # least-squares solution of A = 0
@@ -707,12 +707,12 @@ let
     b_c = ComplexF64[1.0, 1.0]
     @test solve(LinearProblem(A_c, b_c)).retcode === ReturnCode.Success
 
-    # 4) safetyfallback = false ⇒ no fallback; LU's Infeasible propagates.
+    # 4) safetyfallback = false ⇒ no fallback; LU's Singular propagates.
     alg_nofallback = LinearSolve.DefaultLinearSolver(
         LinearSolve.DefaultAlgorithmChoice.KLUFactorization; safetyfallback = false
     )
     @test solve(LinearProblem(spzeros(3, 3), ones(3)), alg_nofallback).retcode ===
-        ReturnCode.Infeasible
+        ReturnCode.Singular
 
     # 5) Reuse path: after fallback, changing only b should reuse the cached QR.
     cache_sp = init(LinearProblem(spzeros(4, 4), ones(4)))
@@ -748,7 +748,7 @@ end
 # `KLUFactorization(; reuse_symbolic = false)` on a singular matrix used to
 # throw `LinearAlgebra.SingularException` because the `reuse_symbolic = false`
 # branch in `solve!(::LinearCache, ::KLUFactorization)` called `KLU.klu(A)`
-# without `check = false`. It now returns `ReturnCode.Infeasible` like the
+# without `check = false`. It now returns `ReturnCode.Singular` like the
 # `reuse_symbolic = true` branch.
 let
     Is = [1, 2, 4, 1, 5, 7, 9]
@@ -760,9 +760,9 @@ let
     ]
     A_991 = sparse(Is, Js, Vs, 10, 10)
     pr_991 = LinearProblem(A_991, rand(10))
-    @test solve(pr_991, KLUFactorization()).retcode === ReturnCode.Infeasible
+    @test solve(pr_991, KLUFactorization()).retcode === ReturnCode.Singular
     @test solve(pr_991, KLUFactorization(; reuse_symbolic = false)).retcode ===
-        ReturnCode.Infeasible
+        ReturnCode.Singular
     # Default solver path: should fall back to SPQR and succeed.
     @test solve(pr_991).retcode === ReturnCode.Success
 end
@@ -910,7 +910,7 @@ end
     A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
     b = [1.0, 1.0, 1.0]
     @test solve(LinearProblem(copy(A), copy(b)), LUFactorization()).retcode ==
-        ReturnCode.Failure
+        ReturnCode.Singular
     sol = solve(LinearProblem(copy(A), copy(b)), QRFactorization(ColumnNorm()))
     @test sol.retcode == ReturnCode.Success
     @test Matrix(A) * sol.u ≈ b

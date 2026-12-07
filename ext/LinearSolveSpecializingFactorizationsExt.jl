@@ -32,7 +32,7 @@ function SciMLBase.solve!(
     F = @get_cacheval(cache, :SpecializedLUFactorization)
     if !LinearAlgebra.issuccess(F)
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
         )
     end
     ldiv!(cache.u, F, cache.b)

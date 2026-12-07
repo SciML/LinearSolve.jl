@@ -197,7 +197,7 @@ end
         x_exact = [8 / d; -64 / d; B; zeros(n - 3)]
         prob = LinearProblem(A, b)
         sol = solve(prob, SupernodalLUFactorization())
-        @test sol.retcode == ReturnCode.Infeasible
+        @test sol.retcode == ReturnCode.Singular
         sol = solve(prob)
         @test sol.retcode == ReturnCode.Success
         @test norm(sol.u - x_exact) / norm(x_exact) <= 1.0e-12
@@ -211,7 +211,7 @@ end
     b = [B / 4 + 1; B / 2 - 1; B; zeros(n - 3)]
     x_exact = [8 / d; -64 / d; B; zeros(n - 3)]
     prob = LinearProblem(A, b)
-    @test solve(prob, SupernodalLUFactorization()).retcode == ReturnCode.Infeasible
+    @test solve(prob, SupernodalLUFactorization()).retcode == ReturnCode.Singular
     cache = init(prob)
     sol = solve!(cache)
     @test sol.retcode == ReturnCode.Success

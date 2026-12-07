@@ -76,13 +76,13 @@ rng = StableRNG(123)
         @test sol2.u ≈ A2keep \ b
     end
 
-    @testset "singular matrix returns Failure retcode without throwing" begin
+    @testset "singular matrix returns Singular retcode without throwing" begin
         n = 6
         As = zeros(n, n)
         b = rand(rng, n)
         sol = solve(LinearProblem(As, b), GESVFactorization())
         @test !SciMLBase.successful_retcode(sol.retcode)
-        @test sol.retcode == ReturnCode.Failure
+        @test sol.retcode == ReturnCode.Singular
 
         # a cache whose fresh solve failed can be reused with a new nonsingular A
         cache = init(LinearProblem(zeros(n, n), copy(b)), GESVFactorization())

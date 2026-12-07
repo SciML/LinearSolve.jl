@@ -239,8 +239,9 @@ function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
     _lhl_sync!(c, A, alg, cache.isfresh)
     cache.isfresh = false
     if ws.info != 0
+        retcode = ws.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing; retcode
         )
     end
     y = cache.u

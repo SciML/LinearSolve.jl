@@ -677,9 +677,14 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         catch e
             # Some matrix types (e.g. BandedMatrix) throw LAPACKException on singular
             # matrices even with check=false, because their LAPACK wrappers don't
-            # respect the check flag. Catch these and return Failure.
-            if e isa LinearAlgebra.LAPACKException ||
-                    e isa LinearAlgebra.SingularException
+            # respect the check flag. Catch these and return Singular/Failure.
+            if e isa LinearAlgebra.SingularException ||
+                    (e isa LinearAlgebra.LAPACKException && e.info > 0)
+                @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+                return SciMLBase.build_linear_solution(
+                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+                )
+            elseif e isa LinearAlgebra.LAPACKException
                 @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
                 return SciMLBase.build_linear_solution(
                     alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
@@ -694,7 +699,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 !LinearAlgebra.issuccess(fact)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, fact)
             )
         end
 
@@ -771,7 +776,7 @@ function SciMLBase.solve!(
 
     if !_generic_lu_solve!(cacheval, A, cache.u, cache.b, alg.pivot, cache.isfresh)
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
         )
     end
     cache.isfresh = false
@@ -908,7 +913,7 @@ Only dense strided BLAS floating-point matrices
 supported through the caching interface; other operator types throw an
 informative error at `init`. Square StaticArrays problems have a dedicated
 direct dispatch with the same semantics (one-shot solve, singular input
-reported as `ReturnCode.Failure`, no factorization retained) — see the
+reported as `ReturnCode.Singular`, no factorization retained) — see the
 StaticArrays tutorial page.
 """
 struct GESVFactorization <: AbstractDenseFactorization end
@@ -957,8 +962,9 @@ function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
         cache.cacheval = luf
         if !LinearAlgebra.issuccess(luf)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            retcode = luf.info < 0 ? ReturnCode.Failure : ReturnCode.Singular
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false
@@ -1003,7 +1009,7 @@ The struct also carries a `blocksize` field (set to `16` by both constructors) t
 not read by any solver path; it is kept for structural compatibility only.
 
 With the default `NoPivot()` this is not rank-revealing, so it cannot solve a
-rank-deficient (least-squares) system: it reports `ReturnCode.Failure` when a
+rank-deficient (least-squares) system: it reports `ReturnCode.Singular` when a
 diagonal entry of `R` is exactly zero, and can return an overflowing solution
 when one is merely negligible. Pass `ColumnNorm()` for a rank-revealing
 factorization that truncates the rank the way `A \\ b` does. The default
@@ -2317,7 +2323,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; 
                 !LinearAlgebra.issuccess(fact)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
 
@@ -2748,7 +2754,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
                     :solver_failure
                 )
                 return SciMLBase.build_linear_solution(
-                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                    alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, fact)
                 )
             end
 

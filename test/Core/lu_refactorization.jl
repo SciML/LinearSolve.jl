@@ -100,7 +100,7 @@ end
 
         # warm cycle so the singular refactorization exercises the reuse path
         refactor_solve!(cache, Awork, Agood)
-        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Failure
+        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Singular
 
         # the cache recovers on the next nonsingular refactorization
         sol = refactor_solve!(cache, Awork, Agood)
@@ -140,7 +140,7 @@ if LinearSolve.appleaccelerate_isavailable()
         @test cache.u ≈ A2 \ b
         @test LinearSolve._cache_factorization(cache.alg, cache.cacheval) \ b ≈ A2 \ b
 
-        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Failure
+        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Singular
         sol = refactor_solve!(cache, Awork, A1)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ A1 \ b

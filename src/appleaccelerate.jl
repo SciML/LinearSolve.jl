@@ -395,8 +395,9 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            retcode = info_value > 0 ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false
@@ -476,8 +477,9 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            retcode = info_value > 0 ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false

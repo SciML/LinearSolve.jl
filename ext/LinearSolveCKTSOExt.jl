@@ -66,7 +66,7 @@ function SciMLBase.solve!(
         # well formed by construction, so a square matrix is the only way to get it.
         if err.code == -3 || err.code == -5 || err.code == -6
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, cache; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, cache; retcode = ReturnCode.Singular
             )
         end
         rethrow()

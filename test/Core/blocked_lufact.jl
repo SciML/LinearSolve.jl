@@ -252,11 +252,11 @@ end
         end
     end
 
-    @testset "singular matrix returns Failure retcode" begin
+    @testset "singular matrix returns Singular retcode" begin
         for n in (6, 60)
             A = zeros(n, n)
             sol = solve(LinearProblem(A, rand(n)), GenericLUFactorization())
-            @test sol.retcode == ReturnCode.Failure
+            @test sol.retcode == ReturnCode.Singular
         end
     end
 end

@@ -144,7 +144,7 @@ function _lowrank_solve!(cache::LinearCache{<:LowRankUpdatedMatrix}, alg)
         if _notsuccessful(fact)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, cache; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, cache; retcode = _failure_retcode(alg, fact)
             )
         end
         AiU = fact \ Matrix(M.U)
@@ -159,7 +159,7 @@ function _lowrank_solve!(cache::LinearCache{<:LowRankUpdatedMatrix}, alg)
         # `A` factorized, so the update itself is what made the system singular.
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, cache; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, cache; retcode = ReturnCode.Singular
         )
     end
 

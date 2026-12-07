@@ -66,7 +66,7 @@ function SciMLBase.solve!(
         # fresh solve refactorizes. `reuse_symbolic`/`check_pattern` are accepted
         # for API parity with `UMFPACKFactorization` but cannot skip the symbolic
         # step here. `check = false` keeps singular matrices from throwing; the
-        # diagonal check below maps that to `ReturnCode.Infeasible`.
+        # diagonal check below maps that to `ReturnCode.Singular`.
         fact = splu(Asp; check = false)
         cache.cacheval = fact
         cache.isfresh = false
@@ -84,7 +84,7 @@ function SciMLBase.solve!(
     else
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
         )
     end
 end

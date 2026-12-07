@@ -1511,16 +1511,17 @@ end
     end
 end
 
-# SPQR takes no pivot, so the slot is typed from the parent, for the element types SPQR supports
+# typed by the same rule as `do_factorization`, from a stand-in so nothing is factorized here
 function LinearSolve.init_cacheval(
         alg::QRFactorization,
         A::_WrappedSparseMatrixCSC, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    P = parent(A)
-    return eltype(P) <: Union{Float64, ComplexF64} ?
-        ArrayInterface.qr_instance(P, alg.pivot) : nothing
+    T = eltype(A)
+    _wrapped_sparse_spqr(A) || return qr(Matrix{T}(undef, 0, 0), alg.pivot)
+    Ti = eltype(rowvals(parent(A)))
+    return qr(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
 end
 
 # an unfactorized `LU` types the slot, as factorizing a wrapped sparse `A` here is O(n^3)

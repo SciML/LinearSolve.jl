@@ -996,6 +996,33 @@ end
     W = transpose(sprandn(rng, n ÷ 2, n, 0.3) + sparse(1.0I, n ÷ 2, n))
     sol = solve(LinearProblem(W, b))
     @test norm(W' * (W * sol.u - b)) / norm(W' * b) < 1.0e-10
+
+    # a wide one gets the minimum-norm solution, not SPQR's basic one
+    P = sparse(reshape([1.0, 1.0], 2, 1))
+    Pc = sparse(reshape([1.0 + 1im, 2.0 - 1im], 2, 1))
+    for alg in (nothing, QRFactorization(ColumnNorm(), false))
+        wide_solve(W, rhs) = alg === nothing ? solve(LinearProblem(W, rhs)) :
+            solve(LinearProblem(W, rhs), alg)
+        @test wide_solve(transpose(P), [1.0]).u ≈ [0.5, 0.5]
+        @test wide_solve(adjoint(P), [1.0]).u ≈ [0.5, 0.5]
+        @test wide_solve(adjoint(Pc), [1.0 + 2im]).u ≈ ComplexF64[-1 + 3im, 4 + 3im] / 7
+    end
+
+    # element types other than Float64 and ComplexF64 keep their own through a dense QR
+    for T in (Float32, ComplexF32, BigFloat), wrap in (transpose, adjoint)
+        W = wrap(sparse(T[4 1; 2 3]))
+        sol = solve(LinearProblem(W, W * T[2, -3]), QRFactorization(false))
+        @test eltype(sol.u) == T
+        @test sol.u ≈ T[2, -3]
+    end
+    W = transpose(sparse(Float32[1 0 1; 0 1 1]))
+    @test solve(LinearProblem(W, Float32[1, 2, 4])).u ≈ Float32[4, 7] / 3
+    @test solve(LinearProblem(W, Float32[1, 2, 4]), QRFactorization()).u ≈ Float32[4, 7] / 3
+
+    # the QR slot of a fixed-pattern matrix is a 1x1 stand-in too
+    Af = SparseArrays.fixed(A)
+    @test size(init(LinearProblem(transpose(Af), b), QRFactorization()).cacheval) == (1, 1)
+    @test solve(LinearProblem(transpose(Af), b), QRFactorization()).u ≈ Matrix(transpose(A)) \ b
 end
 
 @testset "__setfield! only writes fields that can hold the value" begin

@@ -228,3 +228,89 @@ end
 # bytes when `setproperty!` grew past the inlining budget and `name` stopped
 # constant-propagating. The ceilings above already catch this in that group; this
 # comment records why `setproperty!(::LinearCache, ...)` carries `@inline`.
+
+@testset "LUFactorization with alias_A = true on structured and wrapped matrices" begin
+    # Issue #1501 MWE
+    A_mwe = Diagonal([1.0, 2.0])
+    b_mwe = [1.0, 1.0]
+    cache_mwe = init(
+        LinearProblem(A_mwe, copy(b_mwe)), LUFactorization();
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    sol_mwe = solve!(cache_mwe)
+    @test sol_mwe.retcode == ReturnCode.Success
+    @test sol_mwe.u ≈ [1.0, 0.5]
+
+    # Refactorizing, singular recovery, NoPivot, and one-shot solve on Diagonal
+    cache_mwe.A = Diagonal([2.0, 4.0])
+    sol_refact = solve!(cache_mwe)
+    @test sol_refact.retcode == ReturnCode.Success
+    @test sol_refact.u ≈ [0.5, 0.25]
+
+    cache_mwe.A = Diagonal([0.0, 2.0])
+    @test solve!(cache_mwe).retcode == ReturnCode.Failure
+
+    cache_mwe.A = Diagonal([2.0, 4.0])
+    sol_recover = solve!(cache_mwe)
+    @test sol_recover.retcode == ReturnCode.Success
+    @test sol_recover.u ≈ [0.5, 0.25]
+
+    cache_np = init(
+        LinearProblem(Diagonal([1.0, 2.0]), copy(b_mwe)),
+        LUFactorization(pivot = NoPivot());
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    sol_np = solve!(cache_np)
+    @test sol_np.retcode == ReturnCode.Success
+    @test sol_np.u ≈ [1.0, 0.5]
+
+    sol_oneshot = solve(
+        LinearProblem(Diagonal([1.0, 2.0]), copy(b_mwe)),
+        LUFactorization();
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    @test sol_oneshot.retcode == ReturnCode.Success
+    @test sol_oneshot.u ≈ [1.0, 0.5]
+
+    # Structured and wrapped matrices whose `lu` factor type differs from `typeof(A)`
+    base_view = [4.0 1.0 0.0; 2.0 3.0 0.0; 0.0 0.0 1.0]
+    structured_cases = (
+        ("Diagonal", Diagonal([1.0, 2.0, 3.0])),
+        ("Bidiagonal :U", Bidiagonal([2.0, 3.0, 4.0], [0.5, 0.5], :U)),
+        ("Bidiagonal :L", Bidiagonal([2.0, 3.0, 4.0], [0.5, 0.5], :L)),
+        ("SymTridiagonal", SymTridiagonal([2.0, 3.0, 4.0], [0.5, 0.5])),
+        ("UpperTriangular", UpperTriangular([2.0 1.0; 0.0 3.0])),
+        ("LowerTriangular", LowerTriangular([2.0 0.0; 1.0 3.0])),
+        ("UnitUpperTriangular", UnitUpperTriangular([1.0 1.0; 0.0 1.0])),
+        ("UnitLowerTriangular", UnitLowerTriangular([1.0 0.0; 1.0 1.0])),
+        ("UpperHessenberg", UpperHessenberg([2.0 1.0 0.5; 0.5 3.0 1.0; 0.0 0.5 4.0])),
+        ("Symmetric", Symmetric([2.0 1.0; 1.0 3.0])),
+        ("Hermitian", Hermitian([2.0 1.0; 1.0 3.0])),
+        ("Adjoint", adjoint([4.0 1.0; 2.0 3.0])),
+        ("Transpose", transpose([4.0 1.0; 2.0 3.0])),
+        ("SubArray", view(base_view, 1:2, 1:2)),
+    )
+
+    @testset "$(name)" for (name, A_case) in structured_cases
+        b_case = collect(1.0:size(A_case, 1))
+        cache_case = init(
+            LinearProblem(deepcopy(A_case), copy(b_case)), LUFactorization();
+            alias = LinearAliasSpecifier(alias_A = true)
+        )
+        sol_case = solve!(cache_case)
+        @test sol_case.retcode == ReturnCode.Success
+        @test sol_case.u ≈ A_case \ b_case
+    end
+
+    @testset "Tridiagonal pivot $(piv)" for piv in (RowMaximum(), NoPivot(), RowNonZero())
+        T_case = Tridiagonal([0.5, 0.5], [2.0, 3.0, 4.0], [0.5, 0.5])
+        b_case = [1.0, 2.0, 3.0]
+        cache_tri = init(
+            LinearProblem(copy(T_case), copy(b_case)), LUFactorization(pivot = piv);
+            alias = LinearAliasSpecifier(alias_A = true)
+        )
+        sol_tri = solve!(cache_tri)
+        @test sol_tri.retcode == ReturnCode.Success
+        @test sol_tri.u ≈ T_case \ b_case
+    end
+end

@@ -2313,7 +2313,7 @@ end
 function _normalchol_solve!(
         u::StridedVecOrMat{T}, fact::NormalCholeskyDenseFact{T}, A::StridedMatrix{T}, b
     ) where {T <: LinearAlgebra.BlasFloat}
-    mul!(u, A', b)
+    mul!(u, A', Base.mightalias(u, b) ? copy(b) : b)
     return ldiv!(fact, u)
 end
 

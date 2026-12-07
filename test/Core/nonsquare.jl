@@ -412,6 +412,16 @@ end
         @test allocs_solve(cache) == 0
     end
 
+    A = rand(5, 5) + 5I
+    b = rand(5)
+    bc = copy(b)
+    cache = init(
+        LinearProblem(A, b; u0 = b), NormalCholeskyFactorization();
+        alias = LinearAliasSpecifier(alias_b = true)
+    )
+    @test cache.u === cache.b
+    @test solve!(cache).u ≈ A \ bc
+
     cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
     @test solve!(cache).retcode == ReturnCode.Failure
 end

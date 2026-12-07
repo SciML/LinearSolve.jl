@@ -349,6 +349,18 @@ end
             @test dA ≈ grad_A rtol = 1.0e-8
         end
     end
+
+    # rank one along a direction that keeps it so, with derivative 1
+    f_tall(A) = solve(LinearProblem(A, [1.0, 1.0, 0.0]), SVDFactorization()).u[2]
+    f_wide(A) = solve(LinearProblem(A, [0.0, 1.0]), SVDFactorization()).u[1]
+    for (f, A, i, j) in (
+            (f_tall, [1.0 0.0; 0.0 0.0; 0.0 0.0], 1, 2),
+            (f_wide, [1.0 0.0 0.0; 0.0 0.0 0.0], 2, 1),
+        )
+        dA = zero(A)
+        Enzyme.autodiff(set_runtime_activity(Reverse), f, Active, Duplicated(copy(A), dA))
+        @test dA[i, j] ≈ 1
+    end
 end
 
 # https://github.com/SciML/LinearSolve.jl/issues/479

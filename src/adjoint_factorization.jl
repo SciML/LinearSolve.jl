@@ -289,37 +289,43 @@ function _lhl_adjoint_reuse_solve!(x::AbstractMatrix, M, b, ws, refine::Int)
 end
 
 """
-    _nonsquare_pullback_factors(cache, A, b, x, lambda, dx)
+    _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
 
 The part of the reverse-mode cotangent of `A` that the square-system formula `-lambda xᴴ`
-leaves out, as the pair `(u, v)` whose outer product `u vᴴ` is that term, or `nothing` when
-there is nothing to add. Factored rather than multiplied out so a caller can accumulate it
-into a cotangent it already holds, without a second `m` by `n` matrix.
+leaves out, as two pairs `(u, v)` whose outer products `u vᴴ` add up to that term, or
+`nothing` when there is nothing to add. Factored rather than multiplied out so a caller can
+accumulate it into a cotangent it already holds, without another `m` by `n` matrix.
 
-For a non-square `A` the solve returns `x = A⁺b`, whose pullback carries a second term.
-Which one depends on the shape, and for a full-rank `A` only one of them is ever nonzero:
+For a non-square `A` the solve returns `x = A⁺b`. Where the rank of `A` is locally constant,
+its pullback carries two more terms:
 
-  - overdetermined (`m > n`), from the residual `r = b - A x`:  `r (A \\ lambda)ᴴ`
-  - underdetermined (`m < n`), from the null space of `A`:
-    `(Aᴴ \\ x) (dx - A \\ (A dx))ᴴ`
+  - from the residual `r = b - A x`:  `r (A \\ lambda)ᴴ`
+  - from the null space of `A`:  `(Aᴴ \\ x) (dx - A \\ (A dx))ᴴ`
+
+A full-rank `A` makes the first zero when `m < n` and the second when `m > n`, but a
+rank-deficient one needs both.
 
 Both are written as solves with `A` rather than through `AᴴA`/`AAᴴ` so the normal
 equations, and the squared condition number that comes with them, stay out of it. The solves
-go through the cache's own solver, reusing its factorization when there is one.
+with `A` go through the cache's own solver, reusing its factorization when there is one, and
+`adjoint_solve` solves with `Aᴴ` the same way `lambda` was solved.
 
 Returns `nothing` for anything that is not an `AbstractMatrix`, since the correction needs
-to solve with `A` itself. See SciML/LinearSolve.jl#1309.
+to solve with `A` itself, and for a damped Krylov solve, which does not return `A⁺b`. See
+SciML/LinearSolve.jl#1309.
 """
-_nonsquare_pullback_factors(cache, A, b, x, lambda, dx) = nothing
+_nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve) = nothing
 
-function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx)
-    m, n = size(A)
-    m == n && return nothing
-    return if m > n
-        (b - A * x, _pinv_solve(cache, A, lambda))
-    else
-        (_adjoint_solve(cache, x, A), dx - _pinv_solve(cache, A, A * dx))
+function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx, adjoint_solve)
+    size(A, 1) == size(A, 2) && return nothing
+    alg = cache.alg
+    if alg isa KrylovJL && (get(alg.kwargs, :sqd, false) || !iszero(get(alg.kwargs, :λ, 0)))
+        return nothing
     end
+    return (
+        (b - A * x, _pinv_solve(cache, A, lambda)),
+        (adjoint_solve(x), dx - _pinv_solve(cache, A, A * dx)),
+    )
 end
 
 # `A⁺y` through the forward factorization, the counterpart of `_adjoint_factorization_solve`.
@@ -372,18 +378,21 @@ function _original_A(cache)
 end
 
 """
-    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx)
+    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx, adjoint_solve = y -> _adjoint_solve(cache, y, A))
 
 Accumulate [`_nonsquare_pullback_factors`](@ref) into `dA` in place, leaving it untouched
 when there is no correction to make. An immutable `dA`, such as an `SMatrix`, gets a new
 array instead, so callers use the returned value.
 """
-function _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx)
-    factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx)
+function _add_nonsquare_pullback!(
+        dA, cache, A, b, x, lambda, dx, adjoint_solve = y -> _adjoint_solve(cache, y, A)
+    )
+    factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
     factors === nothing && return dA
-    u, v = factors
-    ArrayInterface.can_setindex(dA) || return dA + u * adjoint(v)
-    return mul!(dA, u, adjoint(v), true, true)
+    (u1, v1), (u2, v2) = factors
+    ArrayInterface.can_setindex(dA) || return dA + u1 * adjoint(v1) + u2 * adjoint(v2)
+    mul!(dA, u1, adjoint(v1), true, true)
+    return mul!(dA, u2, adjoint(v2), true, true)
 end
 
 """

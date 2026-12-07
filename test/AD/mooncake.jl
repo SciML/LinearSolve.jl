@@ -416,4 +416,24 @@ end
             @test grad[2] ≈ grad_A rtol = 1.0e-8
         end
     end
+
+    sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR())
+    f_override(A, b) = sum(solve(LinearProblem(A, b), QRFactorization(ColumnNorm()); sensealg).u)
+    A, b = [1.0 0.0 0.0; 0.0 1.0 0.5], [1.0, 2.0]
+    _, grad = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(f_override, copy(A), copy(b)), f_override, copy(A), copy(b)
+    )
+    @test grad[3] ≈ [1, 6 / 5]
+    @test grad[2][1, 3] ≈ -2 / 5
+
+    # rank one along a direction that keeps it so, with derivative 1
+    f_tall(A) = solve(LinearProblem(A, [1.0, 1.0, 0.0]), SVDFactorization()).u[2]
+    f_wide(A) = solve(LinearProblem(A, [0.0, 1.0]), SVDFactorization()).u[1]
+    for (f, A, i, j) in (
+            (f_tall, [1.0 0.0; 0.0 0.0; 0.0 0.0], 1, 2),
+            (f_wide, [1.0 0.0 0.0; 0.0 0.0 0.0], 2, 1),
+        )
+        _, grad = Mooncake.value_and_gradient!!(prepare_gradient_cache(f, copy(A)), f, copy(A))
+        @test grad[2][i, j] ≈ 1
+    end
 end

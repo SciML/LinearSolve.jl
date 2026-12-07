@@ -633,3 +633,19 @@ end
         end
     end
 end
+
+@static if VERSION < v"1.11"
+    @testset "adjoint after the default's QR fallback on a Tridiagonal" begin
+        # On Julia 1.10 the default factors a `Tridiagonal` with LU; on this singular
+        # system it fails and the default falls back to dense column-pivoted QR.
+        A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+        cache = init(LinearProblem(copy(A), [1.0, 1.0, 1.0]))
+        @test solve!(cache).retcode == ReturnCode.Success
+        @test cache.cacheval.fell_back_to_qr
+        dy = [1.0, -2.0, 0.5]
+        cache.b = dy
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ pinv(Matrix(A))' * dy
+    end
+end

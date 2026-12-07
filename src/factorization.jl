@@ -617,6 +617,19 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
+# cuDSS can report a successful factorization and still solve to NaN. A factorization
+# type whose backend does that opts in with `_checks_lu_finiteness`, and supplies
+# `_retry_lu!`, which refactors `A` more robustly, solves into `cache.u` and returns
+# `true`, or returns `false` when it has nothing more robust to try.
+_checks_lu_finiteness(F) = false
+_retry_lu!(cache, F, A) = false
+
+function _lu_result_ok!(cache, F, A, y)
+    _checks_lu_finiteness(F) || return true
+    all(isfinite, y) && return true
+    return _retry_lu!(cache, F, A) && all(isfinite, y)
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
     _check_woperator_convertible(alg, A)
@@ -703,6 +716,13 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
 
     F = @get_cacheval(cache, :LUFactorization)
     y = _smart_lu_ldiv!(cache.u, F, cache.b)
+
+    if !_lu_result_ok!(cache, F, A, y)
+        @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
 
     if check_safety
         failed = _check_residual_safety(cache, alg, A_original, y)

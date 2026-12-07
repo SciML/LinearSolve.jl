@@ -187,6 +187,62 @@ end
     sol = solve(prob)
 end
 
+# cuDSS's default analysis returned NaN with `info = 0` on this kind of matrix: a
+# well-conditioned saddle-point system [M + hK B'; B 0] whose rows are permuted, so
+# almost every diagonal entry is zero.
+function saddle_permuted(m; h = 1.0e-2, rng = StableRNG(1))
+    L1 = spdiagm(-1 => fill(-1.0, m - 1), 0 => fill(2.0, m), 1 => fill(-1.0, m - 1))
+    Id = sparse(1.0I, m, m)
+    K = kron(Id, L1) + kron(L1, Id)
+    n = m * m
+    nc = n ÷ 4
+    B = sparse(1:nc, 4 .* (1:nc), ones(nc), nc, n) -
+        sparse(1:nc, 4 .* (1:nc) .- 1, ones(nc), nc, n)
+    A = [sparse(1.0I, n, n) + h * K B'; B spzeros(nc, nc)]
+    return A[sortperm(rand(rng, size(A, 1))), :], rand(rng, size(A, 1))
+end
+
+@testset "CUDSS: mostly zero diagonal gives a finite solution" begin
+    if !CUDACore.functional()
+        @info "CUDA not functional, skipping the cuDSS zero-diagonal test"
+        @test_skip false
+    else
+        A, b = saddle_permuted(60)
+        @test count(iszero, diag(A)) > 0.9 * size(A, 1)
+        relres(x) = norm(A * Array(x) - b) / norm(b)
+        dA = CuSparseMatrixCSR{Float64, Int32}(A)
+        db = CuVector(b)
+        cudss_ext = Base.get_extension(LinearSolve, :LinearSolveCUDSSExt)
+
+        @testset "$name" for (name, alg) in (("default", nothing), ("LUFactorization", LUFactorization()))
+            cache = init(LinearProblem(dA, db), alg)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test all(isfinite, Array(sol.u))
+            @test relres(sol.u) < 1.0e-10
+            # Same pattern, new values: the refactorization keeps the matched analysis.
+            cache.A = CuSparseMatrixCSR{Float64, Int32}(2 * A)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test norm(2 * A * Array(sol.u) - b) / norm(b) < 1.0e-10
+        end
+
+        @testset "the analysis is matched up front" begin
+            cache = init(LinearProblem(dA, db), LUFactorization())
+            @test cudss_ext.matching_enabled(cache.cacheval)
+        end
+
+        @testset "an unmatched analysis that returns NaN is retried with matching" begin
+            cache = init(LinearProblem(dA, db), LUFactorization())
+            cache.cacheval = cudss_ext.lu_analysis(dA, false)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test all(isfinite, Array(sol.u))
+            @test relres(sol.u) < 1.0e-10
+        end
+    end
+end
+
 # Include CUSOLVERRF tests if available
 if Base.find_package("CUSOLVERRF") !== nothing
     @testset "CUSOLVERRF" begin

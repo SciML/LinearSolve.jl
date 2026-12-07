@@ -806,6 +806,28 @@ is_cusparse_csr(A) = false
 
 is_cusparse_csc(A) = false
 
+# The LU slot of a cuDSS-backed `CuSparseMatrixCSR`. The CUDSS extension replaces this
+# with an analysis that turns on matching when the diagonal is mostly zero.
+cudss_lu_instance(A) = ArrayInterface.lu_instance(A)
+
+# Above this fraction of zero diagonal entries the cuDSS analysis runs with matching.
+# cuDSS's default analysis has returned NaN with `info = 0` on a well-conditioned matrix
+# whose diagonal was 99.8% zero; isolated zeros are within reach of its pivoting, and
+# the finiteness check in `solve!` retries with matching whenever this guess is wrong.
+const CUDSS_MATCHING_ZERO_DIAGONAL_FRACTION = 0.1
+
+_cudss_auto_matching(nzero, n) = nzero > CUDSS_MATCHING_ZERO_DIAGONAL_FRACTION * n
+
+# Number of rows of a 1-based CSR matrix with no nonzero diagonal entry, missing or
+# stored as zero. Only the first `rowptr[end] - 1` values are read, so the strided
+# `nzval` of a uniform batch is judged by its first matrix.
+function _csr_zero_diagonal_count(rowptr, colval, nzval)
+    n = length(rowptr) - 1
+    return count(1:n) do i
+        !any(k -> colval[k] == i && !iszero(nzval[k]), rowptr[i]:(rowptr[i + 1] - 1))
+    end
+end
+
 PrecompileTools.@compile_workload begin
     Asparse = SparseArrays.sprand(4, 4, 0.3) + I
     solve(LinearProblem(Asparse, rand(4)))

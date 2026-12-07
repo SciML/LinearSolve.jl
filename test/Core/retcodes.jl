@@ -78,6 +78,7 @@ staticarrayalgs = (
     CholeskyFactorization(),
     NormalCholeskyFactorization(),
     SVDFactorization(),
+    QRFactorization(),
 )
 @testset "StaticArray Success" begin
     A = Float64[1 2 3; 4 3.5 1.7; 5.2 1.8 9.7]
@@ -91,8 +92,6 @@ staticarrayalgs = (
         sol = solve(prob1, alg)
         @test SciMLBase.successful_retcode(sol.retcode)
     end
-
-    @test_broken sol = solve(prob1, QRFactorization()) # Needs StaticArrays `qr` fix
 end
 
 @testset "StaticArray Singular" begin

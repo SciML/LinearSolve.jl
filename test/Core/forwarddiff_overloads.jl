@@ -1156,6 +1156,16 @@ end
         end
         @test (@allocated step!(cache, dA2)) <= (@allocated step!(cache_ab, dA2))
     end
+
+    @testset "matrix b, n = $n" for n in (6, 100)
+        dA, _ = dual_system(n, 3)
+        B = randn(Random.MersenneTwister(4), n, 2)
+        cache = init(LinearProblem(dA, B), LUFactorization())
+        @test dual_isapprox(solve!(cache).u, dA \ B; rtol = 1.0e-8)
+        dA2, _ = dual_system(n, 3; seed = 2)
+        reinit!(cache; A = dA2)
+        @test dual_isapprox(solve!(cache).u, dA2 \ B; rtol = 1.0e-8)
+    end
 end
 
 @testset "One-shot Dual solve skips the partials lists" begin

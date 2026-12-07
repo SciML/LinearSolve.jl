@@ -224,7 +224,8 @@ end
 
 # Duals only in A: the same sweep with a zero right-hand side
 function xp_linsolve_rhs!(
-        uu, ∂_A::DenseMatrix{<:Partials}, ∂_b::Nothing, cache::DualLinearCache
+        uu::AbstractVector, ∂_A::DenseMatrix{<:Partials}, ∂_b::Nothing,
+        cache::DualLinearCache
     )
     return _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache)
 end
@@ -519,7 +520,7 @@ function __dual_init(
     )
 
     # The fused rhs of a square system never reads the lists, so leave them empty
-    fused = _fused_rhs(∂_A, ∂_b) && issquare(∂_A)
+    fused = _fused_rhs(∂_A, ∂_b, b) && issquare(∂_A)
     partials_A_list = if isnothing(∂_A)
         nothing
     else
@@ -549,7 +550,7 @@ function __dual_init(
     # mirrors the fused method's signature exactly, so that method can use the
     # field unconditionally; `∂_A`/`∂_b` keep their type and size for the life of
     # the cache, since setA!/setb! update them in place.
-    partials_scratch = if _fused_rhs(∂_A, ∂_b)
+    partials_scratch = if _fused_rhs(∂_A, ∂_b, b)
         V = eltype(eltype(∂_A))
         similar(∂_A, V, ForwardDiff.npartials(eltype(∂_A)), size(∂_A, 1))
     else
@@ -952,8 +953,12 @@ function update_partials_list!(partial_matrix::AbstractMatrix{T}, list_cache) wh
     return list_cache
 end
 
-_fused_rhs(::DenseMatrix{<:Partials}, ::Union{DenseVector{<:Partials}, Nothing}) = true
-_fused_rhs(_, _) = false
+function _fused_rhs(
+        ::DenseMatrix{<:Partials}, ::Union{DenseVector{<:Partials}, Nothing}, ::AbstractVector
+    )
+    return true
+end
+_fused_rhs(_, _, _) = false
 
 function empty_partials_list(x::AbstractArray{T}) where {T}
     return typeof(similar(x, ForwardDiff.valtype(T), ntuple(Returns(0), ndims(x))))[]

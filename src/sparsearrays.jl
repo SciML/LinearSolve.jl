@@ -24,6 +24,7 @@ using SparseArrays: SparseArrays, AbstractSparseArray, AbstractSparseMatrixCSC,
     SparseMatrixCSC,
     nonzeros, rowvals, getcolptr, sparse, sprand, dropzeros!, nnz
 using SciMLLogging: @SciMLMessage
+using SpecializedDeepcopy: specialized_deepcopy
 
 @static if Base.USE_GPL_LIBS
     using SparseArrays.UMFPACK: UMFPACK_OK, get_umfpack_control,
@@ -919,14 +920,36 @@ function LinearSolve.pattern_changed(
     return getcolptr(Aold) != getcolptr(A) || rowvals(Aold) != rowvals(A)
 end
 
-# `‖Ay - b‖ / (‖A‖₁‖y‖ + ‖b‖)`, reusing the factor-owned residual buffer so the check
-# costs one sparse mat-vec and no allocation.
-function _snlu_backward_error(F, y::AbstractVector, b::AbstractVector)
+function _snlu_residual!(F, y, b)
     r = F.ir_r
     LinearAlgebra.mul!(r, F.A, y)
     r .-= b
+    return r
+end
+
+# `‖Ay - b‖ / (‖A‖₁‖y‖ + ‖b‖)`, reusing the factor-owned residual buffer so the check
+# costs one sparse mat-vec and no allocation.
+function _snlu_backward_error(F, y::AbstractVector, b::AbstractVector)
+    r = _snlu_residual!(F, y, b)
     denom = LinearAlgebra.opnorm(F.A, 1) * LinearAlgebra.norm(y) + LinearAlgebra.norm(b)
     return iszero(denom) ? zero(real(eltype(r))) : LinearAlgebra.norm(r) / denom
+end
+
+# Solve with the default refinement; also report whether refinement rejected a step.
+function _snlu_solve!(u, F, b)
+    u isa AbstractVector || return SNLU.solve!(u, F, b), false
+    return u, SNLU._refine_solve!(u, F, b, SNLU._refine_steps(F, :auto))
+end
+
+# max_i |r_i| / (|A| |y| + |b|)_i for r = A y - b, using F.ir_dx as scratch. Unlike a
+# norm of r, one large entry of b cannot hide the rows the perturbed pivots affect.
+function _snlu_rowwise_error(F, y::AbstractVector, b::AbstractVector, r::AbstractVector)
+    den, A = F.ir_dx, F.A
+    den .= abs.(b)
+    for j in axes(A, 2), k in SparseArrays.nzrange(A, j)
+        den[rowvals(A)[k]] += abs(nonzeros(A)[k]) * abs(y[j])
+    end
+    return maximum(i -> iszero(r[i]) ? zero(real(eltype(r))) : abs(r[i]) / real(den[i]), eachindex(r))
 end
 
 function SciMLBase.solve!(
@@ -959,7 +982,7 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
     F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-    y = SNLU.solve!(cache.u, F, cache.b)
+    y, rejected = _snlu_solve!(cache.u, F, cache.b)
     # A reused analysis carries the MC64 matching and its scaling, both derived from the
     # values of the matrix it was built on. New values can leave those stale and cost most
     # of the working precision without perturbing a pivot, so the check below cannot catch
@@ -976,20 +999,26 @@ function SciMLBase.solve!(
             )
             cache.cacheval = fact
             F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-            y = SNLU.solve!(cache.u, F, cache.b)
+            y, rejected = _snlu_solve!(cache.u, F, cache.b)
         end
     end
     # Static pivoting never aborts: a numerically singular system factors with
     # perturbed pivots and produces a finite but meaningless solution. When
-    # pivots were perturbed (rare), verify the residual (one sparse mat-vec)
-    # so singularity surfaces as `Infeasible` instead of a silent `Success`.
+    # pivots were perturbed (rare), verify the residual so singularity surfaces as `Infeasible`.
     ok = all(isfinite, y)
     if ok && SNLU.nperturbed(F) > 0
-        r = F.ir_r                      # factor-owned residual buffer
-        LinearAlgebra.mul!(r, F.A, y)
-        r .-= cache.b
         bn = LinearAlgebra.norm(cache.b)
-        ok = LinearAlgebra.norm(r) <= 1.0e-6 * max(bn, floatmin(real(eltype(r))))
+        limit = 1.0e-6 * max(bn, floatmin(real(eltype(F.ir_r))))
+        if rejected
+            # F.ir_dx holds the rejected candidate until the rowwise check reuses it.
+            trial_norm = LinearAlgebra.norm(_snlu_residual!(F, F.ir_dx, cache.b))
+            ok = isfinite(trial_norm) && trial_norm <= limit
+        end
+        if ok
+            r = _snlu_residual!(F, y, cache.b)
+            ok = LinearAlgebra.norm(r) <= limit &&
+                (!rejected || _snlu_rowwise_error(F, y, cache.b, r) <= 1.0e-6)
+        end
     end
     return if ok
         SciMLBase.build_linear_solution(
@@ -1311,6 +1340,45 @@ end
         )
         x .= A \ Vector(b)
     end
+
+    """
+        _spqr_adjoint_solve(F::SparseArrays.SPQR.QRSparse, dy)
+
+    Transpose of the basic-solution map `F \\ b` applies (`_ldiv_basic` in the
+    SparseArrays stdlib), using the stored factorization's own rank estimate
+    and permutations: gather `dy` by `pcol`, adjoint-solve the leading
+    `rank(F)` triangle of `R`, zero-pad, apply `Q`, scatter by `prow`. An
+    adjoint computed from a different factorization differentiates a different
+    basic-solution map — different QR implementations need not select the same
+    basic variables — so the stored `F` itself must be used. `QRSparse` has no
+    adjoint `ldiv` upstream, hence this manual transpose.
+    """
+    function _spqr_adjoint_solve(
+            F::SparseArrays.SPQR.QRSparse, dy::AbstractVector
+        )
+        rnk = LinearAlgebra.rank(F)
+        y = isempty(F.pcol) ? dy : dy[F.pcol]
+        z = UpperTriangular(F.R[Base.OneTo(rnk), Base.OneTo(rnk)])' \ y[Base.OneTo(rnk)]
+        u = zeros(eltype(z), size(F, 1))
+        u[Base.OneTo(rnk)] = z
+        v = LinearAlgebra.lmul!(F.Q, u)
+        λ = similar(v)
+        λ[F.prow] = v
+        return λ
+    end
+    function _spqr_adjoint_solve(
+            F::SparseArrays.SPQR.QRSparse, dy::AbstractMatrix
+        )
+        rnk = LinearAlgebra.rank(F)
+        y = isempty(F.pcol) ? dy : dy[F.pcol, :]
+        z = UpperTriangular(F.R[Base.OneTo(rnk), Base.OneTo(rnk)])' \ y[Base.OneTo(rnk), :]
+        u = zeros(eltype(z), size(F, 1), size(dy, 2))
+        u[Base.OneTo(rnk), :] = z
+        v = LinearAlgebra.lmul!(F.Q, u)
+        λ = similar(v)
+        λ[F.prow, :] = v
+        return λ
+    end
 end # @static if Base.USE_GPL_LIBS
 
 function LinearSolve.pattern_changed(
@@ -1470,9 +1538,7 @@ function LinearSolve.init_cacheval(
 end
 
 LinearSolve.PrecompileTools.@compile_workload begin
-    # `local` because `LinearSolve` already has a stray module-global `A`, which
-    # otherwise makes this soft-scope assignment ambiguous.
-    local A = sprand(4, 4, 0.3) + I
+    A = sprand(4, 4, 0.3) + I
     b = rand(4)
     prob = LinearProblem(A, b)
     sol = solve(prob, PureKLUFactorization())
@@ -1551,7 +1617,7 @@ function _persistent_reduced(
         end
     end
     rcolptr[k + 1] = length(rrowval) + 1
-    reduced = deepcopy(LinearSolve.make_SparseMatrixCSC(A))
+    reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
     copyto!(getcolptr(reduced), rcolptr)
     resize!(rowvals(reduced), length(rrowval))
     copyto!(rowvals(reduced), rrowval)
@@ -1645,7 +1711,7 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
     # per-solve dropzeros: drop this matrix's own zeros and let the inner solver
     # re-analyze when the pattern changes (no cross-solve union assumed).
     if !red.cache_union
-        new_reduced = deepcopy(LinearSolve.make_SparseMatrixCSC(A))
+        new_reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
         dropzeros!(new_reduced)
         new_nnz = nnz(new_reduced)
         # `pattern_changed` is load-bearing: a pattern change whose post-dropzeros nnz
@@ -1686,7 +1752,7 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         if red.auto && red.nstart_zeros > 0 &&
                 activated > LinearSolve.NONPERSISTENT_ZERO_FRACTION * red.nstart_zeros
             red.cache_union = false
-            red.reduced = deepcopy(LinearSolve.make_SparseMatrixCSC(A))
+            red.reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
             dropzeros!(red.reduced)
             # First per-solve reduction after switching from union caching.
             # No "previous" per-solve result, so no structure change yet.

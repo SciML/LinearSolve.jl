@@ -96,7 +96,8 @@ function _check_residual_safety(
     tol = cache.abstol + cache.reltol * b_norm
     if res_norm > tol
         @SciMLMessage(cache.verbose, :residual_safety) do
-            return "Residual safety check failed: ‖A*x - b‖ = $(res_norm), tol = $(tol) (abstol = $(cache.abstol), reltol = $(cache.reltol), ‖b‖ = $(b_norm), ratio = $(res_norm / tol))"
+            # Only `String`s are interpolated, so `--trim=safe` can compile the message.
+            return "Residual safety check failed: ‖A*x - b‖ = $(string(res_norm)), tol = $(string(tol)) (abstol = $(string(cache.abstol)), reltol = $(string(cache.reltol)), ‖b‖ = $(string(b_norm)), ratio = $(string(res_norm / tol)))"
         end
         return SciMLBase.build_linear_solution(
             alg, y, resid, nothing;
@@ -122,7 +123,14 @@ _ldiv!(x, A, b) = ldiv!(x, A, b)
     function _ldiv!(
             x::Vector{T}, A::LinearAlgebra.SVD{T}, b::Vector{T}
         ) where {T <: LinearAlgebra.BlasFloat}
-        return copyto!(x, A \ b)
+        return isempty(A.S) ? fill!(x, zero(T)) : copyto!(x, A \ b)
+    end
+end
+
+@static if VERSION < v"1.13"
+    # `ldiv!(::SVD, b)` reads `S[1]`, so an `A` with no rows or columns throws
+    function _ldiv!(x::Vector, A::LinearAlgebra.SVD, b::Vector)
+        return isempty(A.S) ? fill!(x, zero(eltype(x))) : ldiv!(x, A, b)
     end
 end
 
@@ -158,7 +166,7 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
     # below it are structurally zero and contribute nothing to the solve.
     R = view(F.qr_of_transpose.R, 1:nrows, 1:nrows)
     y = ldiv!(
-        LinearAlgebra.adjoint(LinearAlgebra.UpperTriangular(R)),
+        adjoint(LinearAlgebra.UpperTriangular(R)),
         copyto!(similar(x, nrows), b)
     )
     fill!(x, zero(eltype(x)))
@@ -988,7 +996,8 @@ Julia's built in `qr`. Equivalent to calling `qr!(A, pivot)` (or `qr(A, pivot)` 
   - `inplace`: whether to factorize with `qr!`, overwriting `A`, rather than the
     copying `qr`. Only affects mutable CPU matrices; `Symmetric` wrappers, sparse CSC,
     GPU arrays and immutable matrices always use the out-of-place `qr`. Defaults to
-    `true`.
+    `true`. `Tridiagonal`, `SymTridiagonal`, and `Bidiagonal` use a copying
+    factorization.
 
 The struct also carries a `blocksize` field (set to `16` by both constructors) that is
 not read by any solver path; it is kept for structural compatibility only.
@@ -1018,6 +1027,12 @@ end
 # the `true` method is in sparsearrays.jl
 _is_wrapped_sparse(A) = false
 
+# `qr!` stores the Householder reflectors in `A`, which these wrappers have no room
+# for (e.g. outside the band of a `Tridiagonal`), and `qr` copies them into
+# `similar(A)`, a `SparseMatrixCSC` when the bands are sparse vectors. So
+# `QRFactorization` factors a dense `Matrix` copy of them.
+const _QR_DENSE_COPY_TYPES = Union{Tridiagonal, SymTridiagonal, Bidiagonal}
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
     if ArrayInterface.can_setindex(typeof(A))
@@ -1038,6 +1053,8 @@ function do_factorization(alg::QRFactorization, A, b, u)
         elseif _is_wrapped_sparse(A)
             # materialized, as Julia 1.10's `qr` of the wrapper is a dense QR, not SPQR
             fact = qr(SparseMatrixCSC(A))
+        elseif A isa _QR_DENSE_COPY_TYPES
+            fact = qr(Matrix(A), alg.pivot)
         elseif alg.inplace
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
@@ -1073,6 +1090,14 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     return qr(convert(AbstractMatrix, A), alg.pivot)
+end
+
+function init_cacheval(
+        alg::QRFactorization, A::_QR_DENSE_COPY_TYPES, b, u,
+        Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
 const PREALLOCATED_QR_ColumnNorm = ArrayInterface.qr_instance(rand(1, 1), ColumnNorm())

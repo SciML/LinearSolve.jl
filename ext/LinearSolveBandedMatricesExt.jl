@@ -21,7 +21,7 @@ function defaultalg(A::BandedMatrix, b, oa::OperatorAssumptions{Bool})
         return DefaultLinearSolver(DefaultAlgorithmChoice.LUFactorization)
     end
     # Both non-square cases go to QR. The underdetermined one is solved through
-    # the QR of `Aᵀ`; see `MinNormQR`.
+    # the QR of `Aᴴ`; see `MinNormQR`.
     return DefaultLinearSolver(DefaultAlgorithmChoice.QRFactorization)
 end
 
@@ -42,9 +42,9 @@ function do_factorization(alg::QRFactorization, A::BandedMatrix, b, u)
         return qr!(Matrix(A), alg.pivot)
     elseif LinearSolve.is_underdetermined(A)
         # `A \ b` on a wide banded factorization throws "Not implemented", so the
-        # solve goes through `Aᵀ`, which is banded too since the bandwidths swap.
+        # solve goes through `Aᴴ`, which is banded too since the bandwidths swap.
         # `alg.inplace` does not apply: `A` itself is not what gets factored.
-        return LinearSolve.MinNormQR(qr(BandedMatrix(transpose(A))))
+        return LinearSolve.MinNormQR(qr(BandedMatrix(adjoint(A))))
     end
     # `alg.inplace` is deliberately not honoured here. The R of a banded QR has
     # upper bandwidth `l + u`, so factoring into `A`'s own `(l, u)` storage has
@@ -98,7 +98,7 @@ function init_cacheval(
     )
     LinearSolve.is_underdetermined(A) ||
         return ArrayInterface.qr_instance(A, alg.pivot)
-    return LinearSolve.MinNormQR(qr(BandedMatrix(transpose(similar(A, 0, 0)))))
+    return LinearSolve.MinNormQR(qr(BandedMatrix(adjoint(similar(A, 0, 0)))))
 end
 
 # Column-pivoted QR on BandedMatrix converts to dense, so cache a dense QRPivoted

@@ -33,12 +33,12 @@ sol2s = solve(LinearProblem(A2s, b2; u0 = x2))
 @test sol2s.u ≈ A2s \ b2
 
 # Underdetermined. BandedMatrices can factor a wide matrix but `\` on the result
-# throws "Not implemented", so LinearSolve solves through the QR of `Aᵀ`, which is
+# throws "Not implemented", so LinearSolve solves through the QR of `Aᴴ`, which is
 # banded too. The answer is the minimum-norm one, matching dense LAPACK. See #419.
-@testset "Underdetermined BandedMatrix (#419)" begin
+@testset "Underdetermined BandedMatrix (#419), $T" for T in (Float64, ComplexF64)
     for (m, n, l, u) in ((8, 10, 2, 2), (6, 10, 2, 1), (3, 12, 0, 2), (9, 10, 3, 2))
-        Aud = BandedMatrix(rand(m, n), (l, u))
-        bud = rand(m)
+        Aud = BandedMatrix(rand(T, m, n), (l, u))
+        bud = rand(T, m)
         reference = Matrix(Aud) \ bud
 
         for alg in (nothing, QRFactorization())
@@ -54,24 +54,24 @@ sol2s = solve(LinearProblem(A2s, b2; u0 = x2))
     end
 
     # The cached path factors once and reuses it, so check a re-solve too.
-    Aud = BandedMatrix(rand(6, 10), (2, 1))
-    bud1 = rand(6)
+    Aud = BandedMatrix(rand(T, 6, 10), (2, 1))
+    bud1 = rand(T, 6)
     cache = init(LinearProblem(Aud, bud1), QRFactorization())
     @test solve!(cache).u ≈ Matrix(Aud) \ bud1
-    bud2 = rand(6)
+    bud2 = rand(T, 6)
     cache.b = bud2
     @test solve!(cache).u ≈ Matrix(Aud) \ bud2
 end
 
 # `AlmostBandedMatrix` hits the same wall, and is solved the same way, except its
-# transpose cannot stay structured: banded plus dense fill rows transposes to
-# dense fill columns, so the QR of the transpose densifies. The answer is still
-# the minimum-norm one, so it agrees with the `BandedMatrix` path above.
-@testset "Underdetermined AlmostBandedMatrix (#419)" begin
+# adjoint cannot stay structured: banded plus dense fill rows turns into dense
+# fill columns, so the QR of the adjoint densifies. The answer is still the
+# minimum-norm one, so it agrees with the `BandedMatrix` path above.
+@testset "Underdetermined AlmostBandedMatrix (#419), $T" for T in (Float64, ComplexF64)
     for (m, k, l, u, nfill) in ((n - 2, n, 1, 1, 2), (5, 10, 2, 1, 3), (4, 9, 1, 2, 2))
-        Aud = AlmostBandedMatrix(BandedMatrix(fill(2.0, m, k), (l, u)), rand(nfill, k))
+        Aud = AlmostBandedMatrix(BandedMatrix(fill(T(2), m, k), (l, u)), rand(T, nfill, k))
         Aud[band(0)] .+= 1:m
-        bud = rand(m)
+        bud = rand(T, m)
         reference = Matrix(Aud) \ bud
 
         for alg in (nothing, QRFactorization())

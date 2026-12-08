@@ -6,6 +6,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
 using SciMLBase: SciMLBase
+using LinearAlgebra: LinearAlgebra
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
@@ -15,8 +16,45 @@ using SciMLBase: SciMLBase
     Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
 
+# The ChainRules pullback of the constructor hands a lazy wrapper's tangent back as a
+# `Tangent`, which `@from_chainrules` cannot accumulate, so copy the fdata back directly.
+const RealLazyTranspose{T} = Union{
+    LinearAlgebra.Transpose{T, Matrix{T}}, LinearAlgebra.Adjoint{T, Matrix{T}},
+}
+
+@is_primitive MinimalCtx ReverseMode Tuple{
+    Type{<:LinearProblem}, RealLazyTranspose{<:LinearAlgebra.BlasReal},
+    AbstractVector, SciMLBase.NullParameters,
+}
+
+function Mooncake.rrule!!(
+        T::CoDual{<:Type{<:LinearProblem}},
+        A::CoDual{<:RealLazyTranspose{<:LinearAlgebra.BlasReal}},
+        b::CoDual{<:AbstractVector}, p::CoDual{SciMLBase.NullParameters}
+    )
+    prob = zero_fcodual(primal(T)(primal(A), primal(b), primal(p)))
+    function linearproblem_pullback(::NoRData)
+        A.dx.data.parent .+= prob.dx.data.A.data.parent
+        b.dx .+= prob.dx.data.b
+        return NoRData(), NoRData(), NoRData(), NoRData()
+    end
+    return prob, linearproblem_pullback
+end
+
+_increment_A!(dA, ∂A) = dA .+= ∂A
+
+# A lazy `transpose(P)` or `adjoint(P)` has the tangent of `P` as its only field, and for
+# real eltypes both are the transpose of the cotangent of `A`. Complex eltypes are not
+# covered: the tangent alone cannot tell `transpose` from `adjoint`.
+function _increment_A!(
+        dA::Mooncake.FData{@NamedTuple{parent::Matrix{T}}}, ∂A
+    ) where {T <: LinearAlgebra.BlasReal}
+    dA.data.parent .+= transpose(∂A)
+    return dA
+end
+
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
-    f.data.A .+= t.A
+    _increment_A!(f.data.A, t.A)
     f.data.b .+= t.b
 
     return NoRData()

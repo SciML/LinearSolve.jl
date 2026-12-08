@@ -601,3 +601,23 @@ end
         @test sol.u ≈ pinv(Matrix(A))' * dy
     end
 end
+
+@testset "reverse mode through a transposed or adjoint A (#1513)" begin
+    rng = Random.MersenneTwister(0)
+    A = rand(rng, 5, 5) + 5I
+    b = rand(rng, 5)
+    for wrap in (transpose, adjoint)
+        loss(A, b) = sum(solve(LinearProblem(wrap(A), b)).u)
+        u = wrap(A) \ b
+        λ = A \ ones(5)
+        dA, db = Zygote.gradient(loss, A, b)
+        @test dA ≈ -u * λ'
+        @test db ≈ λ
+
+        cache = init(LinearProblem(wrap(ones(5, 5)), ones(5)))
+        solve!(cache)
+        @test cache.cacheval.fell_back_to_qr
+        cache.b = b
+        @test solve!(cache; adjoint = true).u ≈ pinv(ones(5, 5)) * b
+    end
+end

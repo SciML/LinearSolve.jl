@@ -29,6 +29,12 @@ _typed_copy(A) = copy(A)
 _typed_copy(A::Adjoint) = adjoint(copy(parent(A)))
 _typed_copy(A::Transpose) = transpose(copy(parent(A)))
 
+# `lu!` and `qr!` on these run the generic kernels and return a factorization of another
+# type than the cache slot's, so they are factorized out of place
+const _DenseAdjOrTrans = Union{
+    Adjoint{<:Number, <:Matrix}, Transpose{<:Number, <:Matrix},
+}
+
 # `lu`, `qr` and `cholesky` have no `*_instance` for `Adjoint`/`Transpose`, so their cache
 # slots are typed by factorizing this tiny matrix of the same type instead of `A`
 _wrapper_standin(A) = A
@@ -725,7 +731,7 @@ function do_factorization(alg::LUFactorization, A, b, u)
         fact = handle_sparsematrixcsc_lu(A)
     elseif A isa GPUArraysCore.AnyGPUArray
         fact = lu(A; check = false)
-    elseif !ArrayInterface.can_setindex(typeof(A))
+    elseif A isa _DenseAdjOrTrans || !ArrayInterface.can_setindex(typeof(A))
         fact = lu(A, pivot; check = false)
     else
         fact = lu!(A, pivot; check = false)
@@ -1056,7 +1062,7 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = qr(A)
         elseif A isa _QR_DENSE_COPY_TYPES
             fact = qr(Matrix(A), alg.pivot)
-        elseif alg.inplace
+        elseif alg.inplace && !(A isa _DenseAdjOrTrans)
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
             else

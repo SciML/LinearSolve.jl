@@ -486,6 +486,14 @@ function defaultalg(A, b, assump::OperatorAssumptions{Bool})
                 DefaultAlgorithmChoice.LUFactorization
             end
 
+            # MKL, Accelerate and RecursiveFactorization do not take these wrappers. The
+            # more ill-conditioned assumptions stay on GMRES, as SVD does not take them
+        elseif A isa _DenseAdjOrTrans && (
+                __conditioning(assump) === OperatorCondition.IllConditioned ||
+                    __conditioning(assump) === OperatorCondition.WellConditioned
+            )
+            DefaultAlgorithmChoice.LUFactorization
+
             # This catches the cases where a factorization overload could exist
             # For example, BlockBandedMatrix
         elseif A !== nothing && ArrayInterface.isstructured(A)
@@ -1005,11 +1013,12 @@ The fallback only triggers for factorizations the check applies to, so sparse
 function _default_qr_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
-    # `DenseMatrix` (not just "not GPU") because `fell_back_to_qr` reuse on the
+    # Dense CPU storage (not just "not GPU") because `fell_back_to_qr` reuse on the
     # next solve routes dense and sparse to different helpers. All of these are
     # decided by the cache's type, so the branch folds away at compile time.
     if alg.safetyfallback && cache.cacheval isa DefaultLinearSolverInit &&
-            cache.A isa DenseMatrix && _qr_fallback_pivot(cache.A) isa ColumnNorm
+            cache.A isa Union{DenseMatrix, _DenseAdjOrTrans} &&
+            _qr_fallback_pivot(cache.A) isa ColumnNorm
         if sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :qr_rank_deficient)
         end

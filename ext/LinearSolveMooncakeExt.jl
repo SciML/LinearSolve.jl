@@ -6,6 +6,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
 using SciMLBase: SciMLBase
+using LinearAlgebra: ColumnNorm
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
@@ -86,7 +87,7 @@ function Mooncake.rrule!!(
     # The dense fallback factorizes its backup of `A` in place, so `cache.A` (and `A_orig`
     # on a solve that reuses the fallback) can hold QR factors rather than the matrix.
     dense_fallback = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
-        LinearSolve._qr_fallback_pivot(A_orig) isa LinearSolve.ColumnNorm
+        LinearSolve._qr_fallback_pivot(A_orig) isa ColumnNorm
     A_fwd = dense_fallback ? copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).

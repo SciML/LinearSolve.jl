@@ -29,6 +29,12 @@ _typed_copy(A) = copy(A)
 _typed_copy(A::Adjoint) = adjoint(copy(parent(A)))
 _typed_copy(A::Transpose) = transpose(copy(parent(A)))
 
+# `lu`, `qr` and `cholesky` have no `*_instance` for `Adjoint`/`Transpose`, so their cache
+# slots are typed by factorizing this tiny matrix of the same type instead of `A`
+_wrapper_standin(A) = A
+_wrapper_standin(A::Adjoint{<:Any, <:Matrix}) = adjoint(similar(parent(A), 0, 0))
+_wrapper_standin(A::Transpose{<:Any, <:Matrix}) = transpose(similar(parent(A), 0, 0))
+
 """
     _copy_A_for_safety(cache::LinearCache)
 
@@ -215,7 +221,7 @@ function LinearSolve.init_cacheval(
     # `Vector{BlasInt}` pivot; rebuild the instance with it so the cacheval slot
     # type matches for dense CPU arrays whose container isn't `Base.Array`
     # (e.g. `FixedSizeArray`), whose `lu_instance` pivot would otherwise differ.
-    luinst = ArrayInterface.lu_instance(convert(AbstractMatrix, A))
+    luinst = ArrayInterface.lu_instance(_wrapper_standin(convert(AbstractMatrix, A)))
     # `lu_instance` may return a non-`LinearAlgebra.LU` (e.g. `StaticArrays.LU`
     # for a `SizedMatrix`, with fields `L`/`U`/`p` rather than `factors`/`info`);
     # those already carry a `Vector` pivot, so use them as-is.
@@ -799,7 +805,7 @@ function init_cacheval(
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
     error_no_cudss_lu(A)
-    return lu(A; check = false)
+    return lu(_wrapper_standin(A); check = false)
 end
 
 function init_cacheval(
@@ -810,7 +816,9 @@ function init_cacheval(
     error_no_cudss_lu(A)
     A isa GPUArraysCore.AnyGPUArray && return nothing
     ipiv = Vector{LinearAlgebra.BlasInt}(undef, min(size(A)...))
-    fact = LinearAlgebra.generic_lufact!(_typed_copy(A), alg.pivot; check = false)
+    fact = LinearAlgebra.generic_lufact!(
+        _typed_copy(_wrapper_standin(A)), alg.pivot; check = false
+    )
     return _GenericLUFactorizationCache(fact, ipiv, nothing)
 end
 
@@ -1107,7 +1115,7 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
     A isa GPUArraysCore.AnyGPUArray && return qr(A)
-    return qr(A, alg.pivot)
+    return qr(_wrapper_standin(A), alg.pivot)
 end
 
 const PREALLOCATED_QR_NoPivot = ArrayInterface.qr_instance(rand(1, 1))
@@ -1216,7 +1224,9 @@ function init_cacheval(
     elseif LinearSolve.is_cusparse_csr(A) && !LinearSolve.cudss_loaded(A)
         nothing
     else
-        ArrayInterface.cholesky_instance(convert(AbstractMatrix, A), _normalize_pivot(alg.pivot))
+        ArrayInterface.cholesky_instance(
+            _wrapper_standin(convert(AbstractMatrix, A)), _normalize_pivot(alg.pivot)
+        )
     end
 end
 

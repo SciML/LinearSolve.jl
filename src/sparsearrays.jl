@@ -69,6 +69,17 @@ function LinearSolve.makeempty_SparseMatrixCSC(A::AbstractSparseArray)
     return SparseMatrixCSC(0, 0, [1], Int[], eltype(A)[])
 end
 
+# 1x1 rather than empty, which UMFPACK rejects
+function _sparse_standin(P::AbstractSparseMatrixCSC{Tv, Ti}) where {Tv, Ti}
+    return sparse(Ti[1], Ti[1], [one(Tv)], 1, 1)
+end
+function LinearSolve._wrapper_standin(A::Adjoint{<:Number, <:AbstractSparseMatrixCSC})
+    return adjoint(_sparse_standin(parent(A)))
+end
+function LinearSolve._wrapper_standin(A::Transpose{<:Number, <:AbstractSparseMatrixCSC})
+    return transpose(_sparse_standin(parent(A)))
+end
+
 function LinearSolve.init_cacheval(
         alg::RFLUFactorization,
         A::Union{AbstractSparseArray, AbstractSciMLOperator}, b, u, Pl, Pr,

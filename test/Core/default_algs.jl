@@ -974,3 +974,40 @@ end
             typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
     end
 end
+
+@testset "init does not factorize an adjoint or transpose (#1513)" begin
+    n = 50
+    dense_slots = (
+        :LUFactorization, :GenericLUFactorization, :RFLUFactorization,
+        :QRFactorization, :QRFactorizationPivoted, :CholeskyFactorization,
+    )
+    for T in (Float64, ComplexF64), wrap in (transpose, adjoint)
+        M = rand(T, n, n)
+        W = wrap(M' * M + n * I)
+        b = rand(T, n)
+        cacheval = init(LinearProblem(W, b)).cacheval
+        for slot in dense_slots
+            @test Base.summarysize(getfield(cacheval, slot)) < sizeof(T) * n^2
+        end
+        for alg in (
+                nothing, LUFactorization(), GenericLUFactorization(),
+                QRFactorization(false),
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization),
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.GenericLUFactorization),
+            )
+            # the default is GMRES here, whose default tolerance is looser than `≈`
+            sol = solve(LinearProblem(W, b), alg; abstol = 1.0e-12, reltol = 1.0e-12)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ Matrix(W) \ b
+        end
+    end
+
+    S = sprand(n, n, 0.1) + n * I
+    b = rand(n)
+    for wrap in (transpose, adjoint)
+        prob = LinearProblem(wrap(S), b)
+        @test size(init(prob, LUFactorization()).cacheval) == (1, 1)
+        @test size(init(prob, RFLUFactorization()).cacheval[1]) == (1, 1)
+        @test size(init(prob, CholeskyFactorization()).cacheval) == (1, 1)
+    end
+end

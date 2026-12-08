@@ -135,26 +135,26 @@ end
 end
 
 raw"""
-    MinNormQR(qr_of_transpose)
+    MinNormQR(qr_of_adjoint)
 
-The QR factorization of `transpose(A)` for an underdetermined (wide) `A`, used to
+The QR factorization of `adjoint(A)` for an underdetermined (wide) `A`, used to
 produce the minimum-norm solution of `A x = b`.
 
 Structured matrix types can often factor a wide matrix but not solve with the
-result. Going through `Aᵀ` turns the underdetermined solve back into a
+result. Going through `Aᴴ` turns the underdetermined solve back into a
 triangular one:
 
 ```
-Aᵀ = Q R   ⟹   A = Rᵀ Qᵀ   ⟹   x = Q [Rᵀ \ b; 0]
+Aᴴ = Q R   ⟹   A = Rᴴ Qᴴ   ⟹   x = Q [Rᴴ \ b; 0]
 ```
 
 Padding with zeros before applying `Q` is what makes `x` the minimum-norm
 solution, the same one LAPACK's dense `\` returns for an underdetermined system.
 Which factorization to wrap is left to the caller, so each matrix type can pick
-the cheapest `Aᵀ` it can build. See SciML/LinearSolve.jl#419.
+the cheapest `Aᴴ` it can build. See SciML/LinearSolve.jl#419.
 """
 struct MinNormQR{F}
-    qr_of_transpose::F
+    qr_of_adjoint::F
 end
 
 # Defined as `ldiv!` on our own type rather than as another `_ldiv!` method: the
@@ -164,14 +164,14 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
     nrows = length(b)
     # `R` is upper triangular and square in its leading `nrows` block; the rows
     # below it are structurally zero and contribute nothing to the solve.
-    R = view(F.qr_of_transpose.R, 1:nrows, 1:nrows)
+    R = view(F.qr_of_adjoint.R, 1:nrows, 1:nrows)
     y = ldiv!(
         adjoint(LinearAlgebra.UpperTriangular(R)),
         copyto!(similar(x, nrows), b)
     )
     fill!(x, zero(eltype(x)))
     copyto!(view(x, 1:nrows), y)
-    LinearAlgebra.lmul!(F.qr_of_transpose.Q, x)
+    LinearAlgebra.lmul!(F.qr_of_adjoint.Q, x)
     return x
 end
 
@@ -1041,9 +1041,9 @@ function do_factorization(alg::QRFactorization, A, b, u)
         if A isa GPUArraysCore.AnyGPUArray && !is_cusparse(A) && is_underdetermined(A)
             # A GPU `qr` factors a wide matrix happily, but solving with the result
             # builds `UpperTriangular(R)` on an `R` that is not square and throws.
-            # Going through `Aᵀ` turns it back into a triangular solve and gives the
+            # Going through `Aᴴ` turns it back into a triangular solve and gives the
             # minimum-norm solution, which is what dense `\` returns on the CPU.
-            fact = MinNormQR(qr(copy(transpose(A))))
+            fact = MinNormQR(qr(copy(adjoint(A))))
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
         elseif A isa _QR_DENSE_COPY_TYPES
@@ -1072,7 +1072,7 @@ function init_cacheval(
     # Matches the wide GPU branch of `do_factorization`: the slot has to be typed for
     # what will be stored in it, not for a plain `QR`.
     if A_ isa GPUArraysCore.AnyGPUArray && !is_cusparse(A_) && is_underdetermined(A_)
-        return MinNormQR(qr(copy(transpose(A_))))
+        return MinNormQR(qr(copy(adjoint(A_))))
     end
     return ArrayInterface.qr_instance(A_, alg.pivot)
 end

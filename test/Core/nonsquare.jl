@@ -1,4 +1,5 @@
 using LinearSolve, Test
+using JLArrays
 using SparseArrays, LinearAlgebra
 using Krylov
 using Random
@@ -374,4 +375,19 @@ end
     sol = solve(LinearProblem(Al, bl), KrylovJL(KrylovAlg = Krylov.cg_lanczos!))
     @test SciMLBase.successful_retcode(sol)
     @test sol.u ≈ Al \ bl rtol = 1.0e-6
+end
+
+# GPU arrays solve wide systems through `MinNormQR`; `JLArray` reaches that branch
+# on the CPU.
+@testset "Underdetermined GPU array QR, $T" for T in (Float64, ComplexF64)
+    Random.seed!(1512)
+    Aw = rand(T, 3, 6)
+    bw = rand(T, 3)
+    cache = init(LinearProblem(JLArray(Aw), JLArray(bw)), QRFactorization())
+    sol = solve!(cache)
+    @test sol.retcode == LinearSolve.ReturnCode.Success
+    @test Array(sol.u) ≈ Aw \ bw
+    bw2 = rand(T, 3)
+    cache.b = JLArray(bw2)
+    @test Array(solve!(cache).u) ≈ Aw \ bw2
 end

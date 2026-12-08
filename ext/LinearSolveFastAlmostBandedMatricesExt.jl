@@ -29,7 +29,7 @@ function init_cacheval(
     )
     LinearSolve.is_underdetermined(A) ||
         return ArrayInterface.qr_instance(A, alg.pivot)
-    return LinearSolve.MinNormQR(qr(transpose(similar(A, 0, 0))))
+    return LinearSolve.MinNormQR(qr(adjoint(similar(A, 0, 0))))
 end
 
 # For BandedMatrix
@@ -53,13 +53,13 @@ end
 function do_factorization(alg::QRFactorization, A::AlmostBandedMatrix, b, u)
     if LinearSolve.is_underdetermined(A)
         # The same "Not implemented" wall as `BandedMatrix`, solved the same way,
-        # except the transpose cannot stay structured: an `AlmostBandedMatrix` is
-        # banded plus dense fill *rows*, so its transpose has dense fill *columns*
-        # and is not almost-banded. `qr` of the lazy transpose densifies, which is
+        # except the adjoint cannot stay structured: an `AlmostBandedMatrix` is
+        # banded plus dense fill *rows*, so its adjoint has dense fill *columns*
+        # and is not almost-banded. `qr` of the lazy adjoint densifies, which is
         # the price of returning the same minimum-norm solution the dense and
-        # banded paths give. (`BandedMatrix(transpose(A))` would stay structured
+        # banded paths give. (`BandedMatrix(adjoint(A))` would stay structured
         # but silently discards the fill rows, giving the wrong matrix.)
-        return LinearSolve.MinNormQR(qr(transpose(A)))
+        return LinearSolve.MinNormQR(qr(adjoint(A)))
     end
     return alg.inplace ? qr!(A) : qr(A)
 end

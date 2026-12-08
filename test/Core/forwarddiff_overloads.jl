@@ -781,6 +781,27 @@ end
         @test ForwardDiff.partials.(u, 1) ≈ [0.5, 1.0]
     end
 
+    @testset "Reinitialize overlapping RHS and solution ($operand)" for operand in (:u, :b)
+        A = sparse(Diagonal([2.0, 3.0]))
+        b = [d(2.0, 1.0), d(6.0, 3.0)]
+        cache = init(LinearProblem(A, b), alg)
+        if operand === :u
+            reinit!(cache; u = cache.b)
+        else
+            cache.u .= b
+            b = cache.u
+            reinit!(cache; b)
+        end
+        @test cache.b === b
+        for _ in 1:2
+            u = solve!(cache).u
+            @test ForwardDiff.value.(u) ≈ [1.0, 2.0]
+            @test ForwardDiff.partials.(u, 1) ≈ [0.5, 1.0]
+            @test ForwardDiff.value.(b) == [2.0, 6.0]
+            @test ForwardDiff.partials.(b, 1) == [1.0, 3.0]
+        end
+    end
+
     @testset "Reject short RHS, reinitialize = $reinitialize" for reinitialize in (false, true)
         A = sparse(Diagonal([2.0, 3.0, 4.0]))
         b = [d(2.0, 1.0), d(6.0, -1.0), d(8.0, 3.0)]
@@ -889,7 +910,7 @@ end
         @test dual_isapprox(solve!(cache).u, Matrix(A) \ b; rtol = 1.0e-9)
     end
 
-    @testset "Reject inconsistent dimensions in $operation" for operation in (:A, :u, :reinit)
+    @testset "Reject inconsistent dimensions in $operation" for operation in (:A, :u, :reinit, :rhs_shape, :solution_shape)
         A = sparse(Diagonal([2.0, 3.0]))
         b = [d(2.0, 1.0), d(6.0, 3.0)]
         cache = init(LinearProblem(A, b, 0.0), alg)
@@ -901,17 +922,23 @@ end
             @test_throws DimensionMismatch (cache.A = sparse([4.0;;]))
         elseif operation === :u
             @test_throws DimensionMismatch (cache.u = short_u)
-        else
+        elseif operation === :reinit
             new_A = sparse(Diagonal([4.0, 5.0]))
             @test_throws DimensionMismatch reinit!(cache; A = new_A, b = 2 .* b, u = short_u, p = 1.0)
+        elseif operation === :rhs_shape
+            @test_throws DimensionMismatch reinit!(cache; A = 2 .* A, b = reshape(b, 1, 2))
+        else
+            @test_throws DimensionMismatch reinit!(cache; A = 2 .* A, u = reshape(u, 1, 2))
         end
         @test cache.A === A && cache.b === b && cache.u === u && cache.p === 0.0
         @test dual_isapprox(u, initial; rtol = 1.0e-9)
         @test cache.cacheval === factorization && !cache.isfresh
+        @test dual_isapprox(solve!(cache).u, initial; rtol = 1.0e-9)
     end
 
-    @testset "Integer Dual payload" begin
-        u = only(solve(LinearProblem(sparse([2;;]), [d(1, 1)]; u0 = [0.0]), alg).u)
+    @testset "Integer Dual payload, explicit u0 = $supplied" for supplied in (true, false)
+        u0 = supplied ? [0.0] : nothing
+        u = only(solve(LinearProblem(sparse([2;;]), [d(1, 1)]; u0), alg).u)
         @test ForwardDiff.value(u) === 0.5
         @test only(ForwardDiff.partials(u)) === 0.5
     end

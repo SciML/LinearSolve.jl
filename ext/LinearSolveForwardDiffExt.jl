@@ -423,7 +423,8 @@ end
 
 function sparspak_native_cache(A, b, u0)
     TA, Tb = eltype(A), eltype(b)
-    TA <: Dual && Tb <: Dual && return true
+    integer_dual = Dual{<:Any, <:Integer}
+    TA <: Dual && Tb <: Dual && return !(TA <: integer_dual)
     isnothing(u0) || (u0 isa AbstractVector && ArrayInterface.can_setindex(u0)) || return false
 
     # Sparspak copies b into u and triangularsolve! requires u to have the
@@ -432,7 +433,7 @@ function sparspak_native_cache(A, b, u0)
     Tu = isnothing(u0) ? Tb : eltype(u0)
     factor_type = TA <: integer ? promote_type(TA, Tb) : TA
     solution_type = Tu <: integer ? promote_type(TA, Tb) : Tu
-    return factor_type === solution_type && factor_type <: Number &&
+    return factor_type === solution_type && factor_type <: Number && !(factor_type <: integer_dual) &&
         (Tb <: factor_type || factor_type <: Union{Dual, Complex{<:Dual}})
 end
 
@@ -789,6 +790,8 @@ function setA!(dc::DualLinearCache, A)
 end
 function check_sparspak_dimensions(cache::DualLinearCache; A = cache.A, b = cache.b, u = cache.u)
     rows, cols = size(A)
+    b isa AbstractVector || throw(DimensionMismatch("Sparspak cache expects a vector RHS"))
+    u isa AbstractVector || throw(DimensionMismatch("Sparspak cache expects a vector solution"))
     length(b) == rows || throw(DimensionMismatch("Sparspak matrix has $rows rows but RHS has length $(length(b))"))
     length(u) == cols || throw(DimensionMismatch("Sparspak matrix has $cols columns but solution has length $(length(u))"))
     work_size = (length(cache.primal_b_cache), length(cache.primal_u_cache))
@@ -805,6 +808,9 @@ function setb!(dc::DualLinearCache, b)
             rhs_type = dc.partials_b === nothing ? typeof(lc.b) : typeof(dc.b)
             b = convert(rhs_type, b)
         end
+        # Detach solution buffers without changing their concrete cache field types.
+        Base.mightalias(dc.u, b) && setfield!(dc, :dual_u, deepcopy(dc.u))
+        Base.mightalias(lc.u, b) && (lc.u = deepcopy(lc.u))
         return setfield!(dc, :dual_b, b)
     end
 
@@ -824,6 +830,7 @@ end
 function setu!(dc::DualLinearCache{DT}, u) where {DT}
     if dc.linear_cache.alg isa SparspakFactorization
         u = convert(typeof(dc.u), u)
+        Base.mightalias(u, dc.b) && (u = deepcopy(u))
     end
 
     # Put the Dual-stripped versions in the LinearCache

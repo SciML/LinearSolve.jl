@@ -601,3 +601,30 @@ end
         @test sol.u ≈ pinv(Matrix(A))' * dy
     end
 end
+
+@testset "adjoint when the default picks Krylov for a transposed matrix (#1514)" begin
+    # `adjoint(transpose(M)) === M` for real `M`, so the adjoint problem is a plain matrix
+    # whose default cache has no Krylov slots.
+    rng = Random.MersenneTwister(1514)
+    n = 50
+    M = rand(rng, n, n) + n * I
+    b = rand(rng, n)
+    dy = rand(rng, n)
+
+    matrices = Any[transpose(M), adjoint(M), transpose(M + im * rand(rng, n, n))]
+    # Julia 1.11+ cannot yet `init` a default cache for a transposed sparse matrix.
+    VERSION < v"1.11" && push!(matrices, transpose(sparse(M)))
+    for A in matrices
+        cache = init(LinearProblem(A, convert(Vector{eltype(A)}, b)))
+        @test cache.alg.alg == LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+        solve!(cache)
+        cache.b = convert(Vector{eltype(A)}, dy)
+        @test solve!(cache; adjoint = true).u ≈ Matrix(A)' \ dy rtol = 1.0e-6
+    end
+
+    x = transpose(M) \ b
+    λ = M \ ones(n)
+    dM, db = Zygote.gradient((N, y) -> sum(solve(LinearProblem(transpose(N), y)).u), M, b)
+    @test db ≈ λ rtol = 1.0e-6
+    @test dM ≈ -x * λ' rtol = 1.0e-6
+end

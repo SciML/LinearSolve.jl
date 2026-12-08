@@ -172,7 +172,7 @@ linearsolve_internal_accesses = (
 external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
-    :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
     # LinearAlgebra (+ .BLAS / .LAPACK)
     :AdjointFactorization, :BlasFloat, :BlasInt, :PivotingStrategy, :QRCompactWY,
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),

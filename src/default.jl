@@ -1384,10 +1384,13 @@ end
             quote
                 # `adjoint` rather than `transpose` to match the other branches, which
                 # differ for a complex eltype, and `.u` because the caller wants the
-                # solution vector the sibling branches return.
+                # solution vector the sibling branches return. Solve with the Krylov
+                # method itself rather than `cache.alg`: `adjoint(cache.A)` can be a
+                # plain matrix (`adjoint(transpose(A)) === A` for real `A`), whose
+                # default cache has no Krylov slots.
                 invprob = LinearSolve.LinearProblem(adjoint(cache.A), dy)
                 solve(
-                    invprob, cache.alg;
+                    invprob, $(algchoice_to_alg(alg));
                     abstol = cache.abstol,
                     reltol = cache.reltol,
                     verbose = cache.verbose

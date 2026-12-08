@@ -395,3 +395,21 @@ end
     A_grad = en_jac[2] |> vec
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
+
+@testset "gradient through a lazily transposed matrix (#1514)" begin
+    n = 20
+    M = [1 / (i + 2j) for i in 1:n, j in 1:n] + n * I
+    b = collect(range(1.0, 2.0; length = n))
+
+    @testset for wrapper in (transpose, adjoint), alg in (nothing, LUFactorization())
+        loss(N, y) = sum(solve(LinearProblem(wrapper(N), y), alg).u)
+        x = transpose(M) \ b
+        λ = M \ ones(n)
+
+        cache = prepare_gradient_cache(loss, copy(M), copy(b))
+        value, gradient = Mooncake.value_and_gradient!!(cache, loss, copy(M), copy(b))
+        @test value ≈ sum(x) rtol = 1.0e-6
+        @test gradient[2] ≈ -x * λ' rtol = 1.0e-6
+        @test gradient[3] ≈ λ rtol = 1.0e-6
+    end
+end

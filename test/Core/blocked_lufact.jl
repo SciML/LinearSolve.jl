@@ -260,3 +260,29 @@ end
         end
     end
 end
+
+# Runs in a subprocess: it overwrites LinearSolve methods, which must not leak
+# into the other testsets.
+@testset "redefining _blocked_lu_use_microkernel to false avoids the microkernel" begin
+    script = """
+    using LinearSolve, LinearAlgebra, Test
+    @eval LinearSolve _blocked_lu_use_microkernel(::StridedMatrix) = false
+    @eval LinearSolve function _blocked_lu_schur_micro!(
+            A::AbstractMatrix{T}, m::Int, j0::Int, j1::Int,
+            c0::Int, c1::Int, rowblock::Int, pack::Vector{T}
+        ) where {T}
+        error("blocked LU microkernel reached")
+    end
+    for T in (Float64, Float32)
+        n = 80
+        A = rand(T, n, n) + n * I
+        x = rand(T, n)
+        sol = solve(LinearProblem(A, A * x), GenericLUFactorization())
+        sol.retcode == ReturnCode.Success || exit(1)
+        isapprox(sol.u, x; rtol = 100 * n * eps(T)) || exit(1)
+    end
+    exit(0)
+    """
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`
+    @test success(pipeline(cmd; stdout, stderr))
+end

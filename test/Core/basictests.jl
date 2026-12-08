@@ -782,10 +782,11 @@ end
         end
     end
 
-    @testset "Simple GMRES blocked layout allocations" begin
-        bs, nblk = 8, 500
+    @testset "Simple GMRES blocked layout allocations, bs = $bs" for
+        (bs, nblk) in ((8, 500), (32, 125))
+
         Random.seed!(1)
-        Ab = blockdiag([sparse(randn(bs, bs) + 6I) for _ in 1:nblk]...)
+        Ab = blockdiag([sparse(randn(bs, bs) / sqrt(bs) + 2I) for _ in 1:nblk]...)
         bb = rand(bs * nblk)
         kw = (; abstol = 1.0e-10, reltol = 1.0e-10, maxiters = 1000)
         cacheb = init(LinearProblem(Ab, copy(bb)), SimpleGMRES(; blocksize = bs); kw...)

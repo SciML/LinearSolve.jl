@@ -39,8 +39,8 @@ _reset_refine_norm!(::Tuple{}) = nothing
 _reset_refine_norm!(refine_buffers) = (refine_buffers[4][] = NaN; nothing)
 
 # Frobenius norm for the stopping test. `norm(A)` rescales to avoid overflow, which makes
-# it about ten times slower than a matrix-vector product, so it is only the fallback for
-# entries large or small enough to overflow or underflow the plain sum.
+# it slower than the plain sum, so it is only the fallback for entries large or small
+# enough to overflow or underflow that sum.
 function _frobenius_norm(A)
     s = sqrt(sum(abs2, A))
     return isfinite(s) && !iszero(s) ? s : norm(A)

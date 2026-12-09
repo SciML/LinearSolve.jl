@@ -88,29 +88,33 @@ A = rand(1000, 1000) + 10I
 b = rand(1000)
 prob = LinearProblem(A, b)
 
-# Float32 accuracy, about 1e-6
+# Float32 accuracy
 sol = solve(prob, OpenBLAS32MixedLUFactorization())
 @show norm(A * sol.u - b) / norm(b)
 
-# Float64 accuracy, about 1e-15, after 2 or 3 refinement steps
+# Refined towards Float64 accuracy; `sol.iters` is the number of steps taken
 sol = solve(prob, OpenBLAS32MixedLUFactorization(refine = 10))
 @show norm(A * sol.u - b) / norm(b) sol.iters
 ```
 
 **When to use refinement:**
-- `cond(A)` is below about `1e7`. There 3 or 4 steps give a solution as accurate as a
-  Float64 LU. For worse conditioned matrices, use a Float64 factorization.
-- The library factorizes much faster in Float32 than in Float64. A large `refine` costs
-  nothing extra, since refinement stops at working precision.
+- `cond(A)` is below about `1e7`. On random test matrices with `cond(A)` from `1e4` to
+  `1e7`, refinement brought the normwise backward error down to Float64 roundoff in 3 to
+  7 steps, more steps for larger `cond(A)`. For worse conditioned matrices, use a Float64
+  factorization.
+- The library factorizes much faster in Float32 than in Float64. Setting `refine` higher
+  than needed costs little, since refinement stops once the residual reaches working
+  precision or stops decreasing.
 - Each factorization is used for few solves. Every refinement step adds a product with
   `A` and a Float32 solve, so with many right-hand sides per factorization a cached
-  Float64 solve is faster.
+  Float64 solve can be faster.
 
 The default `refine_update = :standard` is classical iterative refinement.
 `refine_update = :linesearch` is the stable iterative refinement of
 [Wu, Squillante, Kalantzis and Horesh](https://doi.org/10.1016/j.cam.2025.116746)
 (Algorithm 2), which scales each correction by the step that minimizes the residual
-norm. It never raises the residual, at the cost of one more product with `A` per step.
+norm, at the cost of one more product with `A` per step. With either rule, a step that
+does not lower the residual is rejected and ends refinement.
 
 !!! note
     

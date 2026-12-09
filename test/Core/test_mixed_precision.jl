@@ -12,6 +12,9 @@ Random.seed!(123)
 struct NaNCorrection end
 (::NaNCorrection)(d, r) = fill!(d, NaN)
 
+struct ZeroCorrection end
+(::ZeroCorrection)(d, r) = fill!(d, 0)
+
 struct ExactCorrection{TA}
     A::TA
 end
@@ -185,9 +188,23 @@ end
     backward_err(A, x, b) = norm(A * x - b) / (norm(A) * norm(x) + norm(b))
 
     @testset "Constructor validation" begin
-        @test_throws ArgumentError OpenBLAS32MixedLUFactorization(refine_update = :bogus)
-        @test OpenBLAS32MixedLUFactorization().refine == 0
-        @test OpenBLAS32MixedLUFactorization().refine_update === :standard
+        # `throwerror = false` builds the algorithms whose backend is not loaded, so every
+        # constructor path is checked, including Metal's on other platforms
+        constructors = (
+            MKL32MixedLUFactorization, AppleAccelerate32MixedLUFactorization,
+            OpenBLAS32MixedLUFactorization,
+            (; kw...) -> RF32MixedLUFactorization(; throwerror = false, kw...),
+            (; kw...) -> CUDAOffload32MixedLUFactorization(; throwerror = false, kw...),
+            (; kw...) -> MetalOffload32MixedLUFactorization(; throwerror = false, kw...),
+        )
+        for make in constructors
+            @test_throws ArgumentError make(refine_update = :bogus)
+            @test_throws ArgumentError make(refine = -1)
+            @test make().refine == 0
+            @test make().refine_update === :standard
+            alg = make(refine = 3, refine_update = :linesearch)
+            @test (alg.refine, alg.refine_update) == (3, :linesearch)
+        end
     end
 
     @testset "Shared loop: guard and update rules" begin
@@ -213,6 +230,14 @@ end
             @test u ≈ [0.5, 0.5]
             @test info.converged
             @test info.iters == 1
+
+            # A zero correction does not lower the residual, so no step is counted
+            u = [0.4, 0.4]
+            info = LinearSolve._refine!(
+                ZeroCorrection(), u, A, b, bufs(), update; maxiters = 3
+            )
+            @test u == [0.4, 0.4]
+            @test info.iters == 0
         end
         @test_throws ArgumentError LinearSolve._update_rule(:bogus)
 
@@ -296,8 +321,11 @@ end
                     AppleAccelerate32MixedLUFactorization,
                 )
                 @testset "refinement adds no allocations to a cached solve" begin
-                    @test cached_solve_allocs(Alg(refine = 3), A, b) <=
-                        cached_solve_allocs(Alg(refine = 0), A, b)
+                    for update in (:standard, :linesearch)
+                        alg = Alg(refine = 3, refine_update = update)
+                        @test cached_solve_allocs(alg, A, b) <=
+                            cached_solve_allocs(Alg(refine = 0), A, b)
+                    end
                 end
             end
 
@@ -336,12 +364,16 @@ end
                 @test 1 <= sol.iters <= 4
                 @test backward_err(Aw, sol.u, b) < 1.0e-14
 
-                # The cached norm of A, used by the stopping test, follows a new matrix
+                # The cached norm of A, used by the stopping test, follows a new matrix.
+                # Scaling A down scales u up, so a stale (larger) norm would loosen the
+                # stopping test by the same factor and end refinement early.
                 cache = init(LinearProblem(Aw, b), Alg(refine = 20))
                 solve!(cache)
-                cache.A = 1000 .* Aw
+                As = 1.0e-8 .* Aw
+                cache.A = As
                 sol = solve!(cache)
-                @test backward_err(1000 .* Aw, sol.u, b) < 1.0e-14
+                @test last(cache.cacheval)[4][] ≈ norm(As)
+                @test backward_err(As, sol.u, b) < 1.0e-15
                 @test sol.iters <= 4
             end
         end

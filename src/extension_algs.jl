@@ -391,7 +391,7 @@ struct CUDAOffload32MixedLUFactorization <: AbstractFactorization
         if ext === nothing && throwerror
             error("CUDAOffload32MixedLUFactorization requires that CUDA is loaded, i.e. `using CUDA`")
         else
-            _validate_refine_update(refine_update)
+            _validate_refine(refine, refine_update)
             return new(refine, refine_update)
         end
     end
@@ -1486,6 +1486,7 @@ struct MetalOffload32MixedLUFactorization <: AbstractFactorization
     function MetalOffload32MixedLUFactorization(;
             refine::Int = 0, refine_update::Symbol = :standard, throwerror = true
         )
+        _validate_refine(refine, refine_update)
         return @static if !Sys.isapple()
             if throwerror
                 error("MetalOffload32MixedLUFactorization is only available on Apple platforms")
@@ -1497,7 +1498,6 @@ struct MetalOffload32MixedLUFactorization <: AbstractFactorization
             if ext === nothing && throwerror
                 error("MetalOffload32MixedLUFactorization requires that Metal.jl is loaded, i.e. `using Metal`")
             else
-                _validate_refine_update(refine_update)
                 return new(refine, refine_update)
             end
         end
@@ -1648,8 +1648,8 @@ for large matrices when reduced precision is acceptable.
 ## Keyword Arguments
 
   - `refine`: maximum iterative refinement steps (default `0`, none). Each step computes
-    the residual in the precision of `A` and reuses the Float32 factorization. Steps that
-    raise the residual are rejected.
+    the residual in the precision of `A` and reuses the Float32 factorization. A step
+    that does not lower the residual is rejected and ends refinement.
   - `refine_update`: `:standard` (`x ← x + d`) or `:linesearch` (`x ← x + α*d`, `α`
     minimizing the residual norm).
 
@@ -1673,7 +1673,7 @@ struct MKL32MixedLUFactorization <: AbstractDenseFactorization
     refine_update::Symbol
 
     function MKL32MixedLUFactorization(; refine::Int = 0, refine_update::Symbol = :standard)
-        _validate_refine_update(refine_update)
+        _validate_refine(refine, refine_update)
         return new(refine, refine_update)
     end
 end
@@ -1688,8 +1688,8 @@ provide significant speedups on Apple hardware when reduced precision is accepta
 ## Keyword Arguments
 
   - `refine`: maximum iterative refinement steps (default `0`, none). Each step computes
-    the residual in the precision of `A` and reuses the Float32 factorization. Steps that
-    raise the residual are rejected.
+    the residual in the precision of `A` and reuses the Float32 factorization. A step
+    that does not lower the residual is rejected and ends refinement.
   - `refine_update`: `:standard` (`x ← x + d`) or `:linesearch` (`x ← x + α*d`, `α`
     minimizing the residual norm).
 
@@ -1715,7 +1715,7 @@ struct AppleAccelerate32MixedLUFactorization <: AbstractDenseFactorization
     function AppleAccelerate32MixedLUFactorization(;
             refine::Int = 0, refine_update::Symbol = :standard
         )
-        _validate_refine_update(refine_update)
+        _validate_refine(refine, refine_update)
         return new(refine, refine_update)
     end
 end
@@ -1730,8 +1730,8 @@ for large matrices when reduced precision is acceptable.
 ## Keyword Arguments
 
   - `refine`: maximum iterative refinement steps (default `0`, none). Each step computes
-    the residual in the precision of `A` and reuses the Float32 factorization. Steps that
-    raise the residual are rejected.
+    the residual in the precision of `A` and reuses the Float32 factorization. A step
+    that does not lower the residual is rejected and ends refinement.
   - `refine_update`: `:standard` (`x ← x + d`) or `:linesearch` (`x ← x + α*d`, `α`
     minimizing the residual norm).
 
@@ -1757,7 +1757,7 @@ struct OpenBLAS32MixedLUFactorization <: AbstractDenseFactorization
     function OpenBLAS32MixedLUFactorization(;
             refine::Int = 0, refine_update::Symbol = :standard
         )
-        _validate_refine_update(refine_update)
+        _validate_refine(refine, refine_update)
         return new(refine, refine_update)
     end
 end
@@ -1820,7 +1820,7 @@ struct RF32MixedLUFactorization{P, T} <: AbstractDenseFactorization
             throwerror &&
                 error("RF32MixedLUFactorization requires that RecursiveFactorization.jl is loaded, i.e. `using RecursiveFactorization`")
         end
-        _validate_refine_update(refine_update)
+        _validate_refine(refine, refine_update)
         return new{P, T}(refine, refine_update)
     end
 end

@@ -43,8 +43,14 @@ function _update_rule(rule::Symbol)
     )
 end
 
-# Throw the `ArgumentError` from `_update_rule` early, in a constructor
-_validate_refine_update(rule) = (_update_rule(rule); nothing)
+# Check the refinement keywords in a constructor: `refine` must be nonnegative, and
+# `refine_update` must name a rule (the `ArgumentError` comes from `_update_rule`)
+function _validate_refine(refine, rule)
+    refine >= 0 ||
+        throw(ArgumentError("`refine` must be nonnegative, got `$refine`"))
+    _update_rule(rule)
+    return nothing
+end
 
 # r = b - A*u, and its norm
 function _residual!(r, A, b, u)
@@ -87,9 +93,9 @@ Refine `u`, an approximate solution of `A*u = b` (a vector or a matrix), in plac
 step computes the residual `r = b - A*u`, asks `correct!(d, r)` to fill `d` with an
 approximate solution of `A*d = r`, and forms a candidate from `d` with `update`.
 
-A step is accepted only if it does not increase `‖r‖`, so the residual of the result is
-never larger than that of the input. A smaller residual usually, but not always, means a
-more accurate solution. A candidate whose residual is larger or `NaN` ends the loop and is
+A step is accepted only if it lowers `‖r‖`, so the residual of the result is never larger
+than that of the input. A smaller residual usually, but not always, means a more accurate
+solution. A candidate whose residual is not smaller, or is `NaN`, ends the loop and is
 discarded.
 The loop also ends when `‖r‖ ≤ tol`, after `maxiters` steps, or when a step lowers `‖r‖`
 by less than a factor `stagnation`.
@@ -111,8 +117,9 @@ function _refine!(
         _candidate!(d, w, u, r, A, update) # `d` now holds the candidate solution
         rn_new = _residual!(r, A, b, d)
 
-        # Written as a negated comparison so that a NaN residual is rejected
-        !(rn_new <= rn) && break
+        # Written as a negated comparison so that a NaN residual is rejected. A step that
+        # leaves the residual unchanged (a zero correction, say) is rejected too.
+        !(rn_new < rn) && break
         copyto!(u, d)
         iters += 1
 

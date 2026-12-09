@@ -35,11 +35,6 @@ end
 @from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, Nothing} true ReverseMode
 
 # rrules for solve!
-# NOTE - Avoid Mooncake.prepare_gradient_cache, only use Mooncake.prepare_pullback_cache (and therefore Mooncake.value_and_pullback!!)
-# calling Mooncake.prepare_gradient_cache for functions with solve! will activate unsupported Adjoint case exception for below rrules
-# This is because in Mooncake.prepare_gradient_cache we reset stacks + state by passing in zero gradient in the reverse pass once.
-# However, if one has a valid cache then they can directly use Mooncake.value_and_gradient!!.
-
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, Nothing, Vararg}
 
@@ -60,7 +55,6 @@ function Mooncake.rrule!!(
 
     cache = primal(_cache)
     alg = primal(_alg)
-    _args = map(primal, args)
 
     (; A, b, sensealg) = cache
     A_orig = copy(A)
@@ -85,15 +79,22 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
+    # Keep the forward solution for the pullback, so it need not re-factorise and
+    # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
+    u_fwd = copy(sol.x.u)
     cache.A = A_orig
     cache.b = b_orig
 
     function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
-        alg = cache.alg
-        cachenew = init(LinearProblem(cache.A, cache.b), alg, _args...; kwargs...)
-        new_sol = solve!(cachenew)
         ∂u = sol.dx.data.u
+        # Only a direct read of `cache.u` puts a cotangent on it; `sol.u` has its own.
+        if !iszero(fdata(_cache.dx).fields.u)
+            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
+        end
+        if iszero(∂u)
+            return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
+        end
 
         if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
@@ -110,17 +111,12 @@ function Mooncake.rrule!!(
             ).u
         end
 
-        tu = adjoint(new_sol.u)
+        tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
         ∂b = λ
 
-        if (iszero(∂b) || iszero(∂A)) && !iszero(tu)
-            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
-        end
-
         fdata(_cache.dx).fields.A .+= ∂A
         fdata(_cache.dx).fields.b .+= ∂b
-        fdata(_cache.dx).fields.u .+= ∂u
 
         # rdata for cache is a struct with NoRdata field values
         return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)

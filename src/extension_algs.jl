@@ -355,7 +355,7 @@ end
 
 """
     CUDAOffload32MixedLUFactorization(;
-        refine = 0, refine_update = :standard, throwerror = true
+        refine = 0, refine_update = :standard, residualsafety = false, throwerror = true
     )
 
 A mixed precision GPU-accelerated LU factorization that converts matrices to Float32
@@ -365,8 +365,8 @@ acceptable and memory bandwidth is a bottleneck.
 
 ## Keyword Arguments
 
-  - `refine`, `refine_update`: as for [`MKL32MixedLUFactorization`](@ref). Vector
-    right-hand sides only.
+  - `refine`, `refine_update`, `residualsafety`: as for
+    [`MKL32MixedLUFactorization`](@ref). Vector right-hand sides only.
   - `throwerror`: whether to throw an error at construction when the CUDA extension is not
     loaded. Defaults to `true`.
 
@@ -383,16 +383,18 @@ acceptable and memory bandwidth is a bottleneck.
 struct CUDAOffload32MixedLUFactorization <: AbstractFactorization
     refine::Int
     refine_update::Symbol
+    residualsafety::Bool
 
     function CUDAOffload32MixedLUFactorization(;
-            refine::Int = 0, refine_update::Symbol = :standard, throwerror = true
+            refine::Int = 0, refine_update::Symbol = :standard,
+            residualsafety::Bool = false, throwerror = true
         )
         ext = Base.get_extension(@__MODULE__, :LinearSolveCUDAExt)
         if ext === nothing && throwerror
             error("CUDAOffload32MixedLUFactorization requires that CUDA is loaded, i.e. `using CUDA`")
         else
             _validate_refine(refine, refine_update)
-            return new(refine, refine_update)
+            return new(refine, refine_update, residualsafety)
         end
     end
 end
@@ -1448,7 +1450,7 @@ end
 
 """
     MetalOffload32MixedLUFactorization(;
-        refine = 0, refine_update = :standard, throwerror = true
+        refine = 0, refine_update = :standard, residualsafety = false, throwerror = true
     )
 
 A mixed precision Metal GPU-accelerated LU factorization that converts matrices to Float32
@@ -1458,7 +1460,8 @@ precision is acceptable.
 
 ## Keyword Arguments
 
-  - `refine`, `refine_update`: as for [`MKL32MixedLUFactorization`](@ref).
+  - `refine`, `refine_update`, `residualsafety`: as for
+    [`MKL32MixedLUFactorization`](@ref).
   - `throwerror`: whether to throw an error at construction when not on an Apple
     platform or when the Metal extension is not loaded. Defaults to `true`.
 
@@ -1482,23 +1485,25 @@ sol = solve(prob, alg)
 struct MetalOffload32MixedLUFactorization <: AbstractFactorization
     refine::Int
     refine_update::Symbol
+    residualsafety::Bool
 
     function MetalOffload32MixedLUFactorization(;
-            refine::Int = 0, refine_update::Symbol = :standard, throwerror = true
+            refine::Int = 0, refine_update::Symbol = :standard,
+            residualsafety::Bool = false, throwerror = true
         )
         _validate_refine(refine, refine_update)
         return @static if !Sys.isapple()
             if throwerror
                 error("MetalOffload32MixedLUFactorization is only available on Apple platforms")
             else
-                return new(refine, refine_update)
+                return new(refine, refine_update, residualsafety)
             end
         else
             ext = Base.get_extension(@__MODULE__, :LinearSolveMetalExt)
             if ext === nothing && throwerror
                 error("MetalOffload32MixedLUFactorization requires that Metal.jl is loaded, i.e. `using Metal`")
             else
-                return new(refine, refine_update)
+                return new(refine, refine_update, residualsafety)
             end
         end
     end
@@ -1639,7 +1644,9 @@ struct CUSOLVERRFFactorization <: AbstractSparseFactorization
 end
 
 """
-    MKL32MixedLUFactorization(; refine = 0, refine_update = :standard)
+    MKL32MixedLUFactorization(;
+        refine = 0, refine_update = :standard, residualsafety = false
+    )
 
 A mixed precision LU factorization using Intel MKL that performs factorization in Float32
 precision while maintaining Float64 interface. This can provide significant speedups
@@ -1652,6 +1659,10 @@ for large matrices when reduced precision is acceptable.
     that does not lower the residual is rejected and ends refinement.
   - `refine_update`: `:standard` (`x ← x + d`) or `:linesearch` (`x ← x + α*d`, `α`
     minimizing the residual norm).
+  - `residualsafety`: if `true`, every solve that (re)factorizes `A` is followed by a
+    residual check, after any refinement. If `‖A*x - b‖` exceeds `abstol + reltol * ‖b‖`
+    (the tolerances of the solve), the returned solution has
+    `retcode = ReturnCode.APosterioriSafetyFailure`. Defaults to `false`.
 
 ## Performance Notes
 - Converts Float64 matrices to Float32 for factorization
@@ -1671,15 +1682,20 @@ sol = solve(prob, alg)
 struct MKL32MixedLUFactorization <: AbstractDenseFactorization
     refine::Int
     refine_update::Symbol
+    residualsafety::Bool
 
-    function MKL32MixedLUFactorization(; refine::Int = 0, refine_update::Symbol = :standard)
+    function MKL32MixedLUFactorization(;
+            refine::Int = 0, refine_update::Symbol = :standard, residualsafety::Bool = false
+        )
         _validate_refine(refine, refine_update)
-        return new(refine, refine_update)
+        return new(refine, refine_update, residualsafety)
     end
 end
 
 """
-    AppleAccelerate32MixedLUFactorization(; refine = 0, refine_update = :standard)
+    AppleAccelerate32MixedLUFactorization(;
+        refine = 0, refine_update = :standard, residualsafety = false
+    )
 
 A mixed precision LU factorization using Apple's Accelerate framework that performs
 factorization in Float32 precision while maintaining Float64 interface. This can
@@ -1692,6 +1708,7 @@ provide significant speedups on Apple hardware when reduced precision is accepta
     that does not lower the residual is rejected and ends refinement.
   - `refine_update`: `:standard` (`x ← x + d`) or `:linesearch` (`x ← x + α*d`, `α`
     minimizing the residual norm).
+  - `residualsafety`: as for [`MKL32MixedLUFactorization`](@ref).
 
 ## Performance Notes
 - Converts Float64 matrices to Float32 for factorization
@@ -1711,17 +1728,20 @@ sol = solve(prob, alg)
 struct AppleAccelerate32MixedLUFactorization <: AbstractDenseFactorization
     refine::Int
     refine_update::Symbol
+    residualsafety::Bool
 
     function AppleAccelerate32MixedLUFactorization(;
-            refine::Int = 0, refine_update::Symbol = :standard
+            refine::Int = 0, refine_update::Symbol = :standard, residualsafety::Bool = false
         )
         _validate_refine(refine, refine_update)
-        return new(refine, refine_update)
+        return new(refine, refine_update, residualsafety)
     end
 end
 
 """
-    OpenBLAS32MixedLUFactorization(; refine = 0, refine_update = :standard)
+    OpenBLAS32MixedLUFactorization(;
+        refine = 0, refine_update = :standard, residualsafety = false
+    )
 
 A mixed precision LU factorization using OpenBLAS that performs factorization in Float32
 precision while maintaining Float64 interface. This can provide significant speedups
@@ -1734,6 +1754,7 @@ for large matrices when reduced precision is acceptable.
     that does not lower the residual is rejected and ends refinement.
   - `refine_update`: `:standard` (`x ← x + d`) or `:linesearch` (`x ← x + α*d`, `α`
     minimizing the residual norm).
+  - `residualsafety`: as for [`MKL32MixedLUFactorization`](@ref).
 
 ## Performance Notes
 - Converts Float64 matrices to Float32 for factorization
@@ -1753,19 +1774,20 @@ sol = solve(prob, alg)
 struct OpenBLAS32MixedLUFactorization <: AbstractDenseFactorization
     refine::Int
     refine_update::Symbol
+    residualsafety::Bool
 
     function OpenBLAS32MixedLUFactorization(;
-            refine::Int = 0, refine_update::Symbol = :standard
+            refine::Int = 0, refine_update::Symbol = :standard, residualsafety::Bool = false
         )
         _validate_refine(refine, refine_update)
-        return new(refine, refine_update)
+        return new(refine, refine_update, residualsafety)
     end
 end
 
 """
     RF32MixedLUFactorization(;
         pivot = Val(true), thread = Val(true), refine = 0, refine_update = :standard,
-        throwerror = true
+        residualsafety = false, throwerror = true
     )
 
 A mixed precision LU factorization using RecursiveFactorization.jl that performs
@@ -1784,6 +1806,7 @@ for additional performance gains.
   execution.
 - `refine = 0`: Maximum number of iterative refinement steps (0 = no refinement).
 - `refine_update = :standard`: Update rule for refinement (`:standard` or `:linesearch`).
+- `residualsafety = false`: as for [`MKL32MixedLUFactorization`](@ref).
 - `throwerror = true`: Whether to throw an error if RecursiveFactorization.jl is not loaded.
 
 ## Performance Notes
@@ -1810,26 +1833,29 @@ alg3 = RF32MixedLUFactorization(pivot=Val(false))
 struct RF32MixedLUFactorization{P, T} <: AbstractDenseFactorization
     refine::Int
     refine_update::Symbol
+    residualsafety::Bool
 
     function RF32MixedLUFactorization(
             ::Val{P}, ::Val{T};
             refine::Int = 0, refine_update::Symbol = :standard,
-            throwerror = true
+            residualsafety::Bool = false, throwerror = true
         ) where {P, T}
         if !userecursivefactorization(nothing)
             throwerror &&
                 error("RF32MixedLUFactorization requires that RecursiveFactorization.jl is loaded, i.e. `using RecursiveFactorization`")
         end
         _validate_refine(refine, refine_update)
-        return new{P, T}(refine, refine_update)
+        return new{P, T}(refine, refine_update, residualsafety)
     end
 end
 
 function RF32MixedLUFactorization(;
         pivot = Val(true), thread = Val(true), refine::Int = 0,
-        refine_update::Symbol = :standard, throwerror = true
+        refine_update::Symbol = :standard, residualsafety::Bool = false, throwerror = true
     )
-    return RF32MixedLUFactorization(pivot, thread; refine, refine_update, throwerror)
+    return RF32MixedLUFactorization(
+        pivot, thread; refine, refine_update, residualsafety, throwerror
+    )
 end
 
 """

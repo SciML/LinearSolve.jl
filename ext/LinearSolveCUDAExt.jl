@@ -231,6 +231,8 @@ function SciMLBase.solve!(
         kwargs...
     )
     T32 = eltype(cache.A) <: Complex ? ComplexF32 : Float32
+    # As for the other LU factorizations, the residual check runs on fresh factorizations
+    check_safety = alg.residualsafety && cache.isfresh
     if cache.isfresh
         fact, A_gpu_f32, b_gpu_f32, u_gpu_f32, refine_buffers =
             LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
@@ -262,7 +264,9 @@ function SciMLBase.solve!(
 
     A = convert(AbstractMatrix, cache.A)
     iters = LinearSolve._mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
-    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; iters)
+    return LinearSolve._mixed_solution(
+        cache, alg, A, iters, check_safety; retcode = LinearSolve.ReturnCode.Default
+    )
 end
 
 # Lower-precision correction solve for iterative refinement, on the GPU with the cached

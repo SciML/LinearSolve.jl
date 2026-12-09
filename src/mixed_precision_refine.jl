@@ -71,3 +71,15 @@ function _mixed_refine!(u, cache, alg, A, b, refine_buffers)
     )
     return info.iters
 end
+
+# The solution of a mixed precision solve. With `check_safety`, the residual of the final
+# (refined) `u` is checked first, as `residualsafety` does for the other LU factorizations.
+# `retcode` is what the solve returns otherwise: the GPU offloads return `Default`, as on
+# main.
+function _mixed_solution(cache, alg, A, iters, check_safety; retcode = ReturnCode.Success)
+    if check_safety
+        failed = _check_residual_safety(cache, alg, A, cache.u; iters)
+        failed !== nothing && return failed
+    end
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode, iters)
+end

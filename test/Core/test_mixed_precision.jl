@@ -302,6 +302,49 @@ end
                 @test solve(LinearProblem(Aw, bw), Alg()).u ≈ x32 rtol = 1.0e-5
             end
 
+            @testset "residualsafety" begin
+                # Off by default. When on, it checks the final residual against the
+                # tolerances of the solve, as for the other LU factorizations.
+                @test Alg().residualsafety == false
+                ok(sol) = sol.retcode in (ReturnCode.Success, ReturnCode.Default)
+                tol = (; abstol = 0.0, reltol = 1.0e-10)
+                prob = LinearProblem(A, b)
+                @test ok(solve(prob, Alg(refine = 5, residualsafety = true); tol...))
+                # The unrefined Float32 solution does not meet the tolerance
+                @test solve(prob, Alg(residualsafety = true); tol...).retcode ==
+                    ReturnCode.APosterioriSafetyFailure
+
+                # A failed check still reports the refinement steps taken: one step
+                # lowers the residual but does not reach a tolerance near roundoff
+                sol = solve(
+                    prob, Alg(refine = 1, residualsafety = true);
+                    abstol = 0.0, reltol = 1.0e-15
+                )
+                @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+                @test sol.iters == 1
+
+                # A matrix right-hand side is checked as a whole
+                probm = LinearProblem(A, randn(n, 3))
+                @test ok(solve(probm, Alg(refine = 5, residualsafety = true); tol...))
+                @test solve(probm, Alg(residualsafety = true); tol...).retcode ==
+                    ReturnCode.APosterioriSafetyFailure
+
+                # Nor does refinement that cannot converge; without the check the same
+                # solve succeeds
+                Ah = illcond(Float64, n, 9)
+                bh = randn(n)
+                probh = LinearProblem(Ah, bh)
+                sol = solve(probh, Alg(refine = 10, residualsafety = true); tol...)
+                @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+                @test ok(solve(probh, Alg(refine = 10); tol...))
+
+                # Only a solve that factorizes is checked, as for the other LUs
+                cache = init(probh, Alg(refine = 10, residualsafety = true); tol...)
+                @test solve!(cache).retcode == ReturnCode.APosterioriSafetyFailure
+                cache.b = randn(n)
+                @test ok(solve!(cache))
+            end
+
             @testset "cond = 1e9: the residual is never worse" begin
                 # The Float32 factors are useless here, so refinement cannot converge,
                 # but it must not make the residual larger.

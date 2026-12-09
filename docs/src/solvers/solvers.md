@@ -116,6 +116,11 @@ The default `refine_update = :standard` is classical iterative refinement.
 norm, at the cost of one more product with `A` per step. With either rule, a step that
 does not lower the residual is rejected and ends refinement.
 
+Like the other LU factorizations, the solve does not check whether refinement reached
+working precision. To check the result, pass `residualsafety = true`, as for the other LU
+factorizations: the solve then returns `ReturnCode.APosterioriSafetyFailure` when
+`‖A*x - b‖` exceeds `abstol + reltol*‖b‖`.
+
 !!! note
     
     Performance details for dense LU-factorizations can be highly dependent on the hardware configuration.

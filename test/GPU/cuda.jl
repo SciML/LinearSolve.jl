@@ -341,4 +341,14 @@ end
     A2 = A + I
     cache.A = A2
     @test backward_err(A2, solve!(cache).u, b2) < 1.0e-14
+
+    # residualsafety: the refined solution passes the residual check, the unrefined
+    # Float32 solution does not. Without the check the retcode is `Default`, as on main.
+    tol = (; abstol = 0.0, reltol = 1.0e-10)
+    prob = LinearProblem(A, b)
+    alg_rs(refine) = CUDAOffload32MixedLUFactorization(; refine, residualsafety = true)
+    @test solve(prob, alg_rs(10); tol...).retcode == ReturnCode.Default
+    @test solve(prob, alg_rs(0); tol...).retcode == ReturnCode.APosterioriSafetyFailure
+    @test solve(prob, CUDAOffload32MixedLUFactorization(); tol...).retcode ==
+        ReturnCode.Default
 end

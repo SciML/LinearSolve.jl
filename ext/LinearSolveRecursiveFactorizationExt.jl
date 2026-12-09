@@ -159,6 +159,8 @@ function SciMLBase.solve!(
     A = cache.A
     A = convert(AbstractMatrix, A)
 
+    # As for the other LU factorizations, the residual check runs on fresh factorizations
+    check_safety = alg.residualsafety && cache.isfresh
     if cache.isfresh
         # Get pre-allocated arrays from cacheval
         luinst, ipiv, A_32, b_32, u_32, refine_buffers =
@@ -203,9 +205,7 @@ function SciMLBase.solve!(
     cache.u .= Torig.(u_32)
 
     iters = LinearSolve._mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
-    return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing; retcode = ReturnCode.Success, iters
-    )
+    return LinearSolve._mixed_solution(cache, alg, A, iters, check_safety)
 end
 
 function SciMLBase.solve!(

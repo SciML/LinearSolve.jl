@@ -66,6 +66,8 @@ function SciMLBase.solve!(
     )
     A = cache.A
     A = convert(AbstractMatrix, A)
+    # As for the other LU factorizations, the residual check runs on fresh factorizations
+    check_safety = alg.residualsafety && cache.isfresh
     if cache.isfresh
         luinst, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl, refine_buffers =
             @get_cacheval(cache, :MetalOffload32MixedLUFactorization)
@@ -99,7 +101,9 @@ function SciMLBase.solve!(
     cache.u .= Torig.(u_f32)
 
     iters = LinearSolve._mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
-    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; iters)
+    return LinearSolve._mixed_solution(
+        cache, alg, A, iters, check_safety; retcode = LinearSolve.ReturnCode.Default
+    )
 end
 
 # Lower-precision correction solve for iterative refinement. The Float32 LU is stored on

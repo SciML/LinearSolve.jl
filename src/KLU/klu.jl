@@ -755,9 +755,9 @@ function klu!(
 end
 
 function klu!(
-        K::KLUFactorization{U}, S::SparseMatrixCSC{U};
+        K::KLUFactorization, S::SparseMatrixCSC;
         check = true, allowsingular = false
-    ) where {U}
+    )
     size(K) == size(S) || throw(ArgumentError("Sizes of K and S must match."))
     increment!(K.colptr)
     increment!(K.rowval)

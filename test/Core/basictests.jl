@@ -243,6 +243,19 @@ end
         end
     end
 
+    @testset "KLU refactor with a lower precision matrix" begin
+        KLU = LinearSolve.KLU
+        @testset "$T" for T in (Float32, ComplexF32)
+            At = sparse(T[4 1 0; 0 3 0; 2 0 5])
+            K = KLU.klu(At)
+            nonzeros(At) .*= 2
+            @test KLU.klu!(K, At) === K
+            x = T[1, 2, 3]
+            @test K \ widen.(At * x) ≈ x
+            @test_throws ArgumentError KLU.klu!(K, sparse(T(1) * I, 3, 3))
+        end
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

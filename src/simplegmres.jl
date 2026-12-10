@@ -522,7 +522,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
             # Update iteration index
             inner_iter += 1
             # Update workspace if more storage is required and restart is set to false
-            if !restart && (inner_iter > memory)
+            if !restart && (inner_iter > length(s))
                 _gmres_grow_pass!(layout, R, s, c, inner_iter, T)
             end
 
@@ -566,7 +566,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
 
             # Compute vₖ₊₁.
             if !(solved || inner_tired || breakdown)
-                if !restart && (inner_iter ≥ memory)
+                if !restart && (inner_iter ≥ length(V))
                     _gmres_grow_krylov!(layout, V, z, T)
                 end
                 _gmres_next_v!(layout, V, z, q, Hbis, ζₖ₊₁, inner_iter)

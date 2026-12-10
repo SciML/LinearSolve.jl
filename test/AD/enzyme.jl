@@ -384,14 +384,34 @@ end
     end
 end
 
-@testset "matrix right-hand side cotangent of a structured matrix, $T" for T in (
-        Float64, ComplexF64,
+@testset "matrix right-hand side gradients, real A and complex B" begin
+    rng = StableRNG(1533)
+    M = rand(rng, 4, 4) + 4I
+    B = rand(rng, ComplexF64, 4, 2)
+    W = rand(rng, ComplexF64, 4, 2)
+    @testset "$(nameof(typeof(alg))), $f" for alg in (LUFactorization(), nothing),
+            f in (matrix_rhs_solve, matrix_rhs_solve!)
+        dB = M' \ W
+        gA = zero(M)
+        gB = zero(B)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), f, Active, Duplicated(copy(M), gA),
+            Duplicated(copy(B), gB), Const(W), Const(alg)
+        )
+        @test gA ≈ real(-dB * (M \ B)')
+        @test gB ≈ dB
+    end
+end
+
+@testset "matrix right-hand side cotangent of a structured matrix, $T A and $S B" for (T, S) in (
+        (Float64, Float64), (Float64, ComplexF64), (ComplexF64, ComplexF64),
     )
     outer_sub! = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)._sparse_outer_sub!
     rng = StableRNG(1533)
-    Z = rand(rng, T, 4, 3)
-    Y = rand(rng, T, 4, 3)
-    G = -Z * Y'
+    Z = rand(rng, S, 4, 3)
+    Y = rand(rng, S, 4, 3)
+    # The cotangent of a real `A` is the real part.
+    G = T <: Real ? real(-Z * Y') : -Z * Y'
     cotangent(dA) = outer_sub!(dA, Z, Y)
     O = zeros(T, 4, 4)
     d, dl, du = zeros(T, 4), zeros(T, 3), zeros(T, 3)

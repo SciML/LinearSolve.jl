@@ -113,7 +113,10 @@ function Mooncake.rrule!!(
 
         tu = adjoint(u_fwd)
         # A matrix right-hand side sums the outer products of the columns.
-        ∂A = λ isa AbstractMatrix ? -(λ * tu) : .-(λ .* tu)
+        ∂A = λ isa AbstractMatrix ? (-λ) * tu : .-(λ .* tu)
+        if λ isa AbstractMatrix && eltype(A_orig) <: Real
+            ∂A = real(∂A)  # `∂A` is complex when the right-hand side is
+        end
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

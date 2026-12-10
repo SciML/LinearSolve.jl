@@ -196,6 +196,11 @@ end
 # Matrix right-hand side: `dA .-= z * y'`, one column at a time through the vector methods
 # so that `dA` keeps its structure.
 function _sparse_outer_sub!(dA::AbstractArray, z::AbstractMatrix, y::AbstractMatrix)
+    # A real `A` with a complex right-hand side takes `real(z * y')`.
+    if eltype(dA) <: Real && eltype(z) <: Complex
+        _sparse_outer_sub!(dA, real(z), real(y))
+        return _sparse_outer_sub!(dA, imag(z), imag(y))
+    end
     # These three test `uplo` against a `Symbol`, so they update the wrong triangle or
     # off-diagonal of an upper-stored `dA`.
     if dA isa Union{
@@ -218,7 +223,9 @@ function _sparse_outer_sub!(dA::AbstractArray, z::AbstractMatrix, y::AbstractMat
     return dA
 end
 
-function _sparse_outer_sub!(dA::StridedMatrix, z::AbstractMatrix, y::AbstractMatrix)
+function _sparse_outer_sub!(
+        dA::StridedMatrix{T}, z::AbstractMatrix{T}, y::AbstractMatrix{T}
+    ) where {T}
     return LinearAlgebra.mul!(dA, z, adjoint(y), -1, 1)
 end
 

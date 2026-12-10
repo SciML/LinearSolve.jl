@@ -364,6 +364,26 @@ end
     end
 end
 
+@testset "matrix right-hand side gradients, real A and complex B" begin
+    rng = StableRNG(1533)
+    M = rand(rng, 4, 4) + 4I
+    B = rand(rng, ComplexF64, 4, 2)
+    W = rand(rng, ComplexF64, 4, 2)
+    @testset "$(nameof(typeof(alg))), $f" for alg in (LUFactorization(), nothing),
+            f in (matrix_rhs_solve, matrix_rhs_solve!)
+        dB = M' \ W
+        rule = prepare_gradient_cache(f, copy(M), copy(B), W, alg)
+        _, grad = Mooncake.value_and_gradient!!(rule, f, copy(M), copy(B), W, alg)
+        @test grad[2] ≈ real(-dB * (M \ B)')
+        @test grad[3] ≈ dB
+    end
+
+    _, pullback = CRC.rrule(solve, LinearProblem(copy(M), copy(B)), LUFactorization())
+    ∂A = pullback((u = W,))[2].A
+    @test eltype(∂A) <: Real
+    @test ∂A ≈ real(-(M' \ W) * (M \ B)')
+end
+
 @testset "solve! with a zero cotangent" begin
     f_5(A, b) = copy(solve!(init(LinearProblem(A, b), LUFactorization())).u)
     rule = Mooncake.build_rrule(f_5, copy(A), copy(b1))

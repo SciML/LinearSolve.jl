@@ -71,7 +71,10 @@ function CRC.rrule(
 
         tu = adjoint(sol.u)
         # A matrix right-hand side sums the outer products of the columns.
-        ∂A = λ isa AbstractMatrix ? -(λ * tu) : .-(λ .* tu)
+        ∂A = λ isa AbstractMatrix ? (-λ) * tu : .-(λ .* tu)
+        if λ isa AbstractMatrix && eltype(prob.A) <: Real
+            ∂A = real(∂A)  # `∂A` is complex when the right-hand side is
+        end
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

@@ -494,10 +494,115 @@ end
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(LinearSolve.FastLUFactorization(), prob1, prob2)
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
+        # Column pivoting has its own workspace type.
+        test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
+    end
 
-        # TODO: Resizing tests. Upstream doesn't currently support it.
-        # Need to be absolutely certain we never segfault with incorrect
-        # ws sizes.
+    @testset "FastQRFactorization refactor with column pivoting ($T)" for T in (Float64, ComplexF64)
+        if T === ComplexF64
+            A1 = T[1 - im 4 + im; 0 1 + im; 0 0]
+            b1 = T[10 + 2im, 2 + 2im, 0]
+            A2 = T[0 1 + im; 0 0; 0 0]
+            b2 = T[3 - im, 0, 0]
+        else
+            A1 = T[1 4; 0 1; 0 0]
+            b1 = T[9, 2, 0]
+            A2 = T[0 1; 0 0; 0 0]
+            b2 = T[1, 0, 0]
+        end
+
+        cache = init(LinearProblem(A1, b1), FastQRFactorization(ColumnNorm()))
+        solve!(cache)
+        cache.A = copy(A2)
+        cache.b = b2
+        x = solve!(cache).u
+
+        expected = qr(copy(A2), ColumnNorm()) \ b2
+        @test x ≈ expected
+        if T === ComplexF64
+            # The minimum-norm solution sets x₁ = 0 and solves (1 + im) * x₂ = 3 - im.
+            @test x ≈ T[0, 1 - 2im]
+        end
+        @test norm(A2 * x - b2) ≈ norm(A2 * expected - b2) atol = eps(real(T))
+    end
+
+    @testset "FastQRFactorization pivoted edge cases" begin
+        alg = FastQRFactorization(ColumnNorm())
+
+        @testset "Aliased strided view" begin
+            parent = [1.0 4 20; 0 1 30; 0 0 40]
+            A_view = @view parent[:, 1:2]
+            rhs = [9.0, 2, 0]
+            expected = qr(copy(A_view), ColumnNorm()) \ rhs
+            sol = solve(
+                LinearProblem(A_view, rhs), alg;
+                alias = LinearAliasSpecifier(alias_A = true),
+            )
+            @test sol.u ≈ expected
+        end
+
+        @testset "Noncontiguous rows on refactor" begin
+            P = [1.0 4; 0 1; 0 0]
+            Q = [1.0 4; 2 5; 3 6; 4 7; 5 8]
+            Q_original = copy(Q)
+            A_initial = @view P[1:1:3, 1:2]
+            cache = init(
+                LinearProblem(A_initial, [9.0, 2, 0]), alg;
+                alias = LinearAliasSpecifier(alias_A = true),
+            )
+            solve!(cache)
+
+            cache.A = @view Q[1:2:5, 1:2]
+            @test_throws ArgumentError solve!(cache)
+            @test Q == Q_original
+        end
+
+        @testset "Noncontiguous rows at init" begin
+            parent = ones(5, 2)
+            A_view = @view parent[1:2:5, :]
+            prob = LinearProblem(A_view, ones(3))
+            alias = LinearAliasSpecifier(alias_A = true)
+            @test_throws ArgumentError init(prob, alg; alias)
+            @test_throws ArgumentError init(prob, FastQRFactorization(); alias)
+        end
+
+        @testset "Zero-row system" begin
+            A_empty = zeros(0, 2)
+            rhs = Float64[]
+            expected = qr(A_empty, ColumnNorm()) \ rhs
+            sol = solve(LinearProblem(A_empty, rhs; u0 = ones(2)), alg)
+            @test sol.u == expected
+            @test_throws DimensionMismatch solve(LinearProblem(A_empty, [1.0]), alg)
+            @test_throws DimensionMismatch solve(LinearProblem(A_empty, rhs; u0 = ones(3)), alg)
+        end
+
+        @testset "Mismatched dimensions" begin
+            A_wide = [1.0 0 2; 0 1 0]
+            @test_throws DimensionMismatch solve(LinearProblem(A_wide, [1.0]), alg)
+            A_tall = [1.0 0; 0 1; 0 0]
+            @test_throws DimensionMismatch solve(
+                LinearProblem(A_tall, [1.0, 2, 0]; u0 = ones(3)), alg
+            )
+        end
+
+        @testset "Workspace resizing" begin
+            A_initial = [1.0 4; 0 1; 0 0; 0 0]
+            cache = init(LinearProblem(A_initial, [9.0, 2, 0, 0]), alg)
+            solve!(cache)
+
+            # Grow the pivot buffer, then change the reflector count at fixed width.
+            for A_new in ([0.0 0 1; 0 0 0; 0 0 0; 0 0 0], [0.0 1 0; 0 0 2])
+                rhs = ones(size(A_new, 1))
+                cache.A = copy(A_new)
+                cache.b = rhs
+                cache.u = zeros(size(A_new, 2))
+                x = solve!(cache).u
+
+                expected = qr(A_new, ColumnNorm()) \ rhs
+                @test x ≈ expected
+                @test norm(A_new * x - rhs) ≈ norm(A_new * expected - rhs) atol = eps(Float64)
+            end
+        end
     end
 
     @testset "SymTridiagonal with LDLtFactorization" begin
@@ -677,6 +782,90 @@ end
         end
     end
 
+    @testset "Simple GMRES blocked layout allocations, bs = $bs" for
+        (bs, nblk) in ((8, 500), (32, 125))
+
+        Random.seed!(1)
+        Ab = blockdiag([sparse(randn(bs, bs) / sqrt(bs) + 2I) for _ in 1:nblk]...)
+        bb = rand(bs * nblk)
+        kw = (; abstol = 1.0e-10, reltol = 1.0e-10, maxiters = 1000)
+        cacheb = init(LinearProblem(Ab, copy(bb)), SimpleGMRES(; blocksize = bs); kw...)
+        ub = copy(solve!(cacheb).u)
+        @test ub ≈ solve(LinearProblem(Ab, bb), SimpleGMRES(); kw...).u rtol = 1.0e-8
+        @test norm(Ab * ub - bb) < 1.0e-8 * norm(bb)
+
+        cacheb.b = bb
+        solve!(cacheb)
+        cacheb.b = bb
+        @test (@allocated solve!(cacheb)) < 1_000_000
+    end
+      
+    @testset "Simple GMRES new A reuses workspace: blocksize = $blocksize" for
+        blocksize in (0, 2)
+
+        nr = 8
+        mask = [blocksize == 0 || (i - 1) ÷ blocksize == (j - 1) ÷ blocksize for i in 1:nr, j in 1:nr]
+        mkA(s) = [float(i == j ? s * (10 + i) : 0.3 * (i + j)) * mask[i, j] for i in 1:nr, j in 1:nr]
+        A1r, A2r = mkA(1), mkA(2)
+        br = float.(1:nr)
+        kw = (; abstol = 1.0e-12, reltol = 1.0e-12)
+        cache = init(
+            LinearProblem(copy(A1r), copy(br)), SimpleGMRES(; blocksize);
+            Pl = Diagonal(diag(A1r)), kw...
+        )
+        @test solve!(cache).u ≈ A1r \ br rtol = 1.0e-10
+        cv = cache.cacheval
+        V = cv.V
+
+        cache.A = copy(A2r)
+        cache.Pl = Diagonal(diag(A2r))
+        @test solve!(cache).u ≈ A2r \ br rtol = 1.0e-10
+        @test cache.cacheval === cv
+        @test cv.V === V
+        @test cv.A === cache.A
+        @test cv.Pl === cache.Pl
+
+        nb = 2000
+        Ab = spdiagm(-1 => -ones(nb - 1), 0 => fill(2.1, nb), 1 => fill(-0.7, nb - 1))
+        Ab2 = copy(Ab)
+        Ab2.nzval .*= 1.0001
+        cb = init(LinearProblem(Ab, rand(nb)), SimpleGMRES(); kw...)
+        solve!(cb)
+        step() = (cb.A = Ab2; solve!(cb))
+        step()
+        @test (@allocated step()) < 10_000
+        @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
+    end
+          
+    # `restart = false` grows the Krylov basis past `memory` once; re-solving a
+    # reused cache must not grow it again.
+    @testset "Simple GMRES unrestarted resolve does not grow: blocksize = $blocksize" for
+        blocksize in (0, 5)
+
+        ng = 40
+        Ag = [
+            float(i == j ? 10 + i : 0.3 * (i + j)) *
+                (blocksize == 0 || (i - 1) ÷ blocksize == (j - 1) ÷ blocksize)
+                for i in 1:ng, j in 1:ng
+        ]
+        bg = float.(1:ng)
+        cache = init(
+            LinearProblem(copy(Ag), copy(bg)),
+            SimpleGMRES(; restart = false, blocksize, memory = 2);
+            abstol = 1.0e-12, reltol = 1.0e-12
+        )
+        @test solve!(cache).u ≈ Ag \ bg rtol = 1.0e-10
+        nV = length(cache.cacheval.V)
+        @test nV > 2
+        nR = length(cache.cacheval.R)
+        for _ in 1:10
+            cache.b = copy(bg)
+            @test solve!(cache).u ≈ Ag \ bg rtol = 1.0e-10
+        end
+        @test length(cache.cacheval.V) == nV
+        @test length(cache.cacheval.R) == nR
+    end
+
     # The Arnoldi loop builds its Krylov space from `Pl \ (b - Ax)`, so the
     # starting residual has to be preconditioned the same way. `_init_cacheval`
     # applied `Pl` instead of `Pl \ `, which seeded the first pass with the wrong
@@ -837,6 +1026,54 @@ end
                     @test norm(A5 * sol.u - small) / norm(small) <= 1.0e-9
                     @test sol.retcode == ReturnCode.Success
                 end
+            end
+
+            @testset "update_tolerances! then solve" begin
+                Random.seed!(1)
+                n = 10
+                A = Matrix(SymTridiagonal(fill(2.5, n), fill(-1.0, n - 1)))
+                b = collect(1.0:n)
+                prob = LinearProblem(A, b)
+                expected = A \ b
+                abstol, reltol = 1.0e-9, 2.0e-10
+                @testset "$f with Pl = $(typeof(Pl)) and $kwargs" for
+                    f in (IterativeSolversJL_BICGSTAB, IterativeSolversJL_GMRES),
+                        Pl in (I, Diagonal(range(1.0, 2.0; length = n))),
+                        kwargs in ((; reltol = 1.0e-6), (; abstol = 1.0e-8), (; abstol = 1.0e-12, reltol = 1.0e-10))
+                    cache = init(prob, f(); Pl, abstol, reltol)
+                    LinearSolve.update_tolerances!(cache; kwargs...)
+                    atol = get(kwargs, :abstol, abstol)
+                    rtol = get(kwargs, :reltol, reltol)
+                    @test cache.cacheval.tol ≈ max(rtol * norm(Pl \ b), atol)
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ expected rtol = 1.0e-5
+                end
+            end
+
+            @testset "BiCGStab tolerance update before preconditioner refresh" begin
+                Random.seed!(11)
+                operator(n) = Matrix(SymTridiagonal(fill(2.5, n), fill(-1.0, n - 1)))
+                alg = IterativeSolversJL_BICGSTAB(precs = (A, _) -> (Diagonal(diag(A)), I))
+                abstol = 1.0e-10
+                cache = init(
+                    LinearProblem(operator(10), ones(10)), alg;
+                    abstol, reltol = 1.0e-4, maxiters = 100
+                )
+                @test solve!(cache).retcode == ReturnCode.Success
+
+                A = operator(12)
+                b = collect(1.0:12.0)
+                reinit!(cache; A, b, u = zeros(12))
+                @test cache.precsisfresh
+                reltol = 1.0e-8
+                LinearSolve.update_tolerances!(cache; reltol)
+                @test cache.reltol == reltol
+
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                Pl = Diagonal(diag(A))
+                @test norm(Pl \ (b - A * sol.u)) <= max(reltol * norm(Pl \ b), abstol)
             end
 
             @testset "precs sees the operator and the parameters (#1318)" begin

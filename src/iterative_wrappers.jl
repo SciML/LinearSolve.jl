@@ -691,6 +691,23 @@ end
 
 _krylov_pending_warm_start(cacheval) = hasfield(typeof(cacheval), :warm_start) && cacheval.warm_start
 
+# Under the default solver `cache.cacheval` holds one workspace per Krylov choice.
+function _krylov_workspace(cache::LinearCache, alg::KrylovJL)
+    return if cache.alg isa DefaultLinearSolver
+        if alg.KrylovAlg === Krylov.gmres!
+            @get_cacheval(cache, :KrylovJL_GMRES)
+        elseif alg.KrylovAlg === Krylov.craigmr!
+            @get_cacheval(cache, :KrylovJL_CRAIGMR)
+        elseif alg.KrylovAlg === Krylov.lsmr!
+            @get_cacheval(cache, :KrylovJL_LSMR)
+        else
+            error("Default linear solver can only be these three choices! Report this bug!")
+        end
+    else
+        cache.cacheval
+    end
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::KrylovJL; kwargs...)
     if cache.precsisfresh && !isnothing(alg.precs)
         Pl, Pr = alg.precs(cache.A, cache.p)
@@ -698,9 +715,10 @@ function SciMLBase.solve!(cache::LinearCache, alg::KrylovJL; kwargs...)
         cache.Pr = Pr
         cache.precsisfresh = false
     end
-    if cache.isfresh || _krylov_pending_warm_start(cache.cacheval)
+    workspace = _krylov_workspace(cache, alg)
+    if cache.isfresh || _krylov_pending_warm_start(workspace)
         if !_krylov_can_reuse_workspace(
-                cache.cacheval, alg, cache.A, cache.b, cache.u
+                workspace, alg, cache.A, cache.b, cache.u
             )
             cache.cacheval = init_cacheval(
                 alg, cache.A, cache.b, cache.u, cache.Pl, cache.Pr,
@@ -722,19 +740,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::KrylovJL; kwargs...)
     itmax = cache.maxiters
     verbose = cache.verbose
 
-    cacheval = if cache.alg isa DefaultLinearSolver
-        if alg.KrylovAlg === Krylov.gmres!
-            @get_cacheval(cache, :KrylovJL_GMRES)
-        elseif alg.KrylovAlg === Krylov.craigmr!
-            @get_cacheval(cache, :KrylovJL_CRAIGMR)
-        elseif alg.KrylovAlg === Krylov.lsmr!
-            @get_cacheval(cache, :KrylovJL_LSMR)
-        else
-            error("Default linear solver can only be these three choices! Report this bug!")
-        end
-    else
-        cache.cacheval
-    end
+    cacheval = _krylov_workspace(cache, alg)
 
     krylovJL_verbose = verbosity_to_int(verbose.KrylovJL_verbosity)
 

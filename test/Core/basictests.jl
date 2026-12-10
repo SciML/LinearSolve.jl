@@ -818,6 +818,35 @@ end
         @test (@allocated step()) < 10_000
         @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
     end
+          
+    # `restart = false` grows the Krylov basis past `memory` once; re-solving a
+    # reused cache must not grow it again.
+    @testset "Simple GMRES unrestarted resolve does not grow: blocksize = $blocksize" for
+        blocksize in (0, 5)
+
+        ng = 40
+        Ag = [
+            float(i == j ? 10 + i : 0.3 * (i + j)) *
+                (blocksize == 0 || (i - 1) ÷ blocksize == (j - 1) ÷ blocksize)
+                for i in 1:ng, j in 1:ng
+        ]
+        bg = float.(1:ng)
+        cache = init(
+            LinearProblem(copy(Ag), copy(bg)),
+            SimpleGMRES(; restart = false, blocksize, memory = 2);
+            abstol = 1.0e-12, reltol = 1.0e-12
+        )
+        @test solve!(cache).u ≈ Ag \ bg rtol = 1.0e-10
+        nV = length(cache.cacheval.V)
+        @test nV > 2
+        nR = length(cache.cacheval.R)
+        for _ in 1:10
+            cache.b = copy(bg)
+            @test solve!(cache).u ≈ Ag \ bg rtol = 1.0e-10
+        end
+        @test length(cache.cacheval.V) == nV
+        @test length(cache.cacheval.R) == nR
+    end
 
     # The Arnoldi loop builds its Krylov space from `Pl \ (b - Ax)`, so the
     # starting residual has to be preconditioned the same way. `_init_cacheval`

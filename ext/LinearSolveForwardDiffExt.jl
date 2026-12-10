@@ -219,6 +219,18 @@ function xp_linsolve_rhs!(
         uu, ∂_A::DenseMatrix{<:Partials},
         ∂_b::DenseVector{<:Partials}, cache::DualLinearCache
     )
+    return _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache)
+end
+
+# Duals only in A: the same sweep with a zero right-hand side
+function xp_linsolve_rhs!(
+        uu::AbstractVector, ∂_A::DenseMatrix{<:Partials}, ∂_b::Nothing,
+        cache::DualLinearCache
+    )
+    return _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache)
+end
+
+function _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache::DualLinearCache)
     if _use_scalar_dual_rhs(∂_A, ∂_b, uu)
         return _xp_linsolve_rhs_scalar!(uu, ∂_A, ∂_b, cache)
     end
@@ -243,7 +255,9 @@ const DUAL_RHS_GEMV_CUTOFF = 30_000
 # Only a plain Array is eligible for the loop: it indexes elements scalarly,
 # which is exactly what a GPU array forbids. Anything else -- a CuArray, a
 # JLArray -- always takes the gemv, where the work lands in CUBLAS.
-@inline function _use_scalar_dual_rhs(∂_A::Array, ∂_b::Array, uu::Array)
+@inline function _use_scalar_dual_rhs(
+        ∂_A::Array, ∂_b::Union{Array, Nothing}, uu::Array
+    )
     return length(∂_A) * ForwardDiff.npartials(eltype(∂_A)) < DUAL_RHS_GEMV_CUTOFF
 end
 @inline _use_scalar_dual_rhs(∂_A, ∂_b, uu) = false
@@ -254,8 +268,12 @@ function _xp_linsolve_rhs_gemv!(uu, ∂_A, ∂_b, cache::DualLinearCache)
     rhs_flat = cache.partials_scratch_flat
     V = eltype(scratch)
 
-    rhs_flat .= reinterpret(V, ∂_b)
-    mul!(rhs_flat, reinterpret(V, ∂_A), uu, -1, 1)
+    if isnothing(∂_b)
+        mul!(rhs_flat, reinterpret(V, ∂_A), uu, -1, 0)
+    else
+        rhs_flat .= reinterpret(V, ∂_b)
+        mul!(rhs_flat, reinterpret(V, ∂_A), uu, -1, 1)
+    end
 
     for k in eachindex(rhs_list)
         rhs_list[k] .= view(scratch, k, :)
@@ -277,7 +295,7 @@ function _xp_linsolve_rhs_scalar!(uu, ∂_A, ∂_b, cache::DualLinearCache)
     p = ForwardDiff.npartials(eltype(∂_A))
 
     @inbounds for i in 1:m
-        bi = ∂_b[i]
+        bi = isnothing(∂_b) ? zero(eltype(∂_A)) : ∂_b[i]
         for k in 1:p
             scratch[k, i] = bi[k]
         end
@@ -501,20 +519,26 @@ function __dual_init(
         sensealg = sensealg, u0 = new_u0, kwargs...
     )
 
-    # Initialize caches for partials lists and intermediate calculations
-    partials_A_list = !isnothing(∂_A) ? partials_to_list(∂_A) : nothing
-    partials_b_list = !isnothing(∂_b) ? partials_to_list(∂_b) : nothing
+    # The fused rhs of a square system never reads the lists, so leave them empty
+    fused = _fused_rhs(∂_A, ∂_b, b) && issquare(∂_A)
+    partials_A_list = if isnothing(∂_A)
+        nothing
+    else
+        fused ? empty_partials_list(∂_A) : partials_to_list(∂_A)
+    end
+    partials_b_list = if isnothing(∂_b)
+        nothing
+    else
+        fused ? empty_partials_list(∂_b) : partials_to_list(∂_b)
+    end
 
     # Determine size and type for rhs_list
     # For square systems, use b size. For overdetermined, use u size (solution size)
     rhs_template = length(non_partial_cache.u) == length(non_partial_cache.b) ?
         non_partial_cache.b : non_partial_cache.u
 
-    if !isnothing(partials_A_list)
-        n_partials = length(partials_A_list)
-        rhs_list = [similar(rhs_template) for _ in 1:n_partials]
-    elseif !isnothing(partials_b_list)
-        n_partials = length(partials_b_list)
+    if !isnothing(∂_A) || !isnothing(∂_b)
+        n_partials = ForwardDiff.npartials(eltype(something(∂_A, ∂_b)))
         rhs_list = [similar(rhs_template) for _ in 1:n_partials]
     else
         rhs_list = nothing
@@ -526,7 +550,7 @@ function __dual_init(
     # mirrors the fused method's signature exactly, so that method can use the
     # field unconditionally; `∂_A`/`∂_b` keep their type and size for the life of
     # the cache, since setA!/setb! update them in place.
-    partials_scratch = if ∂_A isa DenseMatrix{<:Partials} && ∂_b isa DenseVector{<:Partials}
+    partials_scratch = if _fused_rhs(∂_A, ∂_b, b)
         V = eltype(eltype(∂_A))
         similar(∂_A, V, ForwardDiff.npartials(eltype(∂_A)), size(∂_A, 1))
     else
@@ -927,6 +951,17 @@ function update_partials_list!(partial_matrix::AbstractMatrix{T}, list_cache) wh
         list_cache[k] .= getindex.(partial_matrix, k)
     end
     return list_cache
+end
+
+function _fused_rhs(
+        ::DenseMatrix{<:Partials}, ::Union{DenseVector{<:Partials}, Nothing}, ::AbstractVector
+    )
+    return true
+end
+_fused_rhs(_, _, _) = false
+
+function empty_partials_list(x::AbstractArray{T}) where {T}
+    return typeof(similar(x, ForwardDiff.valtype(T), ntuple(Returns(0), ndims(x))))[]
 end
 
 function partials_to_list(partial_matrix::AbstractVector{T}) where {T}

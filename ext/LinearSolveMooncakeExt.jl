@@ -118,7 +118,8 @@ function Mooncake.rrule!!(
             end
         end
 
-        if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver
+        if sensealg.linsolve === missing &&
+                LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved

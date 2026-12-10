@@ -376,8 +376,33 @@ function _gmres_add_correction!(l::BatchedLayout, xr, V, y, i::Int)
     return nothing
 end
 
+_gmres_blocksize(alg::SimpleGMRES, A) = alg.blocksize
+
+function _gmres_reusable(cv, alg::SimpleGMRES, cache::LinearCache)
+    cv isa SimpleGMRESCache || return false
+    A = cache.A
+    n = cv.n
+    return size(A) == (n, n) && length(cache.b) == n && cv.x === cache.u &&
+        cv.memory == min(alg.memory, cache.maxiters) && cv.restart == alg.restart &&
+        cv.warm_start == alg.warm_start && cv.blocksize == _gmres_blocksize(alg, A) &&
+        typeof(A) === typeof(cv.A) && typeof(cache.Pl) === typeof(cv.Pl) &&
+        typeof(cache.Pr) === typeof(cv.Pr) && typeof(cache.abstol) === typeof(cv.abstol) &&
+        typeof(cache.reltol) === typeof(cv.reltol) &&
+        cv.PlisI == _no_preconditioner(cache.Pl) && cv.PrisI == _no_preconditioner(cache.Pr)
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::SimpleGMRES; kwargs...)
-    if cache.isfresh
+    cv = cache.cacheval
+    if cache.isfresh && _gmres_reusable(cv, alg, cache)
+        cv.A = cache.A
+        cv.Pl = cache.Pl
+        cv.Pr = cache.Pr
+        cv.maxiters = cache.maxiters
+        cv.abstol = cache.abstol
+        cv.reltol = cache.reltol
+        reinit_cacheval!(cv, cache.b)
+        cache.isfresh = false
+    elseif cache.isfresh
         solver = init_cacheval(
             alg, cache.A, cache.b, cache.u, cache.Pl, cache.Pr,
             cache.maxiters, cache.abstol, cache.reltol, cache.verbose,
@@ -388,7 +413,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleGMRES; kwargs...)
     else
         # Unconditional: an in-place `cache.b .= ...` reaches no hook, and a
         # resolve against an unchanged `b` needs the reset just as much.
-        reinit_cacheval!(cache.cacheval, cache.b)
+        reinit_cacheval!(cv, cache.b)
     end
     return SciMLBase.solve!(cache.cacheval, cache)
 end
@@ -527,7 +552,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
             # Update iteration index
             inner_iter += 1
             # Update workspace if more storage is required and restart is set to false
-            if !restart && (inner_iter > memory)
+            if !restart && (inner_iter > length(s))
                 _gmres_grow_pass!(layout, R, s, c, inner_iter, T)
             end
 
@@ -571,7 +596,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
 
             # Compute vₖ₊₁.
             if !(solved || inner_tired || breakdown)
-                if !restart && (inner_iter ≥ memory)
+                if !restart && (inner_iter ≥ length(V))
                     _gmres_grow_krylov!(layout, V, z, T)
                 end
                 _gmres_next_v!(layout, V, z, q, Hbis, ζₖ₊₁, inner_iter)

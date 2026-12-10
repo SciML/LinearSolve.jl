@@ -1101,6 +1101,31 @@ end
             pd = Q * Q' + 20I
             @test solve(LinearProblem(Symmetric(pd), bind)).retcode == ReturnCode.Success
         end
+
+        if Base.USE_GPL_LIBS
+            @testset "CholeskyFactorization on Symmetric and Hermitian sparse" begin
+                S = sparse([4.0 1 0 0; 1 5 1 0; 0 1 3 1; 0 0 1 6])
+                H = sparse(ComplexF64[4 1im 0 0; -1im 5 1 0; 0 1 3 1im; 0 0 -1im 6])
+                for (W, P) in (
+                            (Symmetric, S), (Symmetric, SparseMatrixCSC{Float64, Int32}(S)),
+                            (Symmetric, Float32.(S)), (Hermitian, S), (Hermitian, H),
+                        ), uplo in (:U, :L)
+
+                    A = W(P, uplo)
+                    b = ones(eltype(P), 4)
+                    cache = init(LinearProblem(A, b), CholeskyFactorization())
+                    @test solve!(cache).u ≈ Matrix(A) \ b
+                    cache.A = W(2P, uplo)
+                    @test solve!(cache).u ≈ Matrix(A) \ (b / 2)
+                    sol = solve(LinearProblem(A, b), CholeskyFactorization(shift = 1.0))
+                    @test sol.u ≈ (Matrix(A) + I) \ b
+                end
+                for W in (Symmetric, Hermitian)
+                    sol = solve(LinearProblem(W(S - 5I), ones(4)), CholeskyFactorization())
+                    @test sol.retcode == ReturnCode.Failure
+                end
+            end
+        end
     end
 
     @testset "Preconditioners" begin

@@ -1491,6 +1491,34 @@ function LinearSolve.init_cacheval(
     return nothing
 end
 
+# CHOLMOD needs a `SparseMatrixCSC`, so a wrapped one is factorized as the matrix it
+# stands for, and the slot is typed from a 1x1 of that type without factorizing `A`
+@static if Base.USE_GPL_LIBS
+    function LinearSolve.init_cacheval(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{T, <:AbstractSparseMatrixCSC},
+                Transpose{T, <:AbstractSparseMatrixCSC},
+            }, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        ) where {T <: BLASELTYPES}
+        Ti = eltype(rowvals(parent(A)))
+        return cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    function LinearSolve.do_factorization(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+                Transpose{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+            }, b, u
+        )
+        Ti = eltype(rowvals(parent(A)))
+        return LinearSolve.do_factorization(alg, SparseMatrixCSC{eltype(A), Ti}(A), b, u)
+    end
+end
+
 LinearSolve.PrecompileTools.@compile_workload begin
     A = sprand(4, 4, 0.3) + I
     b = rand(4)

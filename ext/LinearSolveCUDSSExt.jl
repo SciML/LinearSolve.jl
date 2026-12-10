@@ -57,8 +57,6 @@ function LinearSolve._lu_from_scratch(A::CuSparseMatrixCSR)
     return lu!(LinearSolve.cudss_lu_instance(A), A)
 end
 
-LinearSolve._checks_lu_finiteness(::CudssSolver) = true
-
 # Also when matching is already on: a reused analysis keeps matching scalings computed
 # from earlier values, and those can fail on new ones.
 function LinearSolve._retry_lu!(cache, F::CudssSolver, A::CuSparseMatrixCSR)

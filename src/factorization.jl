@@ -715,21 +715,14 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
-# cuDSS can report a successful factorization and still solve to NaN. A factorization
-# type whose backend does that opts in with `_checks_lu_finiteness`, and supplies
-# `_retry_lu!`, which refactors `A` more robustly, solves into `cache.u` and returns
-# `true`, or returns `false` when it has nothing more robust to try.
-_checks_lu_finiteness(F) = false
+# cuDSS can report a successful factorization and still solve to NaN. When the solution
+# is not finite, `_retry_lu!` refactors `A` more robustly, solves into `cache.u` and
+# returns `true`, or returns `false` when it has nothing more robust to try.
 _retry_lu!(cache, F, A) = false
 
 # A factorization that reuses nothing from the cache. The CUDSS extension makes it pick
 # matching the way `init` does, rather than take cuDSS's unmatched default.
 _lu_from_scratch(A) = lu(A, check = false)
-
-function _lu_result_ok!(cache, F, A, y)
-    _solution_allfinite(y) && return true
-    return _checks_lu_finiteness(F) && _retry_lu!(cache, F, A) && _solution_allfinite(y)
-end
 
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
@@ -824,7 +817,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     F = @get_cacheval(cache, :LUFactorization)
     y = _smart_lu_ldiv!(cache.u, F, cache.b)
 
-    if !_lu_result_ok!(cache, F, A, y)
+    if !_solution_allfinite(y) && !(_retry_lu!(cache, F, A) && _solution_allfinite(y))
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure

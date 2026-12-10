@@ -100,7 +100,6 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MatchingMockLU, b::AbstractVe
     return F.finite ? ldiv!(x, F.F, b) : fill!(x, NaN)
 end
 
-LinearSolve._checks_lu_finiteness(::MatchingMockLU) = true
 function LinearSolve._retry_lu!(cache, F::MatchingMockLU, A::NaNUntilMatched)
     A.can_retry || return false
     F.matched = F.finite = true
@@ -193,8 +192,7 @@ end
     @test LinearSolve._csr_nbatch(Int32[], Float64[]) == 1
 end
 
-@testset "dense CPU LU does not opt in to the finiteness check" begin
-    @test !LinearSolve._checks_lu_finiteness(lu(rand(3, 3)))
+@testset "dense CPU LU has no retry" begin
     @test !LinearSolve._retry_lu!(nothing, lu(rand(3, 3)), rand(3, 3))
     A = rand(3, 3) + 3I
     @test LinearSolve._lu_from_scratch(A).factors ≈ lu(A).factors

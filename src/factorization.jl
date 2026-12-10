@@ -96,7 +96,8 @@ function _check_residual_safety(
     tol = cache.abstol + cache.reltol * b_norm
     if res_norm > tol
         @SciMLMessage(cache.verbose, :residual_safety) do
-            return "Residual safety check failed: ‖A*x - b‖ = $(res_norm), tol = $(tol) (abstol = $(cache.abstol), reltol = $(cache.reltol), ‖b‖ = $(b_norm), ratio = $(res_norm / tol))"
+            # Only `String`s are interpolated, so `--trim=safe` can compile the message.
+            return "Residual safety check failed: ‖A*x - b‖ = $(string(res_norm)), tol = $(string(tol)) (abstol = $(string(cache.abstol)), reltol = $(string(cache.reltol)), ‖b‖ = $(string(b_norm)), ratio = $(string(res_norm / tol)))"
         end
         return SciMLBase.build_linear_solution(
             alg, y, resid, nothing;
@@ -104,6 +105,101 @@ function _check_residual_safety(
         )
     end
     return nothing
+end
+
+const _FLOATLIKE = Union{AbstractFloat, Complex{<:AbstractFloat}}
+
+function _csc_triangle_allfinite(A, upper; unit = false, real_diagonal = false)
+    rows = rowvals(A)
+    values = nonzeros(A)
+    for j in axes(A, 2), k in SparseArrays.nzrange(A, j)
+        i = rows[k]
+        if i == j
+            unit && continue
+            isfinite(real_diagonal ? real(values[k]) : values[k]) || return false
+        elseif upper ? i < j : i > j
+            isfinite(values[k]) || return false
+        end
+    end
+    return true
+end
+
+"""
+    _matrix_allfinite(A)
+
+`false` when a stored entry of `A` is `NaN`/`Inf`, so a factorization `solve!`
+can report `ReturnCode.Failure` instead of factorizing garbage: LAPACK's
+`getrf!` with `check = false` reports success (`info == 0`) on a non-finite
+matrix, so `issuccess` alone cannot detect it. Only matrix types whose stored
+entries are cheap to scan are checked: dense/strided and CSC matrices, symmetric
+and triangular wrappers with dense or CSC storage, and the banded storage of
+`Diagonal`/`Tridiagonal`/`SymTridiagonal`. `Transpose` and `Adjoint` use the
+same rules as their parent. Other types return `true` and rely on the
+factorization or the solution check.
+Non-floating-point element types are always finite for this purpose.
+"""
+function _matrix_allfinite(A::AbstractMatrix)
+    eltype(A) <: _FLOATLIKE || return true
+    if A isa Union{Transpose, Adjoint}
+        return _matrix_allfinite(parent(A))
+    elseif A isa Union{Symmetric, Hermitian}
+        P = parent(A)
+        if P isa AbstractSparseMatrixCSC
+            return _csc_triangle_allfinite(P, A.uplo == 'U'; real_diagonal = A isa Hermitian)
+        elseif P isa Union{DenseMatrix, StridedMatrix}
+            return all(isfinite, A)
+        end
+    elseif A isa Union{UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular}
+        P = parent(A)
+        upper = A isa Union{UpperTriangular, UnitUpperTriangular}
+        unit = A isa Union{UnitUpperTriangular, UnitLowerTriangular}
+        if P isa AbstractSparseMatrixCSC
+            return _csc_triangle_allfinite(P, upper; unit)
+        elseif P isa Union{DenseMatrix, StridedMatrix}
+            for j in axes(P, 2)
+                rows = upper ? (firstindex(P, 1):(j - unit)) : ((j + unit):lastindex(P, 1))
+                for i in rows
+                    isfinite(P[i, j]) || return false
+                end
+            end
+        end
+    elseif A isa AbstractSparseMatrixCSC
+        return all(isfinite, @view(nonzeros(A)[1:nnz(A)]))
+    elseif A isa Union{DenseMatrix, StridedMatrix}
+        return all(isfinite, A)
+    elseif A isa Diagonal
+        return all(isfinite, A.diag)
+    elseif A isa Tridiagonal
+        return all(isfinite, A.dl) && all(isfinite, A.d) && all(isfinite, A.du)
+    elseif A isa SymTridiagonal
+        return all(isfinite, A.dv) &&
+            all(isfinite, @view(A.ev[1:max(0, size(A, 1) - 1)]))
+    end
+    return true
+end
+
+"""
+    _solution_allfinite(y)
+
+`false` when a computed solution contains `NaN`/`Inf`. Such a solution is
+reported as `ReturnCode.Failure`, matching the default solver's and the
+sparse solvers' finiteness checks, instead of a silent `Success`.
+"""
+_solution_allfinite(y) = eltype(y) <: _FLOATLIKE ? all(isfinite, y) : true
+
+"""
+    _is_generic_factorization_failure(e)
+
+Whether `e` is a wrapped factorization reporting failure by throwing
+(singular, not positive definite, zero pivot, or a LAPACK failure), as opposed to a usage error.
+`GenericFactorization`'s `solve!` maps the former to
+`ReturnCode.Failure` and rethrows the latter.
+"""
+function _is_generic_factorization_failure(e)
+    e isa LinearAlgebra.SingularException && return true
+    e isa LinearAlgebra.PosDefException && return true
+    e isa LinearAlgebra.ZeroPivotException && return true
+    return e isa LinearAlgebra.LAPACKException
 end
 
 _ldiv!(x, A, b) = ldiv!(x, A, b)
@@ -278,6 +374,9 @@ overhead at those sizes; larger vectors and matrix right-hand sides use `ldiv!`
   - `residualsafety`: after each fresh factorization, compute the residual `A*u - b`
     against a copy of the original `A` and return `ReturnCode.APosterioriSafetyFailure`
     if its norm exceeds `abstol + reltol * norm(b)`. Defaults to `false`.
+
+Cache-based forward solves report a failed factorization or a non-finite computed solution as
+`ReturnCode.Failure`.
 """
 Base.@kwdef struct LUFactorization{P} <: AbstractDenseFactorization
     pivot::P = LinearAlgebra.RowMaximum()
@@ -625,6 +724,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         (cache.alg isa DefaultLinearSolver && cache.alg.safetyfallback && cache.isfresh)
     A_original = needs_backup ? _copy_A_for_safety(cache) : A
     if cache.isfresh
+        if !_matrix_allfinite(A)
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            )
+        end
         cacheval = @get_cacheval(cache, :LUFactorization)
         local fact
         try
@@ -703,6 +808,13 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     F = @get_cacheval(cache, :LUFactorization)
     y = _smart_lu_ldiv!(cache.u, F, cache.b)
 
+    if !_solution_allfinite(y)
+        @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
+
     if check_safety
         failed = _check_residual_safety(cache, alg, A_original, y)
         failed !== nothing && return failed
@@ -768,6 +880,13 @@ function SciMLBase.solve!(
     A_original = needs_backup ? _copy_A_for_safety(cache) : A
     cacheval = LinearSolve.@get_cacheval(cache, :GenericLUFactorization)
 
+    if cache.isfresh && !_matrix_allfinite(A)
+        @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
+
     if !_generic_lu_solve!(cacheval, A, cache.u, cache.b, alg.pivot, cache.isfresh)
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
@@ -775,6 +894,13 @@ function SciMLBase.solve!(
     end
     cache.isfresh = false
     y = cache.u
+
+    if !_solution_allfinite(y)
+        @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
 
     if check_safety
         failed = _check_residual_safety(cache, alg, A_original, y)
@@ -939,6 +1065,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
     A = convert(AbstractMatrix, cache.A)
     luf = @get_cacheval(cache, :GESVFactorization)
     if cache.isfresh
+        if !_matrix_allfinite(A)
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            )
+        end
         if cache.alias_A && A isa Matrix
             # The user permitted overwriting A, so factorize it in place.
             Atarget = A
@@ -965,6 +1097,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
     # Solve into `u`; a matrix `b` (batched RHS) is handled natively by ldiv!.
     copyto!(cache.u, cache.b)
     ldiv!(luf, cache.u)
+    if !_solution_allfinite(cache.u)
+        @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
     )
@@ -995,7 +1133,8 @@ Julia's built in `qr`. Equivalent to calling `qr!(A, pivot)` (or `qr(A, pivot)` 
   - `inplace`: whether to factorize with `qr!`, overwriting `A`, rather than the
     copying `qr`. Only affects mutable CPU matrices; `Symmetric` wrappers, sparse CSC,
     GPU arrays and immutable matrices always use the out-of-place `qr`. Defaults to
-    `true`.
+    `true`. `Tridiagonal`, `SymTridiagonal`, and `Bidiagonal` use a copying
+    factorization.
 
 The struct also carries a `blocksize` field (set to `16` by both constructors) that is
 not read by any solver path; it is kept for structural compatibility only.
@@ -1021,6 +1160,12 @@ function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = 
     return QRFactorization(pivot, 16, inplace)
 end
 
+# `qr!` stores the Householder reflectors in `A`, which these wrappers have no room
+# for (e.g. outside the band of a `Tridiagonal`), and `qr` copies them into
+# `similar(A)`, a `SparseMatrixCSC` when the bands are sparse vectors. So
+# `QRFactorization` factors a dense `Matrix` copy of them.
+const _QR_DENSE_COPY_TYPES = Union{Tridiagonal, SymTridiagonal, Bidiagonal}
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
     if ArrayInterface.can_setindex(typeof(A))
@@ -1038,6 +1183,8 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = MinNormQR(qr(copy(transpose(A))))
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
+        elseif A isa _QR_DENSE_COPY_TYPES
+            fact = qr(Matrix(A), alg.pivot)
         elseif alg.inplace
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
@@ -1073,6 +1220,14 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     return qr(convert(AbstractMatrix, A), alg.pivot)
+end
+
+function init_cacheval(
+        alg::QRFactorization, A::_QR_DENSE_COPY_TYPES, b, u,
+        Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
 const PREALLOCATED_QR_ColumnNorm = ArrayInterface.qr_instance(rand(1, 1), ColumnNorm())
@@ -1425,12 +1580,35 @@ factorization API. Quoting from Base:
 
   - fact_alg: the factorization algorithm to use. Defaults to `LinearAlgebra.factorize`, but can be
     swapped to choices like `lu`, `qr`
+
+With `LinearAliasSpecifier(alias_A = true)`, `fact_alg` can operate on the
+supplied matrix directly, including during cache initialization. Refill or
+replace the matrix before refactorizing if the callable overwrites it.
+With `alias_A = false`, the bare `lu!` callable uses a private work buffer for
+cached refactorizations.
+
+During `solve!`, non-finite coefficient matrices and numerical factorization
+failures such as `SingularException` and `PosDefException` produce
+`ReturnCode.Failure`. Usage errors from `fact_alg` propagate. A callable
+evaluated during cache initialization can throw from `init`.
 """
 struct GenericFactorization{F} <: AbstractDenseFactorization
     fact_alg::F
 end
 
 GenericFactorization(; fact_alg = LinearAlgebra.factorize) = GenericFactorization(fact_alg)
+
+function _generic_lu_work(cache, A)
+    work = cache.generic_factorization_work
+    if work !== nothing && axes(work) == axes(A)
+        return copyto!(work, A)
+    end
+    work = _typed_copy(A)
+    if work isa typeof(cache.A)
+        cache.generic_factorization_work = work
+    end
+    return work
+end
 
 function do_factorization(alg::GenericFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
@@ -2264,17 +2442,6 @@ function init_cacheval(
     )
 end
 
-const PREALLOCATED_NORMALCHOLESKY_SYMMETRIC = ArrayInterface.cholesky_instance(
-    Symmetric(rand(1, 1)), NoPivot()
-)
-
-function init_cacheval(
-        alg::NormalCholeskyFactorization, A::Matrix{Float64}, b, u, Pl, Pr,
-        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
-    )
-    return PREALLOCATED_NORMALCHOLESKY_SYMMETRIC
-end
-
 function init_cacheval(
         alg::NormalCholeskyFactorization,
         A::Union{Diagonal, AbstractSciMLOperator}, b, u, Pl, Pr,
@@ -2284,16 +2451,50 @@ function init_cacheval(
     return nothing
 end
 
+const NormalCholeskyDenseFact{T} = Union{LinearAlgebra.Cholesky{T}, LinearAlgebra.CholeskyPivoted{T}}
+
+function _normalchol_factorize!(
+        fact::NormalCholeskyDenseFact{T}, A::StridedMatrix{T}, alg
+    ) where {T <: LinearAlgebra.BlasFloat}
+    n = size(A, 2)
+    F = size(fact.factors) == (n, n) ? fact.factors : Matrix{T}(undef, n, n)
+    mul!(F, A', A)
+    return cholesky!(Hermitian(F, :U), _normalize_pivot(alg.pivot); check = false)
+end
+
+function _normalchol_factorize!(fact, A, alg)
+    return if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
+        cholesky(Symmetric((A)' * A); check = false)
+    else
+        cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
+    end
+end
+
+function _normalchol_solve!(
+        u::StridedVecOrMat{T}, fact::NormalCholeskyDenseFact{T}, A::StridedMatrix{T}, b
+    ) where {T <: LinearAlgebra.BlasFloat}
+    mul!(u, A', Base.mightalias(u, b) ? copy(b) : b)
+    return ldiv!(fact, u)
+end
+
+function _normalchol_solve!(u, fact, A, b)
+    return if issparsematrixcsc(A)
+        u .= fact \ (A' * b)
+        u
+    elseif A isa StaticArray
+        fact \ (A' * b)
+    else
+        ldiv!(u, fact, A' * b)
+    end
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; kwargs...)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
-        if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
-            fact = cholesky(Symmetric((A)' * A); check = false)
-        else
-            fact = cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
-        end
-        cache.cacheval = fact
+        old = @get_cacheval(cache, :NormalCholeskyFactorization)
+        fact = _normalchol_factorize!(old, A, alg)
+        fact === old || (cache.cacheval = fact)
 
         if hasmethod(LinearAlgebra.issuccess, Tuple{typeof(fact)}) &&
                 !LinearAlgebra.issuccess(fact)
@@ -2305,15 +2506,10 @@ function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; 
 
         cache.isfresh = false
     end
-    if issparsematrixcsc(A)
-        cache.u .= @get_cacheval(cache, :NormalCholeskyFactorization) \ (A' * cache.b)
-        y = cache.u
-    elseif A isa StaticArray
-        cache.u = @get_cacheval(cache, :NormalCholeskyFactorization) \ (A' * cache.b)
-        y = cache.u
-    else
-        y = ldiv!(cache.u, @get_cacheval(cache, :NormalCholeskyFactorization), A' * cache.b)
-    end
+    y = _normalchol_solve!(
+        cache.u, @get_cacheval(cache, :NormalCholeskyFactorization), A, cache.b
+    )
+    A isa StaticArray && (cache.u = y)
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 
@@ -2709,6 +2905,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
         cache::LinearCache, alg::AbstractFactorization;
         kwargs...
     )
+    isgeneric = alg <: GenericFactorization
     return quote
         A = convert(AbstractMatrix, cache.A)
         check_safety = _get_residualsafety(alg) && cache.isfresh
@@ -2720,11 +2917,40 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
         A_original = needs_backup ? _copy_A_for_safety(cache) : A
 
         if cache.isfresh
-            fact = do_factorization(alg, cache.A, cache.b, cache.u)
+            if $isgeneric && (cache.generic_factorization_invalid || !_matrix_allfinite(A))
+                @SciMLMessage(
+                    "Solver failed", cache.verbose,
+                    :solver_failure
+                )
+                return SciMLBase.build_linear_solution(
+                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                )
+            end
+            inplace_lu = $isgeneric && alg.fact_alg === lu!
+            aliased_lu = inplace_lu && cache.alias_A
+            fact = if $isgeneric
+                work_A = inplace_lu && !cache.alias_A ? _generic_lu_work(cache, A) : A
+                try
+                    do_factorization(alg, work_A, cache.b, cache.u)
+                catch e
+                    aliased_lu && (cache.generic_factorization_invalid = true)
+                    _is_generic_factorization_failure(e) || rethrow(e)
+                    @SciMLMessage(
+                        "Solver failed", cache.verbose,
+                        :solver_failure
+                    )
+                    return SciMLBase.build_linear_solution(
+                        alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                    )
+                end
+            else
+                do_factorization(alg, cache.A, cache.b, cache.u)
+            end
             cache.cacheval = fact
 
             # If factorization was not successful, return failure. Don't reset `isfresh`
             if _notsuccessful(fact)
+                aliased_lu && (cache.generic_factorization_invalid = true)
                 @SciMLMessage(
                     "Solver failed", cache.verbose,
                     :solver_failure
@@ -2737,10 +2963,38 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
             cache.isfresh = false
         end
 
-        y = _ldiv!(
-            cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
-            cache.b
-        )
+        y = if $isgeneric
+            try
+                _ldiv!(
+                    cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
+                    cache.b
+                )
+            catch e
+                _is_generic_factorization_failure(e) || rethrow(e)
+                @SciMLMessage(
+                    "Solver failed", cache.verbose,
+                    :solver_failure
+                )
+                return SciMLBase.build_linear_solution(
+                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                )
+            end
+        else
+            _ldiv!(
+                cache.u, @get_cacheval(cache, $(Meta.quot(defaultalg_symbol(alg)))),
+                cache.b
+            )
+        end
+
+        if !_solution_allfinite(y)
+            @SciMLMessage(
+                "Solver failed", cache.verbose,
+                :solver_failure
+            )
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            )
+        end
 
         if check_safety
             failed = _check_residual_safety(cache, alg, A_original, y)

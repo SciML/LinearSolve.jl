@@ -6,6 +6,27 @@ import CliqueTrees
 
 struct UnregisteredFactorization <: LinearSolve.AbstractFactorization end
 
+struct UpperTriangularOnlySolver <: LinearSolve.SciMLLinearSolveAlgorithm end
+
+LinearSolve.needs_concrete_A(::UpperTriangularOnlySolver) = true
+
+function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::UpperTriangularOnlySolver; kwargs...)
+    retcode = if istriu(cache.A)
+        ldiv!(cache.u, UpperTriangular(cache.A), cache.b)
+        ReturnCode.Success
+    else
+        ReturnCode.Failure
+    end
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
+end
+
+struct UpperTriangularOnlyFactors{T}
+    A::T
+end
+
+LinearAlgebra.issuccess(F::UpperTriangularOnlyFactors) = istriu(F.A)
+LinearAlgebra.ldiv!(u, F::UpperTriangularOnlyFactors, b) = ldiv!(u, UpperTriangular(F.A), b)
+
 function factorization_leaf_types(T)
     children = subtypes(T)
     isempty(children) && return Any[T]
@@ -20,6 +41,43 @@ Random.seed!(1234)
 n = 4
 A = rand(n, n);
 b1 = rand(n);
+
+@testset "Adjoint setup failure and recovery" begin
+    for (alg, bad) in (
+            (GenericFactorization(lu), ones(2, 2)),
+            (LUFactorization(), [NaN 1.0; 1.0 3.0]),
+            (
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization),
+                [NaN 1.0; 1.0 3.0],
+            ),
+        )
+        cache = init(LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]), alg)
+        @test solve!(cache).retcode == ReturnCode.Success
+        cache.A = bad
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        cache.A = [4.0 2.0; 1.0 3.0]
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.1, 0.6]
+    end
+end
+
+@testset "Explicit adjoint solve return codes" begin
+    A = [2.0 0.0; 1.0 3.0]
+    b = [4.0, 3.0]
+    @testset "$alg" for alg in (
+            UpperTriangularOnlySolver(), GenericFactorization(UpperTriangularOnlyFactors),
+        )
+        cache = init(LinearProblem(A, b), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test A' * sol.u ≈ b
+
+        cache.A = Matrix(A')
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+    end
+end
 
 @testset "Adjoint factorization cache dispatch follows the solver" begin
     factorization = lu(copy(A))
@@ -583,5 +641,21 @@ end
             end
             @test iszero(dbk[7:end])
         end
+    end
+end
+
+@static if VERSION < v"1.11"
+    @testset "adjoint after the default's QR fallback on a Tridiagonal" begin
+        # On Julia 1.10 the default factors a `Tridiagonal` with LU; on this singular
+        # system it fails and the default falls back to dense column-pivoted QR.
+        A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+        cache = init(LinearProblem(copy(A), [1.0, 1.0, 1.0]))
+        @test solve!(cache).retcode == ReturnCode.Success
+        @test cache.cacheval.fell_back_to_qr
+        dy = [1.0, -2.0, 0.5]
+        cache.b = dy
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ pinv(Matrix(A))' * dy
     end
 end

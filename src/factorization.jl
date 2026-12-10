@@ -1234,8 +1234,12 @@ function init_cacheval(
     end
 end
 
-# 1x1 rather than empty, on which `cholesky(::SymTridiagonal)` throws on Julia 1.10
-_banded_standin(::SymTridiagonal{T}) where {T} = SymTridiagonal(ones(T, 1), T[])
+# 1x1 rather than empty, on which `cholesky(::SymTridiagonal)` throws on Julia 1.10.
+# A non-Hermitian (complex) `SymTridiagonal` gets another factor type, and `cholesky`
+# rejects it in O(n), so it is its own stand-in.
+function _banded_standin(A::SymTridiagonal{T}) where {T}
+    return LinearAlgebra.ishermitian(A) ? SymTridiagonal(ones(T, 1), T[]) : A
+end
 _banded_standin(::Tridiagonal{T}) where {T} = Tridiagonal(T[], ones(T, 1), T[])
 _banded_standin(::Bidiagonal{T}) where {T} = Bidiagonal(ones(T, 1), T[], :U)
 

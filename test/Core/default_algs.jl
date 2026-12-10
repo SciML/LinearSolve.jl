@@ -894,6 +894,11 @@ end
         @test Base.summarysize(cache.cacheval.CholeskyFactorization) < 1000
         @test A * solve!(cache).u ≈ b
     end
+
+    # the factor type differs from the Hermitian case, and the cache has to hold it
+    A = SymTridiagonal(ComplexF64[4, 4], ComplexF64[im])
+    sol = solve(LinearProblem(A, ones(ComplexF64, 2)), CholeskyFactorization())
+    @test sol.retcode == ReturnCode.Failure
 end
 
 @testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin

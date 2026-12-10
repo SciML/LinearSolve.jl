@@ -896,8 +896,8 @@ function LinearAlgebra.ldiv!(
         klu::AbstractKLUFactorization{<:AbstractFloat}, B::StridedVecOrMat{<:Complex}
     )
     T = promote_type(Float64, real(eltype(B)))
-    imagX = solve(klu, T.(imag.(B)))
-    realX = solve(klu, T.(real.(B)))
+    imagX = solve!(klu, T.(imag.(B)))
+    realX = solve!(klu, T.(real.(B)))
     return map!(complex, B, realX, imagX)
 end
 
@@ -908,8 +908,8 @@ function LinearAlgebra.ldiv!(
         Tv <: AbstractFloat, Ti, K <: AbstractKLUFactorization{Tv, Ti},
     }
     T = promote_type(Float64, real(eltype(B)))
-    imagX = solve(klu, T.(imag.(B)))
-    realX = solve(klu, T.(real.(B)))
+    imagX = solve!(klu, T.(imag.(B)))
+    realX = solve!(klu, T.(real.(B)))
     return map!(complex, B, realX, imagX)
 end
 

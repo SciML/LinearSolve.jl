@@ -747,6 +747,27 @@ end
         end
     end
 
+    # The substitutions take two columns per pass, so cover odd and even sizes
+    @testset "SimpleLUFactorization substitution: pivot = $pivot" for pivot in (true, false)
+        alg = SimpleLUFactorization(pivot)
+        rng = Random.MersenneTwister(1359)
+        for n in (1, 2, 3, 4, 5, 8, 9, 64, 65)
+            for T in (Float32, Float64, ComplexF64, BigFloat)
+                A = rand(rng, T, n, n) + n * I
+                b = rand(rng, T, n)
+                x = solve(LinearProblem(copy(A), copy(b)), alg).u
+                @test x ≈ A \ b
+            end
+        end
+        for n in 1:7
+            # without pivoting the leading minors must be nonsingular
+            A = Rational{BigInt}.(rand(rng, -9:9, n, n))
+            pivot || (A += 100I)
+            xtrue = Rational{BigInt}.(rand(rng, -9:9, n))
+            @test solve(LinearProblem(copy(A), A * xtrue), alg).u == xtrue
+        end
+    end
+
     @testset "Simple GMRES: restart = $restart" for restart in (true, false)
         test_interface(SimpleGMRES(; restart), prob1, prob2)
     end

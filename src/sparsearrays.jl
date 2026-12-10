@@ -407,7 +407,7 @@ end
             cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
         )
         A = cache.A
-        A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+        A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
         A = convert(AbstractMatrix, A)
         if cache.isfresh
             cacheval = LinearSolve.@get_cacheval(cache, :UMFPACKFactorization)
@@ -602,7 +602,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
     A = cache.A
     # Drop persistent nonstructural zeros when the assumption requests it; a no-op
     # (returns `A`) for the default solver and when no reduction is active.
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :KLUFactorization)
@@ -775,7 +775,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::PureKLUFactorization; kwargs...
     )
     A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         # PureKLU occupies the default polyalgorithm's `:KLUFactorization` slot
@@ -951,7 +951,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
     A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
@@ -1104,7 +1104,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SparseColumnPivotedQRFactorization; kwargs...
     )
     A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :SparseColumnPivotedQRFactorization)
@@ -1639,6 +1639,14 @@ function _resolve_pending!(red::SparseReduction, A)
     # cache was initialized with, so cached symbolic factorizations must be redone.
     red.structure_changed = true
     return red
+end
+
+# Only a new factorization reads the operand, and per-solve mode copies `A` to build it,
+# so a warm solve there gets `A` back untouched. Union mode still refreshes its buffer,
+# which allocates nothing and which a factorization may alias.
+function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
+    !isfresh && red.active && !red.cache_union && return A
+    return LinearSolve.reduce_operand!(red, A)
 end
 
 function LinearSolve.reduce_operand!(red::SparseReduction, A)

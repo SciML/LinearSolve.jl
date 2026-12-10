@@ -109,6 +109,144 @@ end
 
 _ldiv!(x, A, b) = ldiv!(x, A, b)
 
+"""
+    RankRevealingQR(A)
+
+Column-pivoted QR of a dense `A` together with its numerical rank and a QR of the
+retained rows of `R`, whose `Q` spans the row space of `A`. It solves for the
+minimum-norm least-squares solution `pinv(A) b` and its adjoint, like LAPACK's
+pivoted QR does for BLAS element types.
+
+`T` is the element type of `A`. The factors use at least `Float64` precision (`Float64` or
+`ComplexF64` for half-precision inputs), since a rank cutoff of `min(m, n) * eps`
+in lower precision exceeds well-resolved pivots.
+"""
+struct RankRevealingQR{T, F, G} <: LinearAlgebra.Factorization{T}
+    qr::F
+    rank::Int
+    row_space::G
+end
+
+_qr_working_eltype(::Type{T}) where {T} = T
+_qr_working_eltype(::Type{T}) where {T <: Union{AbstractFloat, Complex{<:AbstractFloat}}} =
+    promote_type(T, Float64)
+
+_to_eltype(::Type{T}, a) where {T} = eltype(a) == T ? a : convert(AbstractArray{T}, a)
+
+function RankRevealingQR(A::AbstractMatrix)
+    T = float(eltype(A))
+    F = qr!(Matrix{_qr_working_eltype(T)}(A), ColumnNorm())
+    R = F.factors
+    k = min(size(R)...)
+    r = 0
+    if k > 0
+        tol = k * eps(real(eltype(R))) * abs(R[1, 1])
+        r = something(findfirst(i -> abs(R[i, i]) <= tol, 1:k), k + 1) - 1
+    end
+    G = qr!(r < size(R, 2) ? copy(adjoint(LinearAlgebra.triu!(R[1:r, :]))) : similar(R, 0, 0))
+    return RankRevealingQR{T, typeof(F), typeof(G)}(F, r, G)
+end
+
+Base.size(F::RankRevealingQR) = size(F.qr)
+Base.size(F::RankRevealingQR, i::Integer) = size(F.qr, i)
+
+_leading_triangle(F, r) = UpperTriangular(view(F.factors, 1:r, 1:r))
+
+function _rank_revealing_solve(F::RankRevealingQR, b)
+    m, n = size(F)
+    r = F.rank
+    size(b, 1) == m ||
+        throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $m"))
+    W = promote_type(eltype(F.qr), eltype(b))
+    x = zeros(W, n, size(b)[2:end]...)
+    r == 0 && return x
+    bw = _to_eltype(W, b)
+    c = selectdim(F.qr.Q' * bw, 1, 1:r)
+    selectdim(x, 1, F.qr.p) .= r == n ? _leading_triangle(F.qr, r) \ c :
+        F.row_space.Q * (_leading_triangle(F.row_space, r)' \ c)
+    return x
+end
+
+function _rank_revealing_adjoint_solve(F::RankRevealingQR, b)
+    m, n = size(F)
+    r = F.rank
+    size(b, 1) == n ||
+        throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $n"))
+    W = promote_type(eltype(F.qr), eltype(b))
+    z = zeros(W, m, size(b)[2:end]...)
+    if r > 0
+        bp = _to_eltype(W, copy(selectdim(b, 1, F.qr.p)))
+        selectdim(z, 1, 1:r) .= r == n ? _leading_triangle(F.qr, r)' \ bp :
+            _leading_triangle(F.row_space, r) \ selectdim(F.row_space.Q' * bp, 1, 1:r)
+    end
+    return F.qr.Q * z
+end
+
+function _factorization_solve(F::RankRevealingQR{T}, b) where {T}
+    return _to_eltype(promote_type(T, eltype(b)), _rank_revealing_solve(F, b))
+end
+
+function _factorization_adjoint_solve(F::RankRevealingQR{T}, b) where {T}
+    return _to_eltype(promote_type(T, eltype(b)), _rank_revealing_adjoint_solve(F, b))
+end
+
+_factorization_solve(F, b) = F \ b
+_factorization_adjoint_solve(F, b) = F' \ b
+
+LinearAlgebra.ldiv!(x::AbstractVector, F::RankRevealingQR, b::AbstractVector) =
+    copyto!(x, _factorization_solve(F, b))
+LinearAlgebra.ldiv!(x::AbstractMatrix, F::RankRevealingQR, b::AbstractMatrix) =
+    copyto!(x, _factorization_solve(F, b))
+
+# The component of `v` orthogonal to the first `r` columns of `Q`.
+function _orthogonal_complement(Q, r, v)
+    w = Q' * v
+    selectdim(w, 1, 1:r) .= 0
+    return Q * w
+end
+
+"""
+    _pinv_cotangent(cache, λ, ū, x)
+
+The whole cotangent of `A` for `x = pinv(A) b` when the range or row space of `A` moves
+with `A`, or `nothing` when `-λ xᴴ` alone is the cotangent. With `λ = pinv(A)ᴴ ū`, the
+constant-rank differential of `pinv(A)` gives
+`-λ xᴴ + (b - A x) (pinv(A) λ)ᴴ + (pinv(A)ᴴ x) (ū - pinv(A) A ū)ᴴ`.
+
+The terms are summed in the working precision of the factorization, with `x` solved
+again at that precision, because they can cancel from values that overflow the input
+element type. Only the sum is converted, to the element type that `ū`, `x` and the
+factorization promote to.
+"""
+function _pinv_cotangent(cache, λ, ū, x)
+    F = _rank_revealing_factorization(cache)
+    (F === nothing || F.rank == size(F, 1) == size(F, 2)) && return nothing
+    W = eltype(F.qr)
+    bw = _to_eltype(promote_type(W, eltype(cache.b)), cache.b)
+    λw = _to_eltype(promote_type(W, eltype(λ)), λ)
+    xw = _rank_revealing_solve(F, bw)
+    residual = _orthogonal_complement(F.qr.Q, F.rank, bw)
+    ∂A = residual * _rank_revealing_solve(F, λw)'
+    ∂A .-= λw * xw'
+    if F.rank < size(F, 2)
+        p = F.qr.p
+        ūw = _to_eltype(promote_type(W, eltype(ū)), copy(selectdim(ū, 1, p)))
+        null = _orthogonal_complement(F.row_space.Q, F.rank, ūw)
+        selectdim(∂A, 2, p) .+= _rank_revealing_adjoint_solve(F, xw) * null'
+    end
+    return _to_eltype(promote_type(eltype(F), eltype(ū), eltype(x)), ∂A)
+end
+
+function _rank_revealing_factorization(cache)
+    F = cache.cacheval
+    if F isa DefaultLinearSolverInit
+        F.fell_back_to_qr ||
+            cache.alg.alg === DefaultAlgorithmChoice.QRFactorizationPivoted || return nothing
+        F = F.QRFactorizationPivoted
+    end
+    return F isa RankRevealingQR ? F : nothing
+end
+
 @static if VERSION < v"1.11"
     # Julia 1.10 solves with these through `reshape(x, n, 1)` or `view(x, 1:n, :)`, which
     # marks `x` as sharing its data, so a later `resize!(cache.u)` throws.
@@ -175,9 +313,9 @@ function LinearAlgebra.ldiv!(x::AbstractVector, F::MinNormQR, b::AbstractVector)
     return x
 end
 
-_ldiv!(x, A, b::SVector) = (x .= A \ b)
-_ldiv!(::SVector, A, b::SVector) = (A \ b)
-_ldiv!(::SVector, A, b) = (A \ b)
+_ldiv!(x, A, b::SVector) = (x .= _factorization_solve(A, b))
+_ldiv!(::SVector, A, b::SVector) = _factorization_solve(A, b)
+_ldiv!(::SVector, A, b) = _factorization_solve(A, b)
 
 function _direct_lu_factorize! end
 function _direct_lu_solve! end
@@ -994,10 +1132,9 @@ Julia's built in `qr`. Equivalent to calling `qr!(A, pivot)` (or `qr(A, pivot)` 
   - `pivot`: The choice of pivoting. Defaults to `LinearAlgebra.NoPivot()`; the other
     choice is `LinearAlgebra.ColumnNorm()` for a rank-revealing column-pivoted QR.
   - `inplace`: whether to factorize with `qr!`, overwriting `A`, rather than the
-    copying `qr`. Only affects mutable CPU matrices; `Symmetric` wrappers, sparse CSC,
-    GPU arrays and immutable matrices always use the out-of-place `qr`. Defaults to
-    `true`. `Tridiagonal`, `SymTridiagonal`, and `Bidiagonal` use a copying
-    factorization.
+    copying `qr`. Only affects mutable CPU matrices that can store the factors.
+    Sparse CSC, GPU arrays, immutable matrices, and wrappers without writable
+    storage for the factors use a copying factorization. Defaults to `true`.
 
 The struct also carries a `blocksize` field (set to `16` by both constructors) that is
 not read by any solver path; it is kept for structural compatibility only.
@@ -1006,16 +1143,28 @@ With the default `NoPivot()` this is not rank-revealing, so it cannot solve a
 rank-deficient (least-squares) system: it reports `ReturnCode.Failure` when a
 diagonal entry of `R` is exactly zero, and can return an overflowing solution
 when one is merely negligible. Pass `ColumnNorm()` for a rank-revealing
-factorization that truncates the rank the way `A \\ b` does. The default
-algorithm handles this automatically — it starts with the cheaper unpivoted QR
-and re-solves with `QRFactorization(ColumnNorm())` if `A` turns out to be
-rank-deficient.
+factorization that truncates the rank the way `A \\ b` does. Element types that
+LAPACK does not support use at least `Float64` precision in the copying dense factorization
+(`Float64` or `ComplexF64` for half-precision inputs), and pivots up to `min(size(A)...) * eps`
+of that precision, relative to the largest one, are truncated. In-place factorization uses
+the input precision and Julia's pivoted QR solve. The default algorithm handles this
+automatically — it starts with the cheaper unpivoted QR and re-solves with
+`QRFactorization(ColumnNorm(), false)` if `A` turns out to be rank-deficient.
 """
-struct QRFactorization{P} <: AbstractDenseFactorization
+struct QRFactorization{P, Inplace} <: AbstractDenseFactorization
     pivot::P
     blocksize::Int
     inplace::Bool
+
+    # Encode the storage option in the type so the QR cache type can be inferred.
+    function QRFactorization{P}(pivot, blocksize, inplace) where {P}
+        inplace = convert(Bool, inplace)
+        return new{P, inplace}(pivot, blocksize, inplace)
+    end
 end
+
+QRFactorization(pivot::P, blocksize::Int, inplace::Bool) where {P} =
+    QRFactorization{P}(pivot, blocksize, inplace)
 
 QRFactorization(inplace = true) = QRFactorization(NoPivot(), 16, inplace)
 
@@ -1029,8 +1178,30 @@ end
 # `QRFactorization` factors a dense `Matrix` copy of them.
 const _QR_DENSE_COPY_TYPES = Union{Tridiagonal, SymTridiagonal, Bidiagonal}
 
+_qr_inplace(::QRFactorization{P, Inplace}) where {P, Inplace} = Inplace
+
+function _use_rank_revealing_qr(alg::QRFactorization, A)
+    alg.pivot isa ColumnNorm && !(eltype(A) <: BLASELTYPES) || return false
+    A isa Union{GPUArraysCore.AnyGPUArray, StaticArray} && return false
+    A isa _QR_DENSE_COPY_TYPES && return true
+    if _qr_inplace(alg) && ArrayInterface.can_setindex(typeof(A)) &&
+            !(A isa Union{Diagonal, LinearAlgebra.AbstractTriangular, Symmetric, Hermitian})
+        return false
+    end
+    return !issparsematrix(similar(A, 0, 0))
+end
+
+_rank_revealing_qr_instance(A) = RankRevealingQR(Matrix{eltype(A)}(undef, 0, 0))
+
+function _inplace_qr_instance(A, S, pivot)
+    F = qr!(S, pivot)
+    return F isa LinearAlgebra.QRPivoted ?
+        LinearAlgebra.QRPivoted(A, F.τ, F.p) : LinearAlgebra.QR(A, F.τ)
+end
+
 function do_factorization(alg::QRFactorization, A, b, u)
     A = convert(AbstractMatrix, A)
+    _use_rank_revealing_qr(alg, A) && return RankRevealingQR(A)
     if ArrayInterface.can_setindex(typeof(A))
         # Sparse CSC (SPQR) does not accept a pivoting strategy, and CUDA's
         # `qr` does not accept extra args either. Use the no-arg `qr(A)`
@@ -1048,7 +1219,7 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = qr(A)
         elseif A isa _QR_DENSE_COPY_TYPES
             fact = qr(Matrix(A), alg.pivot)
-        elseif alg.inplace
+        elseif _qr_inplace(alg)
             if A isa Symmetric
                 fact = qr(A, alg.pivot)
             else
@@ -1069,12 +1240,30 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     A_ = convert(AbstractMatrix, A)
-    # Matches the wide GPU branch of `do_factorization`: the slot has to be typed for
-    # what will be stored in it, not for a plain `QR`.
-    if A_ isa GPUArraysCore.AnyGPUArray && !is_cusparse(A_) && is_underdetermined(A_)
-        return MinNormQR(qr(copy(transpose(A_))))
+    _use_rank_revealing_qr(alg, A_) && return _rank_revealing_qr_instance(A_)
+    if A_ isa GPUArraysCore.AnyGPUArray
+        # Matches the wide GPU branch of `do_factorization`: the slot has to be typed for
+        # what will be stored in it, not for a plain `QR`.
+        !is_cusparse(A_) && is_underdetermined(A_) &&
+            return MinNormQR(qr(copy(transpose(A_))))
+        # GPU `qr` (e.g. cuSOLVER) does not accept a pivoting strategy.
+        return qr(A_)
     end
-    return ArrayInterface.qr_instance(A_, alg.pivot)
+    A_ isa StaticArray && return qr(A_, alg.pivot)
+    S = similar(A_, 0, 0)
+    if issparsematrix(S)
+        # SPQR does not accept a pivoting strategy and fails on 0x0 matrices.
+        Base.USE_GPL_LIBS && issparsematrixcsc(S) &&
+            eltype(A_) <: Union{Float64, ComplexF64} &&
+            return qr(similar(A_, 1, 1))
+        return nothing
+    end
+    if _qr_inplace(alg) && !(eltype(A_) <: BLASELTYPES) &&
+            (A_ isa SubArray || alg.pivot isa ColumnNorm) && ArrayInterface.can_setindex(typeof(A_))
+        # Size the cache for the input's storage without factoring it during initialization.
+        return _inplace_qr_instance(A_, S, alg.pivot)
+    end
+    return qr(S, alg.pivot)
 end
 
 function init_cacheval(
@@ -1082,6 +1271,7 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    _use_rank_revealing_qr(alg, A) && return _rank_revealing_qr_instance(A)
     return qr(convert(AbstractMatrix, A), alg.pivot)
 end
 
@@ -1090,6 +1280,7 @@ function init_cacheval(
         Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    _use_rank_revealing_qr(alg, A) && return _rank_revealing_qr_instance(A)
     return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
@@ -1106,7 +1297,12 @@ function init_cacheval(
         alg::QRFactorization, A::Union{<:Adjoint, <:Transpose}, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
+    _use_rank_revealing_qr(alg, A) && return _rank_revealing_qr_instance(A)
     A isa GPUArraysCore.AnyGPUArray && return qr(A)
+    if _qr_inplace(alg) && alg.pivot isa ColumnNorm && !(eltype(A) <: BLASELTYPES) &&
+            ArrayInterface.can_setindex(typeof(A))
+        return _inplace_qr_instance(A, similar(A, 0, 0), alg.pivot)
+    end
     return qr(A, alg.pivot)
 end
 

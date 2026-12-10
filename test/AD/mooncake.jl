@@ -215,6 +215,46 @@ for alg in (
 end
 
 # Tests for solve! and init rrules.
+@testset "rank-deficient pivoted QR" begin
+    A = Float16[1 0; 0 0]
+    b = Float16[1, 0]
+    function shifted_norm2(A, b)
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
+        return sum(abs2, solve!(cache).u .+ Float16[0, 1])
+    end
+    rule = Mooncake.build_rrule(shifted_norm2, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_pullback!!(
+        rule, one(Float16), shifted_norm2, copy(A), copy(b)
+    )
+    # u == [1, t] / (1 + t^2) for A = [1 t; 0 0]
+    @test dA ≈ [-2 2; 0 0]
+    @test db ≈ [2, 0]
+
+    function second_component(A, b)
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
+        return solve!(cache).u[2]
+    end
+    rule2 = Mooncake.build_rrule(second_component, copy(A), copy(b))
+    _, (_, dA2, db2) = Mooncake.value_and_pullback!!(
+        rule2, one(Float16), second_component, copy(A), copy(b)
+    )
+    @test dA2 == Float16[0 1; 0 0]
+    @test db2 == Float16[0, 0]
+
+    # The terms of `dA` reach 73728 > floatmax(Float16) and cancel to ±61440.
+    function row_objective(A, b)
+        cache = init(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
+        return dot(Float16[26.25, -3.75], solve!(cache).u)
+    end
+    A_row, b_row = Float16[1 // 128 1 // 64], Float16[1]
+    rule3 = Mooncake.build_rrule(row_objective, copy(A_row), copy(b_row))
+    _, (_, dA3, db3) = Mooncake.value_and_pullback!!(
+        rule3, one(Float16), row_objective, copy(A_row), copy(b_row)
+    )
+    @test dA3 == Float16[61440 -61440]
+    @test db3 == Float16[480]
+end
+
 n = 4
 A = rand(n, n);
 b1 = rand(n);

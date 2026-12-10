@@ -1,6 +1,15 @@
 using FastAlmostBandedMatrices, BandedMatrices, LinearAlgebra, LinearSolve, Test
 using SparseArrays: sparse
 
+@testset "column-pivoted QR on a singular banded matrix" begin
+    A = BandedMatrix(BigFloat[1 2; 2 4], (1, 1))
+    b = BigFloat[1, 2]
+    sol = solve(LinearProblem(A, b), QRFactorization(ColumnNorm()); alias = LinearAliasSpecifier(alias_A = true))
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ BigFloat[1, 2] / 5
+    @test A == BigFloat[1 2; 2 4]
+end
+
 # Square Case
 n = 8
 A = BandedMatrix(Matrix(I, n, n), (2, 2))

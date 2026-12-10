@@ -175,7 +175,7 @@ function _adjoint_factorization_solve(
         alg, cacheval, A, b
     )
     factorization = _cache_factorization(alg, cacheval)
-    return factorization === nothing ? nothing : factorization' \ b
+    return factorization === nothing ? nothing : _factorization_adjoint_solve(factorization, b)
 end
 
 function _adjoint_factorization_solve(
@@ -317,4 +317,33 @@ function _adjoint_solve(cache::LinearCache, b, A = cache.A)
     # rules keep the copy that was preserved before that happened.
     invprob = LinearProblem(adjoint(A), b)
     return solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose).u
+end
+
+"""
+    _adjoint_solve(cache::LinearCache, ū, A, x; linsolve = cache.sensealg.linsolve)
+
+Pull the cotangent `ū` of the solution `x` back through the solve. Returns `(λ, ∂A)`,
+where `λ` is the cotangent of `b`. `∂A` is the whole cotangent of `A`, summed in working
+precision (see `_pinv_cotangent`), or `nothing` when that cotangent is `-λ xᴴ`, which the
+caller then forms in the storage of its own shadow.
+`linsolve === missing` reuses the cached factorization for the adjoint solve.
+"""
+function _adjoint_solve(
+        cache::LinearCache, ū, A, x; linsolve = cache.sensealg.linsolve
+    )
+    if linsolve === missing
+        F = _rank_revealing_factorization(cache)
+        if F !== nothing
+            λw = _rank_revealing_adjoint_solve(F, ū)
+            ∂A = _pinv_cotangent(cache, λw, ū, x)
+            λ = _to_eltype(promote_type(eltype(F), eltype(ū)), λw)
+            return λ, ∂A
+        end
+        λ = _adjoint_solve(cache, ū, A)
+    else
+        Pl, Pr = _adjoint_precs(linsolve, cache.sensealg, cache.Pl, cache.Pr)
+        invprob = LinearProblem(adjoint(A), ū)
+        λ = solve(invprob, linsolve; cache.abstol, cache.reltol, cache.verbose, Pl, Pr).u
+    end
+    return λ, _pinv_cotangent(cache, λ, ū, x)
 end

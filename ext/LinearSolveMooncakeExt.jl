@@ -4,7 +4,7 @@ using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
     @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
-    OperatorAssumptions, defaultalg, solve
+    OperatorAssumptions, defaultalg
 using SciMLBase: SciMLBase
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
@@ -96,23 +96,13 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        if sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
-        else
-            adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
-                sensealg.linsolve, sensealg, cache.Pl, cache.Pr
-            )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
-            ).u
-        end
+        # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
+        # above when the factorization may have overwritten `cache.A`.
+        λ, ∂A_full = LinearSolve._adjoint_solve(
+            cache, ∂u, A_ === nothing ? cache.A : A_, u_fwd
+        )
 
-        tu = adjoint(u_fwd)
-        ∂A = .-(λ .* tu)
+        ∂A = ∂A_full === nothing ? .-(λ .* adjoint(u_fwd)) : ∂A_full
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

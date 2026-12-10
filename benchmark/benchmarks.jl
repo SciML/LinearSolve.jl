@@ -42,6 +42,12 @@ SUITE["reuse"]["resolve_new_b"] = @benchmarkable begin
     solve!(c)
 end
 
+prob_wide = LinearProblem(rand(rng, Float16, 64, 96), rand(rng, Float16, 64))
+cache_wide = init(prob_wide, QRFactorization(ColumnNorm()))
+solve!(cache_wide)
+
+SUITE["reuse"]["pivoted_qr_wide_Float16"] = @benchmarkable solve!($cache_wide)
+
 # =============================================================================
 # Sparse linear solves
 # =============================================================================

@@ -482,6 +482,11 @@ function solve!(
     if nref == 0
         return _solve_once!(X, F, B)
     end
+    # Writing one column of `X` must not change a later column of `B`. When `X === B`
+    # the columns only alias themselves, which the vector solve handles.
+    if X !== B && Base.mightalias(X, B)
+        B = copy(B)
+    end
     for r in 1:size(B, 2)                            # refined: column-by-column
         solve!(view(X, :, r), F, view(B, :, r); refine = nref)
     end
@@ -505,6 +510,7 @@ function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, b::AbstractVector) where
 end
 
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
+    size(B, 2) == 0 && return B                      # whatever its element type
     size(B, 1) == F.sym.n ||
         throw(DimensionMismatch("B has $(size(B, 1)) rows, expected $(F.sym.n)"))
     if size(B, 2) == 1                               # the vector sweeps are faster

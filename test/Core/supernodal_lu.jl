@@ -450,6 +450,8 @@ end
         @test ldiv!(F, X) === X
         @test X ≈ Matrix(A) \ B
     end
+    empty = zeros(Float32, size(A, 1), 0)
+    @test ldiv!(F, empty) === empty
     @test_throws DimensionMismatch ldiv!(F, ones(size(A, 1) + 1, 2))
 end
 
@@ -462,6 +464,12 @@ end
     for inplace! in (c -> SNLU.solve!(c, F, c), c -> ldiv!(c, F, c), c -> ldiv!(F, c))
         @test inplace!(copy(b)) == x
         @test inplace!([b 2b]) == [x SNLU.solve(F, 2b)]
+    end
+    # Overlapping views: an output column is a different right-hand side column.
+    for (out, rhs) in ((2:3, 1:2), (1:2, 2:3)), refine in (0, :auto)
+        C = [b 2b 3b]
+        expected = SNLU.solve(F, C[:, rhs]; refine)
+        @test SNLU.solve!(view(C, :, out), F, view(C, :, rhs); refine) == expected
     end
 end
 

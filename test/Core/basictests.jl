@@ -782,6 +782,24 @@ end
         end
     end
 
+    @testset "Simple GMRES blocked layout allocations, bs = $bs" for
+        (bs, nblk) in ((8, 500), (32, 125))
+
+        Random.seed!(1)
+        Ab = blockdiag([sparse(randn(bs, bs) / sqrt(bs) + 2I) for _ in 1:nblk]...)
+        bb = rand(bs * nblk)
+        kw = (; abstol = 1.0e-10, reltol = 1.0e-10, maxiters = 1000)
+        cacheb = init(LinearProblem(Ab, copy(bb)), SimpleGMRES(; blocksize = bs); kw...)
+        ub = copy(solve!(cacheb).u)
+        @test ub ≈ solve(LinearProblem(Ab, bb), SimpleGMRES(); kw...).u rtol = 1.0e-8
+        @test norm(Ab * ub - bb) < 1.0e-8 * norm(bb)
+
+        cacheb.b = bb
+        solve!(cacheb)
+        cacheb.b = bb
+        @test (@allocated solve!(cacheb)) < 1_000_000
+    end
+      
     @testset "Simple GMRES new A reuses workspace: blocksize = $blocksize" for
         blocksize in (0, 2)
 

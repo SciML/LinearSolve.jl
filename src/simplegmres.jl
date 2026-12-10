@@ -245,20 +245,24 @@ end
 function _gmres_start!(l::BatchedLayout, z, V, r₀)
     β = _norm2(l.batch(r₀), 1)
     z[1] .= vec(β)
-    V[1] .= vec(l.batch(r₀) ./ β)
+    l.batch(V[1]) .= l.batch(r₀) ./ β
     return nothing
 end
 
 # One Gram-Schmidt step: hᵢₖ = (vᵢ)ᴴq stored at `R[k]`, then q ← q - hᵢₖvᵢ.
-function _gmres_orth_step!(::ScalarLayout, R, k::Int, V, i::Int, q)
+function _gmres_orth_step!(::ScalarLayout, R, k::Int, V, i::Int, q, tmp)
     R[k] = dot(V[i], q)
     axpy!(-R[k], V[i], q)
     return nothing
 end
 
-function _gmres_orth_step!(l::BatchedLayout, R, k::Int, V, i::Int, q)
-    sum!(R[k]', l.batch(V[i]) .* l.batch(q))
-    q .-= vec(R[k]' .* l.batch(V[i]))
+function _gmres_orth_step!(l::BatchedLayout, R, k::Int, V, i::Int, q, tmp)
+    Vb = l.batch(V[i])
+    qb = l.batch(q)
+    tb = l.batch(tmp)
+    tb .= Vb .* qb
+    sum!(R[k]', tb)
+    qb .-= R[k]' .* Vb
     return nothing
 end
 
@@ -324,7 +328,7 @@ function _gmres_next_v!(::ScalarLayout, V, z, q, Hbis, ζₖ₊₁, k::Int)
 end
 
 function _gmres_next_v!(l::BatchedLayout, V, z, q, Hbis, ζₖ₊₁, k::Int)
-    V[k + 1] .= vec(l.batch(q) ./ Hbis')
+    l.batch(V[k + 1]) .= l.batch(q) ./ Hbis'
     z[k + 1] .= ζₖ₊₁
     return nothing
 end
@@ -368,7 +372,7 @@ function _gmres_add_correction!(::ScalarLayout, xr, V, y, i::Int)
 end
 
 function _gmres_add_correction!(l::BatchedLayout, xr, V, y, i::Int)
-    xr .+= vec(l.batch(V[i]) .* y[i]')
+    l.batch(xr) .+= l.batch(V[i]) .* y[i]'
     return nothing
 end
 
@@ -454,7 +458,8 @@ function _init_cacheval(
 
     Δx = restart ? similar(u, n) : similar(u, 0)
     q = PlisI ? similar(u, 0) : similar(u, n)
-    p = PrisI ? similar(u, 0) : similar(u, n)
+    # The batched layout also uses `p` as scratch in `_gmres_orth_step!`.
+    p = PrisI && !UBD ? similar(u, 0) : similar(u, n)
     x = u
     x .= zero(T)
 
@@ -557,7 +562,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
             mul!(w, A, p)                         # w ← ANvₖ
             PlisI || ldiv!(q, Pl, w)                 # q ← MANvₖ
             for i in 1:inner_iter
-                _gmres_orth_step!(layout, R, nr + i, V, i, q)
+                _gmres_orth_step!(layout, R, nr + i, V, i, q, cache.p)
             end
 
             # Compute hₖ₊₁.ₖ

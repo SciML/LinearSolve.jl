@@ -2341,7 +2341,7 @@ end
     NormalBunchKaufmanFactorization(; rook = false)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Bunch-Kaufman factorization of `Symmetric(A' * A)`. Can be much faster than LU
+Bunch-Kaufman factorization of `Hermitian(A' * A)`. Can be much faster than LU
 factorization, but squares the condition number of `A` and thus should only be
 applied to well-conditioned matrices.
 
@@ -2375,7 +2375,7 @@ function SciMLBase.solve!(
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
-        fact = bunchkaufman(Symmetric((A)' * A), alg.rook)
+        fact = bunchkaufman(Hermitian((A)' * A), alg.rook)
         cache.cacheval = fact
         cache.isfresh = false
     end

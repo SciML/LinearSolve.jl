@@ -1,0 +1,164 @@
+using LinearSolve, SparseArrays, LinearAlgebra, Random, Test
+
+# Reused symbolic analysis is visible as the cache keeping the same pattern snapshot.
+pattern(cache) = cache.cacheval isa Tuple ? cache.cacheval[2] :
+    cache.cacheval.CHOLMODFactorization[2]
+
+lap1(n) = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(2.0, n), 1 => fill(-1.0, n - 1))
+
+# 3-D Laplacian: large enough fill that CHOLMOD picks its supernodal factorization.
+function lap3(n)
+    T, E = lap1(n), sparse(1.0I, n, n)
+    return kron(T, E, E) + kron(E, T, E) + kron(E, E, T)
+end
+
+function hermitian_pattern(::Type{T}, n) where {T}
+    Q = sprand(MersenneTwister(1), T, n, n, 3 / n)
+    return sparse(Q + Q') + sparse(T(1) * I, n, n)
+end
+
+# Same stored pattern as `H`, with the diagonal replaced.
+function with_diagonal(H, d)
+    A = copy(H)
+    for i in axes(A, 1)
+        A[i, i] = d(i)
+    end
+    return A
+end
+
+function matches_fresh(cache, A, b, alg)
+    cache.A = A
+    sol = solve!(cache)
+    ref = solve(LinearProblem(A, b), alg)
+    @test sol.retcode == ref.retcode
+    if ref.retcode == ReturnCode.Success
+        @test sol.u ≈ ref.u rtol = sqrt(eps(real(eltype(b))))
+    end
+    return sol
+end
+
+wrappers(::Type{<:Real}) = (
+    identity, A -> Symmetric(A, :U), A -> Symmetric(A, :L),
+    A -> Hermitian(A, :U), A -> Hermitian(A, :L),
+)
+wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A, :L))
+
+@static if Base.USE_GPL_LIBS
+    @testset "CHOLMOD refactorization matches a fresh cache: $T" for T in (
+            Float64, Float32, ComplexF64, ComplexF32,
+        )
+        n = 60
+        H = hermitian_pattern(T, n)
+        spd1 = with_diagonal(H, i -> T(20))
+        spd2 = with_diagonal(H, i -> T(30 + i / n))
+        indefinite = with_diagonal(H, i -> T(isodd(i) ? 20 : -20))
+        singular = copy(spd1)
+        nonzeros(singular) .= 0
+        b = rand(MersenneTwister(2), T, n)
+
+        for wrap in wrappers(T), alg in (CHOLMODFactorization(), nothing)
+            # The default only picks CHOLMOD for wrapped matrices.
+            alg === nothing && wrap === identity && continue
+            cache = init(LinearProblem(wrap(spd1), b), alg)
+            @test solve!(cache).retcode == ReturnCode.Success
+            first_pattern = pattern(cache)
+
+            matches_fresh(cache, wrap(spd2), b, alg)
+            @test pattern(cache) === first_pattern
+
+            for A in (indefinite, indefinite, spd1, spd2, singular, spd1, spd2)
+                matches_fresh(cache, wrap(A), b, alg)
+            end
+        end
+    end
+
+    @testset "CHOLMOD refactorization, supernodal" begin
+        A0 = lap3(12)
+        b = ones(size(A0, 1))
+        cache = init(LinearProblem(Symmetric(A0 + 0.1I), b), CHOLMODFactorization())
+        solve!(cache)
+        first_pattern = pattern(cache)
+        matches_fresh(cache, Symmetric(A0 + 0.7I), b, CHOLMODFactorization())
+        @test pattern(cache) === first_pattern
+        matches_fresh(cache, Symmetric(A0 - 3.0I), b, CHOLMODFactorization())
+        matches_fresh(cache, Symmetric(A0 + 0.2I), b, CHOLMODFactorization())
+    end
+
+    @testset "CHOLMOD pattern changes" begin
+        alg = CHOLMODFactorization()
+        n = 40
+        b = rand(MersenneTwister(3), n)
+        tridiagonal = lap1(n) + I
+        # Same number of stored entries as `tridiagonal`, in different places.
+        p = randperm(MersenneTwister(4), n)
+        permuted = tridiagonal[p, p]
+        @test nnz(permuted) == nnz(tridiagonal)
+        denser = tridiagonal + sparse([1, n], [n, 1], [0.1, 0.1], n, n)
+
+        for wrap in (identity, Symmetric)
+            cache = init(LinearProblem(wrap(tridiagonal), b), alg)
+            solve!(cache)
+            for A in (permuted, tridiagonal, denser, tridiagonal)
+                previous = pattern(cache)
+                matches_fresh(cache, wrap(A), b, alg)
+                @test pattern(cache) !== previous
+            end
+
+            # The caller overwrites the index arrays of the matrix the cache has seen.
+            A = copy(tridiagonal)
+            cache = init(LinearProblem(wrap(A), b), alg; alias_A = true)
+            solve!(cache)
+            copyto!(SparseArrays.getcolptr(A), SparseArrays.getcolptr(permuted))
+            copyto!(rowvals(A), rowvals(permuted))
+            copyto!(nonzeros(A), nonzeros(permuted))
+            matches_fresh(cache, wrap(A), b, alg)
+        end
+
+        # Only `uplo` changes, and the two triangles hold different matrices.
+        A = tridiagonal + sparse(UpperTriangular(tridiagonal))
+        cache = init(LinearProblem(Symmetric(A, :U), b), alg)
+        solve!(cache)
+        matches_fresh(cache, Symmetric(A, :L), b, alg)
+        matches_fresh(cache, Symmetric(A, :U), b, alg)
+
+        # An unwrapped matrix that stops being symmetric is rejected, as by a fresh cache.
+        cache = init(LinearProblem(tridiagonal, b), alg)
+        solve!(cache)
+        nonsymmetric = copy(tridiagonal)
+        nonsymmetric[1, 2] = 0.5
+        @test_throws ArgumentError solve(LinearProblem(nonsymmetric, b), alg)
+        cache.A = nonsymmetric
+        @test_throws ArgumentError solve!(cache)
+        matches_fresh(cache, 2tridiagonal, b, alg)
+    end
+
+    @testset "CHOLMOD cache reuse paths" begin
+        alg = CHOLMODFactorization()
+        A1 = Symmetric(lap1(30) + I)
+        A2 = Symmetric(lap1(30) + 2I)
+        b = rand(MersenneTwister(5), 30)
+
+        cache = init(LinearProblem(A1, b), alg)
+        solve!(cache)
+        reinit!(cache; A = A2)
+        @test solve!(cache).u ≈ Matrix(A2) \ b
+        @test solve!(cache; adjoint = true).u ≈ Matrix(A2) \ b
+        default = init(LinearProblem(A2, b))
+        solve!(default)
+        @test solve!(default; adjoint = true).u ≈ Matrix(A2) \ b
+
+        # A factor someone else holds is not overwritten by the next refactorization.
+        held = cache.cacheval[1]
+        cache.A = A1
+        solve!(cache)
+        @test held \ b ≈ Matrix(A2) \ b
+
+        # A `deepcopy`d cache does not refactorize from the factor it shares with the original.
+        copied = deepcopy(cache)
+        copied.A = A2
+        @test solve!(copied).u ≈ Matrix(A2) \ b
+        @test pattern(copied).colptr !== pattern(cache).colptr
+        cache.isfresh = false
+        @test solve!(cache).u ≈ Matrix(A1) \ b
+    end
+end

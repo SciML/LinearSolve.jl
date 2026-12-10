@@ -2163,6 +2163,11 @@ Tries `cholesky(A; check = false)` for performance and retries with
 
 Only supports sparse matrices.
 
+When a `LinearCache` gets a new matrix with the same sparsity pattern (and the same
+`Symmetric`/`Hermitian` `uplo`) as the last one that Cholesky succeeded on, the
+fill-reducing ordering and symbolic analysis are reused and only the numeric
+factorization is recomputed.
+
 !!! note
 
     CHOLMOD expects a structurally symmetric/Hermitian sparse matrix. Wrap the
@@ -2200,15 +2205,11 @@ function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs.
 
     if cache.isfresh
         cacheval = @get_cacheval(cache, :CHOLMODFactorization)
-        fact = cholesky(A; check = false)
-        if !LinearAlgebra.issuccess(fact)
-            ldlt!(fact, A; check = false)
-        end
-        cache.cacheval = fact
+        cache.cacheval = cholmod_factorize(cacheval, A)
         cache.isfresh = false
     end
 
-    F = @get_cacheval(cache, :CHOLMODFactorization)
+    F = first(@get_cacheval(cache, :CHOLMODFactorization))
     if !LinearAlgebra.issuccess(F)
         # `ldlt!` above is a fallback, not a guarantee: an indefinite matrix fails both
         # factorizations, and solving with the failed factor throws.
@@ -2223,6 +2224,18 @@ function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs.
         alg, cache.u, nothing, nothing;
         retcode = ReturnCode.Success
     )
+end
+
+# Extended in sparsearrays.jl. Inputs without a CHOLMOD cacheval have nowhere to store
+# the factor, so assigning the result to the cache throws.
+cholmod_factorize(::Nothing, A) = first(cholmod_fresh_factorize(A))
+
+# Returns the factor and whether it is the Cholesky one rather than the `ldlt!` fallback.
+function cholmod_fresh_factorize(A)
+    fact = cholesky(A; check = false)
+    is_cholesky = LinearAlgebra.issuccess(fact)
+    is_cholesky || ldlt!(fact, A; check = false)
+    return fact, is_cholesky
 end
 
 ## NormalCholeskyFactorization

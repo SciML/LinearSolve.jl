@@ -1171,6 +1171,51 @@ function LinearSolve.init_cacheval(
 end
 
 @static if Base.USE_GPL_LIBS
+    # The sparsity pattern that a cached CHOLMOD factor can be numerically refactorized
+    # for. The index arrays are copies, so in-place changes to the caller's are detected.
+    # `uplo` is `'N'` for an unwrapped matrix and `' '` when the factor is not reusable.
+    struct CHOLMODPattern
+        uplo::Char
+        size::Tuple{Int, Int}
+        colptr::Vector{Int}
+        rowval::Vector{Int}
+    end
+    CHOLMODPattern() = CHOLMODPattern(' ', (0, 0), Int[], Int[])
+
+    function CHOLMODPattern(A)
+        S = parent(A)
+        return CHOLMODPattern(_cholmod_uplo(A), size(S), copy(getcolptr(S)), copy(rowvals(S)))
+    end
+
+    _cholmod_uplo(::SparseMatrixCSC) = 'N'
+    _cholmod_uplo(A::Union{Symmetric, Hermitian}) = A.uplo
+
+    function _same_pattern(pattern::CHOLMODPattern, A)
+        S = parent(A)
+        return pattern.uplo == _cholmod_uplo(A) && pattern.size == size(S) &&
+            pattern.colptr == getcolptr(S) && pattern.rowval == rowvals(S)
+    end
+
+    # `owner` is the `objectid` of the factor that was stored with `pattern`. It does not
+    # match in a `deepcopy`d or deserialized cache, whose factor points at C memory that it
+    # does not keep alive (or at nothing), so that factor is never read here.
+    function LinearSolve.cholmod_factorize(
+            (F, pattern, owner)::Tuple{SparseArrays.CHOLMOD.Factor, CHOLMODPattern, UInt}, A
+        )
+        # `cholesky!` factorizes `A * A'` when given an unwrapped matrix that is not
+        # Hermitian, so that has to take the fresh path, which throws.
+        if owner == objectid(F) && _same_pattern(pattern, A) &&
+                (!(A isa SparseMatrixCSC) || LinearAlgebra.ishermitian(A))
+            H = A isa SparseMatrixCSC ? Hermitian(A, :L) : A
+            # Refactorize a copy: `F` may be shared with a `deepcopy` of the cache.
+            G = LinearAlgebra.cholesky!(copy(F), H; check = false)
+            LinearAlgebra.issuccess(G) && return (G, pattern, objectid(G))
+        end
+        G, is_cholesky = LinearSolve.cholmod_fresh_factorize(A)
+        # An `ldlt!` factor (successful or not) is always redone from scratch.
+        return (G, is_cholesky ? CHOLMODPattern(A) : CHOLMODPattern(), objectid(G))
+    end
+
     const PREALLOCATED_CHOLMOD = cholesky(sparse(reshape([1.0], 1, 1)))
 
     function LinearSolve.init_cacheval(
@@ -1186,7 +1231,7 @@ end
             T <:
             Float64,
         }
-        PREALLOCATED_CHOLMOD
+        (PREALLOCATED_CHOLMOD, CHOLMODPattern(), UInt(0))
     end
 
     function LinearSolve.init_cacheval(
@@ -1202,7 +1247,7 @@ end
             T <:
             BLASELTYPES,
         }
-        cholesky(sparse(reshape([one(T)], 1, 1)))
+        (cholesky(sparse(reshape([one(T)], 1, 1))), CHOLMODPattern(), UInt(0))
     end
 end # @static if Base.USE_GPL_LIBS
 

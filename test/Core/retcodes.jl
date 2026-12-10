@@ -32,6 +32,7 @@ lualgs = (
     ),
     RFLUFactorization(),
     NormalCholeskyFactorization(),
+    SimpleLUFactorization(),
 )
 @testset "Failure" begin
     for alg in lualgs
@@ -49,6 +50,16 @@ lualgs = (
             @test !SciMLBase.successful_retcode(sol.retcode)
         end
     end
+end
+
+@testset "SimpleLUFactorization recovers after a singular A" begin
+    cache = init(LinearProblem([1.0 2.0; 2.0 4.0], [1.0, 1.0]), SimpleLUFactorization())
+    @test solve!(cache).retcode == ReturnCode.Failure
+    A = [2.0 1.0; -1.0 1.0]
+    cache.A = copy(A)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ A \ [1.0, 1.0]
 end
 
 rankdeficientalgs = (

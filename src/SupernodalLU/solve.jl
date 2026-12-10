@@ -440,6 +440,10 @@ end
 function _refine_solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
     ) where {Tv}
+    # The residuals need the right-hand side after `x` has been written.
+    if nref > 0 && Base.mightalias(x, b)
+        b = copyto!(F.btmp, b)
+    end
     _solve_once!(x, F, b)
     rejected = false
     if nref > 0
@@ -500,12 +504,13 @@ function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, b::AbstractVector) where
 end
 
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
-    for r in 1:size(B, 2)
-        br = view(B, :, r)
-        copyto!(F.btmp, br)
-        solve!(br, F, F.btmp)
+    size(B, 1) == F.sym.n ||
+        throw(DimensionMismatch("B has $(size(B, 1)) rows, expected $(F.sym.n)"))
+    if size(B, 2) == 1                               # the vector sweeps are faster
+        ldiv!(F, view(B, :, 1))
+        return B
     end
-    return B
+    return solve!(B, F, B)
 end
 
 Base.:\(F::SupernodalLUFactor, b::AbstractVecOrMat) = solve(F, b)

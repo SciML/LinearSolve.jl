@@ -441,6 +441,30 @@ end
     @test norm(A * X - B) <= 1.0e-11 * norm(B)
 end
 
+@testset "in-place matrix ldiv!" begin
+    A = poisson2d(12)
+    F = SNLU.snlu(A)
+    for nrhs in (0, 1, 5)
+        B = randn(size(A, 1), nrhs)
+        X = copy(B)
+        @test ldiv!(F, X) === X
+        @test X ≈ Matrix(A) \ B
+    end
+    @test_throws DimensionMismatch ldiv!(F, ones(size(A, 1) + 1, 2))
+end
+
+@testset "refinement with the output aliasing the right-hand side" begin
+    A = spdiagm(0 => [1.0, 0.001])
+    F = SNLU.snlu(A; matching = false, eps_pivot = 0.01)
+    @test SNLU.nperturbed(F) > 0
+    b = [0.0, 0.001]
+    x = SNLU.solve(F, b)
+    for inplace! in (c -> SNLU.solve!(c, F, c), c -> ldiv!(c, F, c), c -> ldiv!(F, c))
+        @test inplace!(copy(b)) == x
+        @test inplace!([b 2b]) == [x SNLU.solve(F, 2b)]
+    end
+end
+
 @testset "multi-RHS panel solve tiers" begin
     for np in (8, SNLU.PANEL_BLAS_MIN_NP, SNLU.PANEL_BLAS_MIN_NP + 256), nrhs in (1, 4)
         W = Matrix{Float64}(I, np, np)

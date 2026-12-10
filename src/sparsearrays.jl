@@ -202,6 +202,10 @@ end
             Int[], Float64[]
         )
     )
+
+    function LinearSolve.is_shared_placeholder(F::SparseArrays.UMFPACK.UmfpackLU)
+        return F === PREALLOCATED_UMFPACK
+    end
 end # @static if Base.USE_GPL_LIBS
 
 # UMFPACK's `UmfpackLU` only exists for `Float64`/`ComplexF64` (SuiteSparse's

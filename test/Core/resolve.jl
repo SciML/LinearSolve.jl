@@ -221,3 +221,21 @@ b = [1.0, 2.0]
         end
     end
 end
+
+# `check_pattern = false` goes straight to `lu!`, which must not be handed the module-level
+# UMFPACK placeholder that every `Float64` cache starts with.
+if Base.USE_GPL_LIBS
+    @testset "sparse LU leaves the shared UMFPACK placeholder alone" begin
+        A1 = sparse([4.0 1.0; 1.0 3.0])
+        A2 = sparse([2.0 1.0; 1.0 5.0])
+        b = [1.0, 2.0]
+        alg = LUFactorization(check_pattern = false)
+        cache1 = init(LinearProblem(A1, b), alg)
+        cache2 = init(LinearProblem(A2, b), alg)
+        @test solve!(cache1).u ≈ Matrix(A1) \ b
+        @test solve!(cache2).u ≈ Matrix(A2) \ b
+        cache1.b = 2b
+        @test solve!(cache1).u ≈ Matrix(A1) \ 2b
+        @test size(LinearSolve.PREALLOCATED_UMFPACK) == (0, 0)
+    end
+end

@@ -375,3 +375,53 @@ end
     @test SciMLBase.successful_retcode(sol)
     @test sol.u ≈ Al \ bl rtol = 1.0e-6
 end
+
+@testset "NormalCholeskyFactorization reuses its buffers" begin
+    function refactor_solve!(cache, A, b)
+        cache.A = A
+        cache.b = b
+        return solve!(cache)
+    end
+    allocs_refactor(cache, A, b) = @allocated refactor_solve!(cache, A, b)
+    allocs_solve(cache) = @allocated solve!(cache)
+    for T in (Float64, ComplexF64), pivot in (NoPivot(), RowMaximum())
+        A = rand(T, 40, 6)
+        b = rand(T, 40)
+        cache = init(
+            LinearProblem(copy(A), copy(b)), NormalCholeskyFactorization(; pivot)
+        )
+        @test solve!(cache).u ≈ A \ b
+        for _ in 1:3
+            A = rand(T, 40, 6)
+            b = rand(T, 40)
+            sol = refactor_solve!(cache, copy(A), copy(b))
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ A \ b
+        end
+    end
+
+    A = rand(40, 6)
+    b = rand(40)
+    for T in (Float64, ComplexF64)
+        At = T.(A)
+        bt = T.(b)
+        cache = init(LinearProblem(copy(At), copy(bt)), NormalCholeskyFactorization())
+        solve!(cache)
+        refactor_solve!(cache, At, bt)
+        @test allocs_refactor(cache, At, bt) == 0
+        @test allocs_solve(cache) == 0
+    end
+
+    A = rand(5, 5) + 5I
+    b = rand(5)
+    bc = copy(b)
+    cache = init(
+        LinearProblem(A, b; u0 = b), NormalCholeskyFactorization();
+        alias = LinearAliasSpecifier(alias_b = true)
+    )
+    @test cache.u === cache.b
+    @test solve!(cache).u ≈ A \ bc
+
+    cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
+    @test solve!(cache).retcode == ReturnCode.Failure
+end

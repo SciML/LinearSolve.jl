@@ -6,6 +6,20 @@ using BlockDiagonals: BlockDiagonals, BlockDiagonal, blocks, blocksizes
 using LinearAlgebra: LinearAlgebra
 using SciMLBase: SciMLBase, ReturnCode
 
+function _uniform_blocksize(A::BlockDiagonal)
+    bsizes = blocksizes(A)
+    usize = first(first(bsizes))
+    for bsize in bsizes
+        (bsize[1] == usize && bsize[2] == usize) || return 0
+    end
+    return usize
+end
+
+function LinearSolve._gmres_blocksize(alg::SimpleGMRES{false}, A::BlockDiagonal)
+    usize = _uniform_blocksize(A)
+    return usize > 0 ? usize : alg.blocksize
+end
+
 function LinearSolve.init_cacheval(
         alg::SimpleGMRES{false}, A::BlockDiagonal, b, args...;
         kwargs...
@@ -13,18 +27,10 @@ function LinearSolve.init_cacheval(
     @assert ndims(A) == 2 "ndims(A) == $(ndims(A)). `A` must have ndims == 2."
     # We need to perform this check even when `zeroinit == true`, since the type of the
     # cache is dependent on whether we are able to use the specialized dispatch.
-    bsizes = blocksizes(A)
-    usize = first(first(bsizes))
-    uniform_blocks = true
-    for bsize in bsizes
-        if bsize[1] != usize || bsize[2] != usize
-            uniform_blocks = false
-            break
-        end
-    end
+    usize = _uniform_blocksize(A)
     # Can't help but perform dynamic dispatch here
     return LinearSolve._init_cacheval(
-        Val(uniform_blocks), alg, A, b, args...;
+        Val(usize > 0), alg, A, b, args...;
         blocksize = usize, kwargs...
     )
 end

@@ -974,3 +974,72 @@ end
             typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
     end
 end
+
+sparse_init_bytes(prob) = @allocated init(prob)
+
+@testset "default sparse init shares the unused factorization placeholders" begin
+    n = 20
+    A = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1))
+    b = ones(n)
+    prob = LinearProblem(A, b)
+
+    shared = [:SupernodalLUFactorization]
+    Base.USE_GPL_LIBS && append!(
+        shared,
+        [
+            :QRFactorization, :QRFactorizationPivoted, :CholeskyFactorization,
+            :NormalCholeskyFactorization,
+        ]
+    )
+    cache1, cache2 = init(prob), init(prob)
+    for slot in shared
+        @test getfield(cache1.cacheval, slot) === getfield(cache2.cacheval, slot)
+    end
+    sparse_init_bytes(prob)
+    Base.USE_GPL_LIBS && @test sparse_init_bytes(prob) < 10_000
+
+    # `solve!` must replace a shared placeholder, never refactorize into it
+    algs = Any[SupernodalLUFactorization()]
+    Base.USE_GPL_LIBS && append!(
+        algs,
+        [
+            QRFactorization(), QRFactorization(ColumnNorm()), CholeskyFactorization(),
+            NormalCholeskyFactorization(),
+        ]
+    )
+    for alg in algs
+        cache = init(prob, alg)
+        placeholder = cache.cacheval
+        @test solve!(cache).u ≈ Matrix(A) \ b
+        @test cache.cacheval !== placeholder
+        @test init(prob, alg).cacheval === placeholder
+        cache.A = 2A
+        @test solve!(cache).u ≈ Matrix(2A) \ b
+    end
+
+    # a 0×0 system has the size and pattern of the SupernodalLU placeholder
+    empty_prob = LinearProblem(spzeros(0, 0), Float64[])
+    cache = init(empty_prob, SupernodalLUFactorization())
+    placeholder = cache.cacheval
+    placeholder_A = placeholder.A
+    @test solve!(cache).retcode == ReturnCode.Success
+    @test cache.cacheval !== placeholder
+    @test placeholder.A === placeholder_A
+end
+
+@testset "concurrent first solves of default sparse caches" begin
+    n = 50
+    problems = map(1:32) do k
+        A = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0 + k, n), 1 => fill(-1.0, n - 1))
+        # every other matrix is singular, so the solve writes the QR fallback slot
+        iseven(k) && (A[:, 1] .= 0)
+        LinearProblem(A, ones(n))
+    end
+    serial = map(prob -> solve(prob; verbose = false), problems)
+    threaded = Vector{Any}(undef, length(problems))
+    Threads.@threads for i in eachindex(problems)
+        threaded[i] = solve(problems[i]; verbose = false)
+    end
+    @test all(i -> threaded[i].retcode == serial[i].retcode, eachindex(problems))
+    @test all(i -> threaded[i].u ≈ serial[i].u, eachindex(problems))
+end

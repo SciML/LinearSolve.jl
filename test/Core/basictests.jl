@@ -225,6 +225,13 @@ end
         K = KLU.klu(sparse(Ad))
         @test_throws ArgumentError ldiv!(K, view(rand(3, 2), :, 2:-1:1))
 
+        # a large column stride, using zero-size elements so that nothing is allocated
+        wide(rows) = view(Matrix{Nothing}(undef, rows, 2), 1:1, :)
+        @test KLU._leading_dim(Int32, wide(2^29 - 1)) == 2^29 - 1
+        @test_throws ArgumentError KLU._leading_dim(Int32, wide(2^29))
+        @test KLU._leading_dim(Int64, wide(2^29)) == 2^29
+        @test KLU._leading_dim(Int32, view(wide(2^29), :, 1:1)) == 1
+
         storage = fill(-99.0, 5, 6)
         u0 = view(storage, 1:3, :)
         sol = solve(LinearProblem(sparse(Ad), Ad * X; u0), KLUFactorization())

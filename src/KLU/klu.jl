@@ -801,11 +801,14 @@ solve!
 
 # libklu's leading dimension is the column stride of `B`, which exceeds `size(B, 1)`
 # when `B` is a view of the leading rows of a larger matrix.
-function _leading_dim(B::StridedVecOrMat)
+function _leading_dim(::Type{Ti}, B::StridedVecOrMat) where {Ti}
     stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
     size(B, 2) > 1 || return size(B, 1)
     ldim = stride(B, 2)
     ldim >= size(B, 1) || throw(ArgumentError("B must have a positive column stride"))
+    # libklu computes `4 * ldim` in the index type to step over its chunks of four columns
+    ldim <= typemax(Ti) ÷ 4 ||
+        throw(ArgumentError("the column stride of B is too large for $Ti indices"))
     return ldim
 end
 
@@ -817,7 +820,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 klu::AbstractKLUFactorization{$Tv, $Ti},
                 B::StridedVecOrMat{$Tv}; check = true
             )
-            ldim = _leading_dim(B)
+            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $solve(
@@ -852,7 +855,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 1
             klu = parent(klu)
-            ldim = _leading_dim(B)
+            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call
@@ -865,7 +868,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 0
             klu = parent(klu)
-            ldim = _leading_dim(B)
+            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call

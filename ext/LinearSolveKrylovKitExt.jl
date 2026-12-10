@@ -4,6 +4,7 @@ using KrylovKit: KrylovKit
 using LinearAlgebra: LinearAlgebra, I, factorize
 using LinearSolve: LinearSolve, KrylovKitJL, LinearCache, DEFAULT_PRECS
 using SciMLBase: SciMLBase, ReturnCode
+using SciMLOperators: AbstractSciMLOperator
 using SciMLLogging: SciMLLogging, @SciMLMessage, verbosity_to_int
 
 function LinearSolve.KrylovKitJL(
@@ -41,7 +42,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::KrylovKitJL; kwargs...)
         krylovdim = krylovdim, alg.kwargs...,
     )
 
-    x, info = KrylovKit.linsolve(cache.A, cache.b, cache.u; kwargs...)
+    A = cache.A isa AbstractSciMLOperator ? Base.Fix1(*, cache.A) : cache.A
+    x, info = KrylovKit.linsolve(A, cache.b, cache.u; kwargs...)
 
     copy!(cache.u, x)
     resid = info.normres

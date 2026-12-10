@@ -367,14 +367,15 @@ function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::Abstr
     return x
 end
 
-# Grow-on-demand multi-RHS workspace (reallocates only when nrhs changes).
+# Grow-on-demand multi-RHS workspace (reallocates only when nrhs exceeds every
+# earlier solve).
 function _scratch_mat!(F::SupernodalLUFactor{Tv}, nrhs::Int) where {Tv}
     S = F.solve_scratch
-    if size(S, 2) != nrhs
+    if size(S, 2) < nrhs
         S = Matrix{Tv}(undef, F.sym.n, nrhs)
         F.solve_scratch = S
     end
-    return S
+    return view(S, :, 1:nrhs)
 end
 
 function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}

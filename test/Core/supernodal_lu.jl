@@ -465,6 +465,24 @@ end
     end
 end
 
+@testset "alternating RHS widths reuse the solve workspace" begin
+    A = poisson2d(12)
+    F = SNLU.snlu(A)
+    B3, B5 = randn(size(A, 1), 3), randn(size(A, 1), 5)
+    X3, X5 = similar(B3), similar(B5)
+    function alternating_allocations(X3, X5, F, B3, B5)
+        SNLU.solve!(X5, F, B5)
+        SNLU.solve!(X3, F, B3)
+        return @allocated begin
+            SNLU.solve!(X5, F, B5)
+            SNLU.solve!(X3, F, B3)
+        end
+    end
+    @test alternating_allocations(X3, X5, F, B3, B5) == 0
+    @test A * X3 ≈ B3
+    @test A * X5 ≈ B5
+end
+
 @testset "multi-RHS panel solve tiers" begin
     for np in (8, SNLU.PANEL_BLAS_MIN_NP, SNLU.PANEL_BLAS_MIN_NP + 256), nrhs in (1, 4)
         W = Matrix{Float64}(I, np, np)

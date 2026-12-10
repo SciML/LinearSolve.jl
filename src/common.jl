@@ -906,22 +906,32 @@ function __init(
     end
     isfresh = true
     precsisfresh = false
-    Tc = typeof(cacheval)
 
     # Standalone sparse factorizations may drop persistent nonstructural zeros (the
     # default carries its own reduction in DefaultLinearSolverInit, so skip it here).
     sparse_reduction = alg isa AbstractSparseFactorization ?
         init_sparse_reduction(A, assumptions) : nothing
 
-    cache = LinearCache{
-        typeof(A), typeof(b), typeof(u0_), typeof(p), typeof(alg), Tc,
-        typeof(Pl), typeof(Pr), typeof(reltol), typeof(verbose_spec), typeof(assumptions.issq),
-        typeof(sensealg), typeof(sparse_reduction),
-    }(
+    return _build_linear_cache(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
         maxiters, verbose_spec, assumptions, sensealg, sparse_reduction, alias_A
     )
-    return cache
+end
+
+# A function boundary lets inference union-split a `Bool` verbose, which maps to one of
+# two `LinearVerbosity` types, instead of building the cache type at runtime.
+function _build_linear_cache(
+        A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
+        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A
+    )
+    return LinearCache{
+        typeof(A), typeof(b), typeof(u0), typeof(p), typeof(alg), typeof(cacheval),
+        typeof(Pl), typeof(Pr), typeof(reltol), typeof(verbose), typeof(assumptions.issq),
+        typeof(sensealg), typeof(sparse_reduction),
+    }(
+        A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
+        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A
+    )
 end
 
 function SciMLBase.reinit!(

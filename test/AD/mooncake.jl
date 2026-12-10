@@ -3,6 +3,8 @@ using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
 using StableRNGs
+using SciMLLogging: None
+import ChainRulesCore as CRC
 
 struct OpaqueDenseFactorization <: LinearSolve.AbstractDenseFactorization end
 struct OpaqueDenseFactorizationCache end
@@ -700,4 +702,33 @@ Base.convert(::Type{CopiesToMatrix}, A::Matrix{Float64}) = CopiesToMatrix(A)
     _, (_, dt) = Mooncake.value_and_gradient!!(grad_cache, loss, 0.0)
     @test krylov_cache.A isa CopiesToMatrix
     @test dt ≈ dot(w, M \ c)
+end
+
+@testset "init keeps its keyword arguments" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    f_kw(A, b) = sum(solve!(init(LinearProblem(A, b), LUFactorization(); verbose = None())).u)
+    rule = Mooncake.build_rrule(f_kw, copy(A), copy(b))
+    val, (_, dA, db) = Mooncake.value_and_pullback!!(rule, 1.0, f_kw, copy(A), copy(b))
+    @test val ≈ -0.1
+    @test db ≈ [0.1, 0.3]
+    @test dA ≈ [-0.07 0.08; -0.21 0.24]
+
+    A = [1.0 0.0; 0.0 1.0e-20]
+    b = [1.0, 1.0]
+    assumptions = OperatorAssumptions(true; condition = LinearSolve.OperatorCondition.SuperIllConditioned)
+    cache, _ = CRC.rrule(init, LinearProblem(A, b), nothing; assumptions)
+    @test cache.alg.alg == LinearSolve.DefaultAlgorithmChoice.SVDFactorization
+    @test solve!(cache).u ≈ [1.0, 0.0]
+    f_default(A, b) = sum(solve!(init(LinearProblem(A, b), nothing; assumptions)).u)
+    rule = Mooncake.build_rrule(f_default, copy(A), copy(b))
+    @test Mooncake.value_and_pullback!!(rule, 1.0, f_default, copy(A), copy(b))[1] ≈ 1.0
+
+    for args in ((), (1,), (1, 2))
+        _, pb = CRC.rrule(init, LinearProblem(A, b), LUFactorization(), args...)
+        ∂ = pb((A = ones(2, 2), b = [1.0, 2.0]))
+        @test length(∂) == 3 + length(args)
+        @test ∂[2].A == ones(2, 2) && ∂[2].b == [1.0, 2.0]
+        @test all(==(CRC.NoTangent()), ∂[4:end])
+    end
 end

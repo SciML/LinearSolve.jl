@@ -782,6 +782,90 @@ end
         end
     end
 
+    @testset "Simple GMRES blocked layout allocations, bs = $bs" for
+        (bs, nblk) in ((8, 500), (32, 125))
+
+        Random.seed!(1)
+        Ab = blockdiag([sparse(randn(bs, bs) / sqrt(bs) + 2I) for _ in 1:nblk]...)
+        bb = rand(bs * nblk)
+        kw = (; abstol = 1.0e-10, reltol = 1.0e-10, maxiters = 1000)
+        cacheb = init(LinearProblem(Ab, copy(bb)), SimpleGMRES(; blocksize = bs); kw...)
+        ub = copy(solve!(cacheb).u)
+        @test ub ≈ solve(LinearProblem(Ab, bb), SimpleGMRES(); kw...).u rtol = 1.0e-8
+        @test norm(Ab * ub - bb) < 1.0e-8 * norm(bb)
+
+        cacheb.b = bb
+        solve!(cacheb)
+        cacheb.b = bb
+        @test (@allocated solve!(cacheb)) < 1_000_000
+    end
+      
+    @testset "Simple GMRES new A reuses workspace: blocksize = $blocksize" for
+        blocksize in (0, 2)
+
+        nr = 8
+        mask = [blocksize == 0 || (i - 1) ÷ blocksize == (j - 1) ÷ blocksize for i in 1:nr, j in 1:nr]
+        mkA(s) = [float(i == j ? s * (10 + i) : 0.3 * (i + j)) * mask[i, j] for i in 1:nr, j in 1:nr]
+        A1r, A2r = mkA(1), mkA(2)
+        br = float.(1:nr)
+        kw = (; abstol = 1.0e-12, reltol = 1.0e-12)
+        cache = init(
+            LinearProblem(copy(A1r), copy(br)), SimpleGMRES(; blocksize);
+            Pl = Diagonal(diag(A1r)), kw...
+        )
+        @test solve!(cache).u ≈ A1r \ br rtol = 1.0e-10
+        cv = cache.cacheval
+        V = cv.V
+
+        cache.A = copy(A2r)
+        cache.Pl = Diagonal(diag(A2r))
+        @test solve!(cache).u ≈ A2r \ br rtol = 1.0e-10
+        @test cache.cacheval === cv
+        @test cv.V === V
+        @test cv.A === cache.A
+        @test cv.Pl === cache.Pl
+
+        nb = 2000
+        Ab = spdiagm(-1 => -ones(nb - 1), 0 => fill(2.1, nb), 1 => fill(-0.7, nb - 1))
+        Ab2 = copy(Ab)
+        Ab2.nzval .*= 1.0001
+        cb = init(LinearProblem(Ab, rand(nb)), SimpleGMRES(); kw...)
+        solve!(cb)
+        step() = (cb.A = Ab2; solve!(cb))
+        step()
+        @test (@allocated step()) < 10_000
+        @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
+    end
+          
+    # `restart = false` grows the Krylov basis past `memory` once; re-solving a
+    # reused cache must not grow it again.
+    @testset "Simple GMRES unrestarted resolve does not grow: blocksize = $blocksize" for
+        blocksize in (0, 5)
+
+        ng = 40
+        Ag = [
+            float(i == j ? 10 + i : 0.3 * (i + j)) *
+                (blocksize == 0 || (i - 1) ÷ blocksize == (j - 1) ÷ blocksize)
+                for i in 1:ng, j in 1:ng
+        ]
+        bg = float.(1:ng)
+        cache = init(
+            LinearProblem(copy(Ag), copy(bg)),
+            SimpleGMRES(; restart = false, blocksize, memory = 2);
+            abstol = 1.0e-12, reltol = 1.0e-12
+        )
+        @test solve!(cache).u ≈ Ag \ bg rtol = 1.0e-10
+        nV = length(cache.cacheval.V)
+        @test nV > 2
+        nR = length(cache.cacheval.R)
+        for _ in 1:10
+            cache.b = copy(bg)
+            @test solve!(cache).u ≈ Ag \ bg rtol = 1.0e-10
+        end
+        @test length(cache.cacheval.V) == nV
+        @test length(cache.cacheval.R) == nR
+    end
+
     # The Arnoldi loop builds its Krylov space from `Pl \ (b - Ax)`, so the
     # starting residual has to be preconditioned the same way. `_init_cacheval`
     # applied `Pl` instead of `Pl \ `, which seeded the first pass with the wrong
@@ -942,6 +1026,54 @@ end
                     @test norm(A5 * sol.u - small) / norm(small) <= 1.0e-9
                     @test sol.retcode == ReturnCode.Success
                 end
+            end
+
+            @testset "update_tolerances! then solve" begin
+                Random.seed!(1)
+                n = 10
+                A = Matrix(SymTridiagonal(fill(2.5, n), fill(-1.0, n - 1)))
+                b = collect(1.0:n)
+                prob = LinearProblem(A, b)
+                expected = A \ b
+                abstol, reltol = 1.0e-9, 2.0e-10
+                @testset "$f with Pl = $(typeof(Pl)) and $kwargs" for
+                    f in (IterativeSolversJL_BICGSTAB, IterativeSolversJL_GMRES),
+                        Pl in (I, Diagonal(range(1.0, 2.0; length = n))),
+                        kwargs in ((; reltol = 1.0e-6), (; abstol = 1.0e-8), (; abstol = 1.0e-12, reltol = 1.0e-10))
+                    cache = init(prob, f(); Pl, abstol, reltol)
+                    LinearSolve.update_tolerances!(cache; kwargs...)
+                    atol = get(kwargs, :abstol, abstol)
+                    rtol = get(kwargs, :reltol, reltol)
+                    @test cache.cacheval.tol ≈ max(rtol * norm(Pl \ b), atol)
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ expected rtol = 1.0e-5
+                end
+            end
+
+            @testset "BiCGStab tolerance update before preconditioner refresh" begin
+                Random.seed!(11)
+                operator(n) = Matrix(SymTridiagonal(fill(2.5, n), fill(-1.0, n - 1)))
+                alg = IterativeSolversJL_BICGSTAB(precs = (A, _) -> (Diagonal(diag(A)), I))
+                abstol = 1.0e-10
+                cache = init(
+                    LinearProblem(operator(10), ones(10)), alg;
+                    abstol, reltol = 1.0e-4, maxiters = 100
+                )
+                @test solve!(cache).retcode == ReturnCode.Success
+
+                A = operator(12)
+                b = collect(1.0:12.0)
+                reinit!(cache; A, b, u = zeros(12))
+                @test cache.precsisfresh
+                reltol = 1.0e-8
+                LinearSolve.update_tolerances!(cache; reltol)
+                @test cache.reltol == reltol
+
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                Pl = Diagonal(diag(A))
+                @test norm(Pl \ (b - A * sol.u)) <= max(reltol * norm(Pl \ b), abstol)
             end
 
             @testset "precs sees the operator and the parameters (#1318)" begin

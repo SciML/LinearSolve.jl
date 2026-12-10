@@ -145,8 +145,8 @@ linearsolve_internal_accesses = (
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,
     :_custom_can_reuse_adjoint_factorization, Symbol("_direct_lu_factorize!"),
-    Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv,
-    :_init_cacheval,
+    Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_gmres_blocksize,
+    :_has_ldiv, :_init_cacheval,
     :_isidentity_struct, Symbol("_ldiv!"), :_qr_fallback_pivot, :_qr_fallback_pullback,
     :_select_eigenpairs, :_sym_givens, :_used_sparse_qr_fallback,
     :cudss_loaded, :default_alias_A, :default_num_eigenpairs, :default_tol,
@@ -173,7 +173,7 @@ linearsolve_internal_accesses = (
 external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
-    :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
     # LinearAlgebra (+ .BLAS / .LAPACK)
     :AdjointFactorization, :BlasFloat, :BlasInt, :PivotingStrategy, :QRCompactWY,
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),

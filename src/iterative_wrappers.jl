@@ -408,10 +408,10 @@ function init_cacheval(
     )
     KS = get_KrylovJL_solver(alg.KrylovAlg)
 
-    if zeroinit
+    # `DiomWorkspace` cannot be built for a 0x0 matrix, so DIOM gets its real workspace
+    if zeroinit && alg.KrylovAlg !== Krylov.diom!
         solver = if (
                 alg.KrylovAlg === Krylov.dqgmres! ||
-                    alg.KrylovAlg === Krylov.diom! ||
                     alg.KrylovAlg === Krylov.gmres! ||
                     alg.KrylovAlg === Krylov.fgmres! ||
                     alg.KrylovAlg === Krylov.gpmr! ||

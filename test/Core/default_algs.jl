@@ -863,6 +863,39 @@ end
     end
 end
 
+@testset "default init does not factorize a structured A" begin
+    n = 1000
+    @testset "Diagonal $T" for T in (Float64, Float32, ComplexF64, BigFloat)
+        A = Diagonal(T.(1:n))
+        b = ones(T, n)
+        cache = init(LinearProblem(A, b))
+        # a dense slot would hold n^2 entries
+        @test Base.summarysize(cache.cacheval.QRFactorization) < 1000
+        @test Base.summarysize(cache.cacheval.QRFactorizationPivoted) < 1000
+        @test solve!(cache).u ≈ A.diag .\ b
+    end
+
+    prob = LinearProblem(Diagonal(fill(2.0, n)), ones(n))
+    init(prob)
+    # a dense QR slot alone is over 8 MB
+    @test (@allocated init(prob)) < 1_000_000
+
+    # `Tridiagonal` and `Bidiagonal` reach the polyalgorithm before Julia 1.11
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
+    @testset "$(nameof(typeof(A))) $T" for T in (Float64, Float32, ComplexF64),
+            A in (
+                SymTridiagonal(fill(T(4), n), fill(T(-1), n - 1)),
+                Tridiagonal(fill(T(-1), n - 1), fill(T(4), n), fill(T(-1), n - 1)),
+                Bidiagonal(fill(T(4), n), fill(T(-1), n - 1), :U),
+            )
+
+        b = ones(T, n)
+        cache = init(LinearProblem(A, b), alg)
+        @test Base.summarysize(cache.cacheval.CholeskyFactorization) < 1000
+        @test A * solve!(cache).u ≈ b
+    end
+end
+
 @testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin
     b = [1.0, 2.0, 3.0]
     mats = (

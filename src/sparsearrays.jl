@@ -1111,9 +1111,10 @@ function SciMLBase.solve!(
         Acsc = convert(SparseMatrixCSC, A)
         # Reuse the cached factorization's symbolic analysis + workspace when the
         # shape matches (it re-analyzes internally if the sparsity pattern changed);
-        # otherwise factor fresh. The preallocated factorization has a different
-        # shape, so the first real solve always factors fresh.
+        # otherwise factor fresh. The preallocated factorizations are shared by every
+        # cache, and a 1×1 `A` matches their shape, so never refactorize into them.
         fact = if alg.reuse_symbolic && cacheval isa SCPQR.SparseColumnPivotedQRFactorization &&
+                cacheval !== PREALLOCATED_SCPQR_F64 && cacheval !== PREALLOCATED_SCPQR_C64 &&
                 size(cacheval) == size(A)
             SCPQR.scpqr_refactor!(cacheval, Acsc)
         else

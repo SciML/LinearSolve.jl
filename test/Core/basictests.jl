@@ -232,6 +232,17 @@ end
         @test all(==(-99), view(storage, 4:5, :))
     end
 
+    @testset "KLU ComplexF32 right-hand side with a real factor" begin
+        Ad = [4.0 1 0; 0 3 0; 2 0 5]
+        K = LinearSolve.KLU.klu(sparse(Ad))
+        X = ComplexF32[1 + 2im 2; 3 - 1im im; 2 + 4im 1 - im]
+        for op in (identity, transpose, adjoint), x in (X, X[:, 1])
+            B = ComplexF32.(op(Ad) * x)
+            @test ldiv!(op(K), B) === B
+            @test B ≈ x
+        end
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

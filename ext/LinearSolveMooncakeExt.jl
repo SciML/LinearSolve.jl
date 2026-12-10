@@ -96,23 +96,26 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        if sensealg.linsolve === missing
+        adjoint_solve = if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
+            y -> LinearSolve._adjoint_solve(cache, y, A_ === nothing ? cache.A : A_)
         else
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr
             )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
+            y -> solve(
+                LinearProblem(adjoint(A_), y), sensealg.linsolve; # We cached `A`
+                cache.abstol, cache.reltol, cache.verbose, Pl = adj_Pl, Pr = adj_Pr
             ).u
         end
+        λ = adjoint_solve(∂u)
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        ∂A = LinearSolve._add_nonsquare_pullback!(
+            ∂A, cache, A_orig, b_orig, u_fwd, λ, ∂u, adjoint_solve
+        )
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

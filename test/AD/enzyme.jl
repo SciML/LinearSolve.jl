@@ -1,6 +1,7 @@
 using Enzyme, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
+using SparseArrays, StableRNGs
 
 n = 4
 A = rand(n, n);
@@ -344,6 +345,85 @@ Enzyme.autodiff(Reverse, testls, Duplicated(A, dA2), Duplicated(b, db2), Duplica
 @test dA == dA2
 @test db == db2
 @test du == du2
+
+# https://github.com/SciML/LinearSolve.jl/issues/1533
+function matrix_rhs_solve(A, B, W, alg)
+    return real(sum(conj.(W) .* solve(LinearProblem(A, B), alg).u))
+end
+function matrix_rhs_solve!(A, B, W, alg)
+    cache = init(LinearProblem(A, B), alg)
+    return real(sum(conj.(W) .* solve!(cache).u))
+end
+
+@testset "matrix right-hand side gradients, $T with $k columns" for T in (
+            Float64, ComplexF64,
+        ), k in (1, 2, 4)
+    rng = StableRNG(1533)
+    M = rand(rng, T, 4, 4) + 4I
+    B = rand(rng, T, 4, k)
+    W = rand(rng, T, 4, k)
+    @testset "$(nameof(typeof(alg)))" for (alg, A) in (
+            (LUFactorization(), M), (QRFactorization(), M),
+            (CholeskyFactorization(), Matrix(Hermitian(M' * M))), (nothing, M),
+            (KLUFactorization(), sparse(Tridiagonal(M))),
+        )
+        dB = Matrix(A)' \ W
+        dA = -dB * (Matrix(A) \ B)'
+        # A sparse shadow holds the gradient on the sparsity pattern only.
+        A isa SparseMatrixCSC && (dA = dA .* (Matrix(A) .!= 0))
+        @testset "$f" for f in (matrix_rhs_solve, matrix_rhs_solve!)
+            gA = Enzyme.make_zero(A)
+            gB = zero(B)
+            Enzyme.autodiff(
+                set_runtime_activity(Reverse), f, Active, Duplicated(copy(A), gA),
+                Duplicated(copy(B), gB), Const(W), Const(alg)
+            )
+            @test gA ≈ dA
+            @test gB ≈ dB
+        end
+    end
+end
+
+@testset "matrix right-hand side cotangent of a structured matrix, $T" for T in (
+        Float64, ComplexF64,
+    )
+    outer_sub! = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)._sparse_outer_sub!
+    rng = StableRNG(1533)
+    Z = rand(rng, T, 4, 3)
+    Y = rand(rng, T, 4, 3)
+    G = -Z * Y'
+    cotangent(dA) = outer_sub!(dA, Z, Y)
+    O = zeros(T, 4, 4)
+    d, dl, du = zeros(T, 4), zeros(T, 3), zeros(T, 3)
+
+    @test cotangent(copy(O)) ≈ G
+    @test cotangent(view(copy(O), :, :)) ≈ G
+    @test cotangent(Diagonal(copy(d))) ≈ Diagonal(diag(G))
+    @test cotangent(UpperTriangular(copy(O))) ≈ UpperTriangular(G)
+    @test cotangent(LowerTriangular(copy(O))) ≈ LowerTriangular(G)
+    @test cotangent(UnitUpperTriangular(copy(O))) - I ≈ triu(G, 1)
+    @test cotangent(UnitLowerTriangular(copy(O))) - I ≈ tril(G, -1)
+    @test cotangent(Tridiagonal(copy(dl), copy(d), copy(du))) ≈
+        Tridiagonal(diag(G, -1), diag(G), diag(G, 1))
+    @test cotangent(SymTridiagonal(copy(d), copy(dl))) ≈
+        SymTridiagonal(diag(G), diag(G, 1) + diag(G, -1))
+    @test cotangent(Bidiagonal(copy(d), copy(dl), :L)) ≈
+        Bidiagonal(diag(G), diag(G, -1), :L)
+    @test parent(cotangent(Symmetric(copy(O), :L))) ≈
+        tril(G + transpose(G)) - Diagonal(G)
+    @test parent(cotangent(Hermitian(copy(O), :L))) ≈
+        tril(G + G', -1) + Diagonal(real(diag(G)))
+    pattern = sparse(Tridiagonal(ones(3), ones(4), ones(3)))
+    S = SparseMatrixCSC(4, 4, pattern.colptr, pattern.rowval, zeros(T, nnz(pattern)))
+    @test cotangent(S) ≈ G .* (pattern .!= 0)
+
+    for dA in (
+            Symmetric(copy(O), :U), Hermitian(copy(O), :U),
+            Bidiagonal(copy(d), copy(dl), :U),
+        )
+        @test_throws ArgumentError cotangent(dA)
+    end
+end
 
 # https://github.com/SciML/LinearSolve.jl/issues/929
 @testset "Symmetric BunchKaufman reverse" begin

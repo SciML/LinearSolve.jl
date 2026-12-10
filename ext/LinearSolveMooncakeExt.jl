@@ -112,7 +112,8 @@ function Mooncake.rrule!!(
         end
 
         tu = adjoint(u_fwd)
-        ∂A = .-(λ .* tu)
+        # A matrix right-hand side sums the outer products of the columns.
+        ∂A = λ isa AbstractMatrix ? -(λ * tu) : .-(λ .* tu)
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

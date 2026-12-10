@@ -193,6 +193,35 @@ function _safe_zero!(A::LinearAlgebra.SymTridiagonal)
     return A
 end
 
+# Matrix right-hand side: `dA .-= z * y'`, one column at a time through the vector methods
+# so that `dA` keeps its structure.
+function _sparse_outer_sub!(dA::AbstractArray, z::AbstractMatrix, y::AbstractMatrix)
+    # These three test `uplo` against a `Symbol`, so they update the wrong triangle or
+    # off-diagonal of an upper-stored `dA`.
+    if dA isa Union{
+            LinearAlgebra.Symmetric, LinearAlgebra.Hermitian, LinearAlgebra.Bidiagonal,
+        } && dA.uplo == 'U'
+        throw(
+            ArgumentError(
+                "Enzyme rules for a matrix right-hand side do not support an \
+                upper-stored $(nameof(typeof(dA))) matrix. Use lower storage or a dense \
+                matrix."
+            )
+        )
+    end
+    # The vector methods pair `z` with `transpose(y)`, except the `Hermitian` one, which
+    # conjugates `y` itself.
+    w = dA isa LinearAlgebra.Hermitian ? y : conj(y)
+    for j in axes(z, 2)
+        _sparse_outer_sub!(dA, view(z, :, j), view(w, :, j))
+    end
+    return dA
+end
+
+function _sparse_outer_sub!(dA::StridedMatrix, z::AbstractMatrix, y::AbstractMatrix)
+    return LinearAlgebra.mul!(dA, z, adjoint(y), -1, 1)
+end
+
 """
     _sparse_outer_sub!(dA, z, y)
 

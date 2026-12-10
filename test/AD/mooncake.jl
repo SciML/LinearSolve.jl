@@ -2,6 +2,7 @@ using ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
+using StableRNGs
 
 struct OpaqueDenseFactorization <: LinearSolve.AbstractDenseFactorization end
 struct OpaqueDenseFactorizationCache end
@@ -325,6 +326,41 @@ rule = Mooncake.build_rrule(f_4, copy(A), copy(b1), copy(b2))
 # @test grad[2] ≈ dA2
 # @test grad[3] ≈ db12
 # @test grad[4] ≈ db22
+
+# https://github.com/SciML/LinearSolve.jl/issues/1533
+function matrix_rhs_solve(A, B, W, alg)
+    return real(sum(conj.(W) .* solve(LinearProblem(A, B), alg).u))
+end
+function matrix_rhs_solve!(A, B, W, alg)
+    cache = init(LinearProblem(A, B), alg)
+    return real(sum(conj.(W) .* solve!(cache).u))
+end
+
+@testset "matrix right-hand side gradients, $T with $k columns" for T in (
+            Float64, ComplexF64,
+        ), k in (1, 2, 4)
+    rng = StableRNG(1533)
+    M = rand(rng, T, 4, 4) + 4I
+    B = rand(rng, T, 4, k)
+    W = rand(rng, T, 4, k)
+    @testset "$(nameof(typeof(alg)))" for (alg, A) in (
+            (LUFactorization(), M), (QRFactorization(), M),
+            (CholeskyFactorization(), Matrix(Hermitian(M' * M))), (nothing, M),
+        )
+        dB = A' \ W
+        dA = -dB * (A \ B)'
+        # Mooncake cannot compile `init` with `CholeskyFactorization` under
+        # `--check-bounds=yes`, for a vector right-hand side too.
+        fs = alg isa CholeskyFactorization ? (matrix_rhs_solve,) :
+            (matrix_rhs_solve, matrix_rhs_solve!)
+        @testset "$f" for f in fs
+            rule = prepare_gradient_cache(f, copy(A), copy(B), W, alg)
+            _, grad = Mooncake.value_and_gradient!!(rule, f, copy(A), copy(B), W, alg)
+            @test grad[2] ≈ dA
+            @test grad[3] ≈ dB
+        end
+    end
+end
 
 @testset "solve! with a zero cotangent" begin
     f_5(A, b) = copy(solve!(init(LinearProblem(A, b), LUFactorization())).u)

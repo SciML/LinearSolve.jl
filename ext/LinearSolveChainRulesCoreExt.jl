@@ -70,7 +70,8 @@ function CRC.rrule(
         end
 
         tu = adjoint(sol.u)
-        ∂A = .-(λ .* tu)
+        # A matrix right-hand side sums the outer products of the columns.
+        ∂A = λ isa AbstractMatrix ? -(λ * tu) : .-(λ .* tu)
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

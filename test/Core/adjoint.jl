@@ -279,6 +279,31 @@ for alg in adjoint_algs
     @test zyg_jac ≈ fd_jac rtol = 5.0e-4
 end
 
+# https://github.com/SciML/LinearSolve.jl/issues/1533
+@testset "matrix right-hand side gradients, $T with $k columns" for T in (
+            Float64, ComplexF64,
+        ), k in (1, 2, 4)
+    rng = MersenneTwister(1533)
+    M = rand(rng, T, 4, 4) + 4I
+    B = rand(rng, T, 4, k)
+    W = rand(rng, T, 4, k)
+    @testset "$(nameof(typeof(alg)))" for (alg, A) in (
+            (LUFactorization(), M), (QRFactorization(), M),
+            (CholeskyFactorization(), Matrix(Hermitian(M' * M))), (nothing, M),
+            (KLUFactorization(), sparse(Tridiagonal(M))),
+        )
+        dB = Matrix(A)' \ W
+        dA = -dB * (Matrix(A) \ B)'
+        # Zygote projects the cotangent of a sparse `A` onto its sparsity pattern.
+        issparse(A) && (dA = dA .* (Matrix(A) .!= 0))
+        gA, gB = Zygote.gradient(
+            (A, B) -> real(dot(W, solve(LinearProblem(A, B), alg).u)), A, B
+        )
+        @test gA ≈ dA
+        @test gB ≈ dB
+    end
+end
+
 @testset "Direct solution indexing without .u" begin
     N = 2
     Random.seed!(1234)

@@ -102,12 +102,15 @@ solve(
     cache.A = copy(A2)
     @test solve!(cache).u ≈ A2 \ b
 
-    sparse_cache = init(
-        LinearProblem(sparse(A1), copy(b)), NormalBunchKaufmanFactorization(; rook)
-    )
-    @test solve!(sparse_cache).u ≈ A1 \ b
-    sparse_cache.A = sparse(A2)
-    @test solve!(sparse_cache).u ≈ A2 \ b
+    # Julia 1.10 has no sparse `bunchkaufman`
+    if VERSION >= v"1.12"
+        sparse_cache = init(
+            LinearProblem(sparse(A1), copy(b)), NormalBunchKaufmanFactorization(; rook)
+        )
+        @test solve!(sparse_cache).u ≈ A1 \ b
+        sparse_cache.A = sparse(A2)
+        @test solve!(sparse_cache).u ≈ A2 \ b
+    end
 end
 
 # Underdetermined

@@ -798,6 +798,17 @@ This function overwrites `B` with the solution `X`, for a new solution vector `X
     This status should be checked by the user before solve calls if singularity checks were disabled on factorization using `check=false` or `allowsingular=true`.
 """
 solve!
+
+# libklu's leading dimension is the column stride of `B`, which exceeds `size(B, 1)`
+# when `B` is a view of the leading rows of a larger matrix.
+function _leading_dim(B::StridedVecOrMat)
+    stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+    size(B, 2) > 1 || return size(B, 1)
+    ldim = stride(B, 2)
+    ldim >= size(B, 1) || throw(ArgumentError("B must have a positive column stride"))
+    return ldim
+end
+
 for Tv in KLUValueTypes, Ti in KLUIndexTypes
 
     solve = _klu_name("solve", Tv, Ti)
@@ -806,11 +817,11 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 klu::AbstractKLUFactorization{$Tv, $Ti},
                 B::StridedVecOrMat{$Tv}; check = true
             )
-            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            ldim = _leading_dim(B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $solve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, ldim, size(B, 2), B, klu.commonref
             )
             isok == 0 && check && kluerror(klu.common)
             return B
@@ -824,13 +835,13 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
     if Tv === :ComplexF64
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, conj, klu.commonref
+                klu._symbolic, klu._numeric, ldim, size(B, 2), B, conj, klu.commonref
             )
         )
     else
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, ldim, size(B, 2), B, klu.commonref
             )
         )
     end
@@ -841,7 +852,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 1
             klu = parent(klu)
-            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            ldim = _leading_dim(B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call
@@ -854,7 +865,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 0
             klu = parent(klu)
-            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            ldim = _leading_dim(B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call

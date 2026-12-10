@@ -204,6 +204,34 @@ end
         @test_throws ArgumentError KLU.KLUFactorization(sparse(A / 1)).lnz
     end
 
+    @testset "KLU multi-RHS solve into a padded view" begin
+        KLU = LinearSolve.KLU
+        Ad = [4.0 1 0; 0 3 0; 2 0 5]
+        # more than four right-hand sides, since KLU solves them in chunks of four
+        X = reshape(1.0:18.0, 3, 6)
+        @testset "$T, $Ti" for T in (Float64, ComplexF64), Ti in (Int32, Int)
+            At = T <: Complex ? Ad + im * Ad' : Ad
+            K = KLU.klu(SparseMatrixCSC{T, Ti}(sparse(At)))
+            for op in (identity, transpose, adjoint)
+                storage = fill(T(-99), 5, 6)
+                B = view(storage, 1:3, :)
+                B .= op(At) * X
+                @test ldiv!(op(K), B) === B
+                @test B ≈ X
+                @test all(==(-99), view(storage, 4:5, :))
+            end
+        end
+
+        K = KLU.klu(sparse(Ad))
+        @test_throws ArgumentError ldiv!(K, view(rand(3, 2), :, 2:-1:1))
+
+        storage = fill(-99.0, 5, 6)
+        u0 = view(storage, 1:3, :)
+        sol = solve(LinearProblem(sparse(Ad), Ad * X; u0), KLUFactorization())
+        @test sol.u ≈ X
+        @test all(==(-99), view(storage, 4:5, :))
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

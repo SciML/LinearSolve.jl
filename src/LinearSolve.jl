@@ -811,6 +811,13 @@ PrecompileTools.@compile_workload begin
     solve(LinearProblem(Asparse, rand(4)))
 end
 
+# These fail to precompile if moved into the first workload above.
+PrecompileTools.@compile_workload begin
+    for T in (Float32, ComplexF64)
+        solve(LinearProblem(rand(T, 4, 4), rand(T, 4)))
+    end
+end
+
 export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
     LowRankUpdatedMatrix,
     GenericLUFactorization, GESVFactorization, SimpleLUFactorization,

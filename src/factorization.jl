@@ -2282,17 +2282,6 @@ function init_cacheval(
     )
 end
 
-const PREALLOCATED_NORMALCHOLESKY_SYMMETRIC = ArrayInterface.cholesky_instance(
-    Symmetric(rand(1, 1)), NoPivot()
-)
-
-function init_cacheval(
-        alg::NormalCholeskyFactorization, A::Matrix{Float64}, b, u, Pl, Pr,
-        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
-    )
-    return PREALLOCATED_NORMALCHOLESKY_SYMMETRIC
-end
-
 function init_cacheval(
         alg::NormalCholeskyFactorization,
         A::Union{Diagonal, AbstractSciMLOperator}, b, u, Pl, Pr,
@@ -2302,16 +2291,50 @@ function init_cacheval(
     return nothing
 end
 
+const NormalCholeskyDenseFact{T} = Union{LinearAlgebra.Cholesky{T}, LinearAlgebra.CholeskyPivoted{T}}
+
+function _normalchol_factorize!(
+        fact::NormalCholeskyDenseFact{T}, A::StridedMatrix{T}, alg
+    ) where {T <: LinearAlgebra.BlasFloat}
+    n = size(A, 2)
+    F = size(fact.factors) == (n, n) ? fact.factors : Matrix{T}(undef, n, n)
+    mul!(F, A', A)
+    return cholesky!(Hermitian(F, :U), _normalize_pivot(alg.pivot); check = false)
+end
+
+function _normalchol_factorize!(fact, A, alg)
+    return if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
+        cholesky(Symmetric((A)' * A); check = false)
+    else
+        cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
+    end
+end
+
+function _normalchol_solve!(
+        u::StridedVecOrMat{T}, fact::NormalCholeskyDenseFact{T}, A::StridedMatrix{T}, b
+    ) where {T <: LinearAlgebra.BlasFloat}
+    mul!(u, A', Base.mightalias(u, b) ? copy(b) : b)
+    return ldiv!(fact, u)
+end
+
+function _normalchol_solve!(u, fact, A, b)
+    return if issparsematrixcsc(A)
+        u .= fact \ (A' * b)
+        u
+    elseif A isa StaticArray
+        fact \ (A' * b)
+    else
+        ldiv!(u, fact, A' * b)
+    end
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; kwargs...)
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
-        if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
-            fact = cholesky(Symmetric((A)' * A); check = false)
-        else
-            fact = cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
-        end
-        cache.cacheval = fact
+        old = @get_cacheval(cache, :NormalCholeskyFactorization)
+        fact = _normalchol_factorize!(old, A, alg)
+        fact === old || (cache.cacheval = fact)
 
         if hasmethod(LinearAlgebra.issuccess, Tuple{typeof(fact)}) &&
                 !LinearAlgebra.issuccess(fact)
@@ -2323,15 +2346,10 @@ function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; 
 
         cache.isfresh = false
     end
-    if issparsematrixcsc(A)
-        cache.u .= @get_cacheval(cache, :NormalCholeskyFactorization) \ (A' * cache.b)
-        y = cache.u
-    elseif A isa StaticArray
-        cache.u = @get_cacheval(cache, :NormalCholeskyFactorization) \ (A' * cache.b)
-        y = cache.u
-    else
-        y = ldiv!(cache.u, @get_cacheval(cache, :NormalCholeskyFactorization), A' * cache.b)
-    end
+    y = _normalchol_solve!(
+        cache.u, @get_cacheval(cache, :NormalCholeskyFactorization), A, cache.b
+    )
+    A isa StaticArray && (cache.u = y)
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 

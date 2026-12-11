@@ -155,6 +155,26 @@ _can_reuse_cache_factorization(::_AdjointFactorizationReuse, alg, cacheval) = fa
 _custom_can_reuse_adjoint_factorization(::AbstractFactorization, cacheval) = false
 _custom_adjoint_factorization_solve(::AbstractFactorization, cacheval, A, b) = nothing
 
+_adjoint_ldiv(F, b) = F' \ b
+
+# `F'` is an `SVD` of lazy adjoints, which `\` multiplies without BLAS. This applies the
+# stored factors directly, with the rank cutoff of `ldiv!(::SVD)` (changed in Julia 1.13).
+function _adjoint_ldiv(F::LinearAlgebra.SVD{T, <:Real, Matrix{T}}, b) where {T}
+    S = F.S
+    k = if isempty(S)
+        0
+    else
+        @static if VERSION >= v"1.13"
+            tol = eps(real(float(oneunit(T)))) * minimum(size(F)) * S[1]
+            iszero(S[1]) ? 0 : searchsortedlast(S, tol, rev = true)
+        else
+            searchsortedlast(S, eps(real(T)) * S[1], rev = true)
+        end
+    end
+    y = view(S, 1:k) .\ (view(F.Vt, 1:k, :) * b)
+    return view(F.U, :, 1:k) * y
+end
+
 """
     _adjoint_factorization_solve(alg, cacheval, A, b)
 
@@ -175,7 +195,7 @@ function _adjoint_factorization_solve(
         alg, cacheval, A, b
     )
     factorization = _cache_factorization(alg, cacheval)
-    return factorization === nothing ? nothing : factorization' \ b
+    return factorization === nothing ? nothing : _adjoint_ldiv(factorization, b)
 end
 
 function _adjoint_factorization_solve(

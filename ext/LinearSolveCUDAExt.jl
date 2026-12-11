@@ -231,8 +231,11 @@ function SciMLBase.solve!(
         kwargs...
     )
     T32 = eltype(cache.A) <: Complex ? ComplexF32 : Float32
+    # As for the other LU factorizations, the residual check runs on fresh factorizations
+    check_safety = alg.residualsafety && cache.isfresh
     if cache.isfresh
-        fact, A_gpu_f32, b_gpu_f32, u_gpu_f32 = LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
+        fact, A_gpu_f32, b_gpu_f32, u_gpu_f32, refine_buffers =
+            LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
         if isempty(A_gpu_f32)
             m, n = size(cache.A)
             A_gpu_f32 = CUDACore.CuMatrix{T32}(undef, m, n)
@@ -242,10 +245,12 @@ function SciMLBase.solve!(
         A_f32 = T32.(cache.A)
         copyto!(A_gpu_f32, A_f32)
         fact = lu(A_gpu_f32)
-        cache.cacheval = (fact, A_gpu_f32, b_gpu_f32, u_gpu_f32)
+        cache.cacheval = (fact, A_gpu_f32, b_gpu_f32, u_gpu_f32, refine_buffers)
+        LinearSolve._reset_refine_norm!(refine_buffers)
         cache.isfresh = false
     end
-    fact, A_gpu_f32, b_gpu_f32, u_gpu_f32 = LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
+    fact, A_gpu_f32, b_gpu_f32, u_gpu_f32, refine_buffers =
+        LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
 
     Torig = eltype(cache.u)
 
@@ -256,7 +261,26 @@ function SciMLBase.solve!(
     # Convert back to original precision
     y = Array(u_gpu_f32)
     cache.u .= Torig.(y)
-    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing)
+
+    A = convert(AbstractMatrix, cache.A)
+    iters = LinearSolve._mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
+    return LinearSolve._mixed_solution(
+        cache, alg, A, iters, check_safety; retcode = LinearSolve.ReturnCode.Default
+    )
+end
+
+# Lower-precision correction solve for iterative refinement, on the GPU with the cached
+# Float32 factorization. Like the main solve, it converts `r` on the host and copies the
+# result back, so each step allocates two host vectors.
+function LinearSolve._lowprec_solve!(
+        d::AbstractVector, cache, ::CUDAOffload32MixedLUFactorization, r::AbstractVector
+    )
+    fact, _, b_gpu_f32, u_gpu_f32 =
+        LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
+    copyto!(b_gpu_f32, eltype(b_gpu_f32).(r))
+    ldiv!(u_gpu_f32, fact, b_gpu_f32)
+    copyto!(d, Array(u_gpu_f32))
+    return d
 end
 
 function LinearSolve.init_cacheval(
@@ -277,7 +301,8 @@ function LinearSolve.init_cacheval(
     A_gpu_f32 = CUDACore.CuMatrix{T32}(undef, 0, 0)
     b_gpu_f32 = CUDACore.CuVector{T32}(undef, 0)
     u_gpu_f32 = CUDACore.CuVector{T32}(undef, 0)
-    return (fact, A_gpu_f32, b_gpu_f32, u_gpu_f32)
+    refine_buffers = LinearSolve._refine_buffers(alg, u)
+    return (fact, A_gpu_f32, b_gpu_f32, u_gpu_f32, refine_buffers)
 end
 
 end

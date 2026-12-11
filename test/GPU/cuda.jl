@@ -311,3 +311,44 @@ end
     @test Array(solve(LinearProblem(A_gpu, b_gpu), KrylovJL_GMRES(); maxiters = 400).u) ≈
         ref rtol = 1.0e-6
 end
+
+@testset "CUDAOffload32MixedLUFactorization: iterative refinement" begin
+    rng = StableRNG(21)
+    n = 100
+    # cond(A) = 1e5: the Float32 factorization alone gives about 1e-8 backward error
+    Q1 = Matrix(qr(randn(rng, n, n)).Q)
+    Q2 = Matrix(qr(randn(rng, n, n)).Q)
+    A = Q1 * Diagonal(exp10.(range(0, -5, length = n))) * Q2'
+    b = randn(rng, n)
+    backward_err(A, x, b) = norm(A * x - b) / (norm(A) * norm(x) + norm(b))
+
+    sol0 = solve(LinearProblem(A, b), CUDAOffload32MixedLUFactorization())
+    @test sol0.iters == 0
+    @test backward_err(A, sol0.u, b) > 1.0e-10
+    for refine_update in (:standard, :linesearch)
+        alg = CUDAOffload32MixedLUFactorization(; refine = 10, refine_update)
+        sol = solve(LinearProblem(A, b), alg)
+        @test backward_err(A, sol.u, b) < 1.0e-14
+        @test 1 <= sol.iters <= 10
+    end
+
+    # Cache reuse: new right-hand side, then a new matrix
+    cache = init(LinearProblem(A, b), CUDAOffload32MixedLUFactorization(refine = 10))
+    solve!(cache)
+    b2 = randn(rng, n)
+    cache.b = b2
+    @test backward_err(A, solve!(cache).u, b2) < 1.0e-14
+    A2 = A + I
+    cache.A = A2
+    @test backward_err(A2, solve!(cache).u, b2) < 1.0e-14
+
+    # residualsafety: the refined solution passes the residual check, the unrefined
+    # Float32 solution does not. Without the check the retcode is `Default`, as on main.
+    tol = (; abstol = 0.0, reltol = 1.0e-10)
+    prob = LinearProblem(A, b)
+    alg_rs(refine) = CUDAOffload32MixedLUFactorization(; refine, residualsafety = true)
+    @test solve(prob, alg_rs(10); tol...).retcode == ReturnCode.Default
+    @test solve(prob, alg_rs(0); tol...).retcode == ReturnCode.APosterioriSafetyFailure
+    @test solve(prob, CUDAOffload32MixedLUFactorization(); tol...).retcode ==
+        ReturnCode.Default
+end

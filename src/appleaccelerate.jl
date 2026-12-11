@@ -466,8 +466,10 @@ function LinearSolve.init_cacheval(
     u_32 = similar(u, T32)
     ipiv = similar(A_32, Cint, min(size(A_32, 1), size(A_32, 2)))
     luinst = LU(A_32, ipiv, zero(BlasInt))
+    refine_buffers = _refine_buffers(alg, u)
+
     # Return tuple with pre-allocated arrays
-    return (luinst, Ref{Cint}(), A_32, b_32, u_32)
+    return (luinst, Ref{Cint}(), A_32, b_32, u_32, refine_buffers)
 end
 
 function SciMLBase.solve!(
@@ -479,10 +481,12 @@ function SciMLBase.solve!(
     A = cache.A
     A = convert(AbstractMatrix, A)
 
+    # As for the other LU factorizations, the residual check runs on fresh factorizations
+    check_safety = alg.residualsafety && cache.isfresh
     if cache.isfresh
         # Get pre-allocated arrays from cacheval
-        luinst, info, A_32,
-            b_32, u_32 = @get_cacheval(cache, :AppleAccelerate32MixedLUFactorization)
+        luinst, info, A_32, b_32, u_32, refine_buffers =
+            @get_cacheval(cache, :AppleAccelerate32MixedLUFactorization)
         # Compute 32-bit type on demand and copy A
         T32 = eltype(A) <: Complex ? ComplexF32 : Float32
         A_32 .= T32.(A)
@@ -494,11 +498,14 @@ function SciMLBase.solve!(
                 alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
+        fact = (luinst, info, A_32, b_32, u_32, refine_buffers)
+        cache.cacheval = fact
+        _reset_refine_norm!(refine_buffers)
         cache.isfresh = false
     end
 
-    A_lu, info, A_32, b_32,
-        u_32 = @get_cacheval(cache, :AppleAccelerate32MixedLUFactorization)
+    A_lu, info, A_32, b_32, u_32, refine_buffers =
+        @get_cacheval(cache, :AppleAccelerate32MixedLUFactorization)
     require_one_based_indexing(cache.u, cache.b)
     m, n = size(A_lu, 1), size(A_lu, 2)
 
@@ -524,7 +531,19 @@ function SciMLBase.solve!(
         cache.u .= Torig.(u_32)
     end
 
-    return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
+    iters = _mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
+    return _mixed_solution(cache, alg, A, iters, check_safety)
+end
+
+# Lower-precision correction solve for iterative refinement. `b_32` has the shape of `r`
+# and is free once the main solve is done, so it serves as scratch space.
+function _lowprec_solve!(
+        d::AbstractVecOrMat, cache, ::AppleAccelerate32MixedLUFactorization,
+        r::AbstractVecOrMat
     )
+    A_lu, info, _, b_32 = @get_cacheval(cache, :AppleAccelerate32MixedLUFactorization)
+    b_32 .= r
+    aa_getrs!('N', A_lu.factors, A_lu.ipiv, b_32, info)
+    d .= b_32
+    return d
 end

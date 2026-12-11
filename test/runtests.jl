@@ -100,6 +100,7 @@ else
             @time @safetestset "BandedMatrices" include("Core/banded.jl")
             @time @safetestset "Butterfly Factorization" include("Core/butterfly.jl")
             @time @safetestset "Mixed Precision" include("Core/test_mixed_precision.jl")
+            @time @safetestset "Iterative Refinement" include("Core/iterative_refinement.jl")
             @time @safetestset "Resize" include("Core/resize.jl")
             return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
         end,

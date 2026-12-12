@@ -252,7 +252,7 @@ end
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {T <: UMFPACKELTYPES}
         if LinearSolve.is_cusparse(A)
-            LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+            LinearSolve.cudss_loaded(A) ? LinearSolve.cudss_lu_instance(A) : nothing
         else
             SparseArrays.UMFPACK.UmfpackLU(
                 SparseMatrixCSC{T, Int64}(
@@ -268,7 +268,7 @@ end
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {T <: UMFPACKELTYPES}
         if LinearSolve.is_cusparse(A)
-            LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+            LinearSolve.cudss_loaded(A) ? LinearSolve.cudss_lu_instance(A) : nothing
         else
             SparseArrays.UMFPACK.UmfpackLU(
                 SparseMatrixCSC{T, Int32}(
@@ -288,7 +288,7 @@ function LinearSolve.init_cacheval(
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     ) where {T <: BLASELTYPES}
     if LinearSolve.is_cusparse(A)
-        return LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+        return LinearSolve.cudss_loaded(A) ? LinearSolve.cudss_lu_instance(A) : nothing
     else
         return nothing
     end

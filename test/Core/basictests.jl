@@ -1596,6 +1596,15 @@ end
     @test SciMLBase.successful_retcode(sol_def)
     @test sol_def.u ≈ Matrix(Adef) \ bdef
 
+    # A singular block sends the default to its pivoted QR fallback.
+    Adefsing = BlockDiagonal([[1.0 2.0; 2.0 4.0], rand(3, 3) + 3I])
+    bdefsing = rand(size(Adefsing, 1))
+    cache_defsing = init(LinearProblem(Adefsing, copy(bdefsing)))
+    sol_defsing = solve!(cache_defsing)
+    @test SciMLBase.successful_retcode(sol_defsing)
+    @test sol_defsing.u ≈ qr(Matrix(Adefsing), ColumnNorm()) \ bdefsing
+    @test solve!(cache_defsing).u ≈ sol_defsing.u
+
     # Rectangular blocks are not independent subsystems, so the default there
     # stays on the generic operator handling.
     @test LinearSolve.defaultalg(BlockDiagonal([rand(2, 3), rand(3, 2)]), rand(5)).alg ===

@@ -1165,20 +1165,18 @@ end
                             else
                                 # Swap in the reduced operand for the whole sub-solve
                                 # (LU attempt + QR fallback both read `cache.A`), then
-                                # restore. The sparse solvers report status by return
-                                # code rather than throwing, so no `try`/`finally` is
-                                # needed. Separate variable for the raw sub-solve so
-                                # `_result` only ever holds the (uniform
-                                # `DefaultLinearSolver`-tagged) post-fallback solution,
-                                # keeping the return type concrete.
+                                # restore in a `finally` so a throwing sub-solve cannot
+                                # leave the reduced matrix in the cache.
                                 _origA = getfield(cache, :A)
                                 setfield!(cache, :A, _Aop)
-                                _rawsol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
-                                _result = _default_sparse_lu_solve_with_fallback(
-                                    cache, alg, _rawsol
-                                )
-                                setfield!(cache, :A, _origA)
-                                _result
+                                try
+                                    _rawsol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
+                                    _default_sparse_lu_solve_with_fallback(
+                                        cache, alg, _rawsol
+                                    )
+                                finally
+                                    setfield!(cache, :A, _origA)
+                                end
                             end
                         else
                             error(
@@ -1206,14 +1204,16 @@ end
                             else
                                 _origA = getfield(cache, :A)
                                 setfield!(cache, :A, _Aop)
-                                _rawsol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
-                                _result = SciMLBase.build_linear_solution(
-                                    alg, cache.u, nothing, nothing;
-                                    retcode = _rawsol.retcode, iters = _rawsol.iters,
-                                    stats = nothing
-                                )
-                                setfield!(cache, :A, _origA)
-                                _result
+                                try
+                                    _rawsol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
+                                    SciMLBase.build_linear_solution(
+                                        alg, cache.u, nothing, nothing;
+                                        retcode = _rawsol.retcode, iters = _rawsol.iters,
+                                        stats = nothing
+                                    )
+                                finally
+                                    setfield!(cache, :A, _origA)
+                                end
                             end
                         else
                             error(

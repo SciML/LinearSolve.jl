@@ -244,13 +244,14 @@ if Sys.WORD_SIZE == 64
     solve(prob)
 end
 
-# Test inference
-A = rand(4, 4)
-b = rand(4)
-prob = LinearProblem(A, b)
-prob = LinearProblem(sparse(A), b)
-@inferred solve(prob)
-@inferred init(prob, nothing)
+@testset "One-shot default solve inference" begin
+    A = [3.0 1.0; 2.0 4.0]
+    b = [1.0, 2.0]
+    @test (@inferred solve(LinearProblem(A, b))).u ≈ A \ b
+    prob = LinearProblem(sparse(A), b)
+    @test (@inferred solve(prob)).u ≈ A \ b
+    @inferred init(prob, nothing)
+end
 
 prob = LinearProblem(big.(rand(10, 10)), big.(zeros(10)))
 solve(prob)
@@ -999,5 +1000,23 @@ end
         @test SciMLBase.successful_retcode(sol)
         # a direct triangular solve, not the Krylov fallback the unit variants used to take
         @test norm(Matrix(A) * sol.u - rhs) / norm(rhs) < 1.0e-13
+    end
+end
+
+@testset "__setfield! only writes fields that can hold the value" begin
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
+    cacheval = init(LinearProblem([4.0 1.0; 1.0 3.0], [6.0, 7.0]), alg).cacheval
+    args = (cacheval, alg, cacheval.LUFactorization)
+    code = only(code_lowered(LinearSolve.__setfield!, typeof.(args))).code
+    written = Symbol[]
+    for node in code
+        Meta.isexpr(node, :call, 4) || continue
+        f = node.args[1] isa Core.SSAValue ? code[node.args[1].id] : node.args[1]
+        f isa GlobalRef && f.name === :setfield! && push!(written, node.args[3].value)
+    end
+    @test :LUFactorization in written
+    @test all(written) do name
+        hasfield(typeof(cacheval), name) &&
+            typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
     end
 end

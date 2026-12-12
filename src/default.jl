@@ -63,22 +63,14 @@ function update_cacheval!(cache, cacheval::DefaultLinearSolverInit, name::Symbol
 end
 
 @generated function __setfield!(cache::DefaultLinearSolverInit, alg::DefaultLinearSolver, v)
-    ex = :()
+    ex = :(error("Algorithm Choice not Allowed"))
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
-        newex = quote
-            setfield!(cache, $(Meta.quot(alg)), v)
-        end
+        # A field that can't hold `v` would only throw, and `--trim=safe` can't compile that call.
+        hasfield(cache, alg) && v <: fieldtype(cache, alg) || continue
         alg_enum = getproperty(LinearSolve.DefaultAlgorithmChoice, alg)
-        ex = if ex == :()
-            Expr(
-                :elseif, :(alg.alg == $(alg_enum)), newex,
-                :(error("Algorithm Choice not Allowed"))
-            )
-        else
-            Expr(:elseif, :(alg.alg == $(alg_enum)), newex, ex)
-        end
+        ex = :(alg.alg == $(alg_enum) ? setfield!(cache, $(Meta.quot(alg)), v) : $ex)
     end
-    return ex = Expr(:if, ex.args...)
+    return ex
 end
 
 # Handle special case of Column-pivoted QR fallback for LU
@@ -788,13 +780,19 @@ function _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
             alg, cache.u, nothing, nothing; retcode = rc, iters = iters, stats = nothing
         )
     end
-    if cache.A === cache.cacheval.A_backup
+    A_backup = cache.cacheval.A_backup
+    if cache.A === A_backup
         @SciMLMessage(
             "LU factorization failed but cannot safely fall back to QR: `alias_A` is set so the original matrix `A` is not available as a backup to restore after in-place LU modification. Set `alias_A=false` (the default) to enable safe fallbacks.",
             cache.verbose, :default_lu_fallback
         )
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = rc, iters = iters, stats = nothing
+        )
+    end
+    if A_backup isa AbstractMatrix && !_matrix_allfinite(A_backup)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure, iters = iters, stats = nothing
         )
     end
     if reason === :residual_check
@@ -813,7 +811,7 @@ function _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
             cache.verbose, :default_lu_fallback
         )
     end
-    copyto!(cache.A, cache.cacheval.A_backup)
+    copyto!(cache.A, A_backup)
     cache.isfresh = true
     pivot = _qr_fallback_pivot(cache.A)
     qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot))
@@ -1382,24 +1380,6 @@ end
             )
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg)))' \ dy
-            end
-        elseif alg in Symbol.(
-                (
-                    DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
-                    DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
-                )
-            )
-            quote
-                # `adjoint` rather than `transpose` to match the other branches, which
-                # differ for a complex eltype, and `.u` because the caller wants the
-                # solution vector the sibling branches return.
-                invprob = LinearSolve.LinearProblem(adjoint(cache.A), dy)
-                solve(
-                    invprob, cache.alg;
-                    abstol = cache.abstol,
-                    reltol = cache.reltol,
-                    verbose = cache.verbose
-                ).u
             end
         else
             # Interpolate the algorithm name at generator time: inside `quote`, the

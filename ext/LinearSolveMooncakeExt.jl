@@ -15,8 +15,12 @@ using SciMLBase: SciMLBase
     Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
 
+_add_cotangent!(dst, src) = dst .+= src
+# The cotangent of a real array is the real part of the complex one.
+_add_cotangent!(dst::AbstractArray{<:Real}, src::AbstractArray{<:Complex}) = dst .+= real.(src)
+
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
-    f.data.A .+= t.A
+    _add_cotangent!(f.data.A, t.A)
     f.data.b .+= t.b
 
     return NoRData()
@@ -115,7 +119,7 @@ function Mooncake.rrule!!(
         ∂A = .-(λ .* tu)
         ∂b = λ
 
-        fdata(_cache.dx).fields.A .+= ∂A
+        _add_cotangent!(fdata(_cache.dx).fields.A, ∂A)
         fdata(_cache.dx).fields.b .+= ∂b
 
         # rdata for cache is a struct with NoRdata field values

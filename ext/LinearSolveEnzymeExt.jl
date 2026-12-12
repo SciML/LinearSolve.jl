@@ -478,6 +478,26 @@ function _sparse_outer_sub!(
     end
     return dA
 end
+
+"""
+    _sub_A_cotangent!(dA, z, y)
+
+Accumulate the cotangent of `A` from the adjoint solution `z` and the primal solution `y`.
+
+A real `A` takes the real part of the complex cotangent,
+`real(z * y') == real(z) * real(y)' + imag(z) * imag(y)'`, so each term goes through the
+structure-preserving [`_sparse_outer_sub!`](@ref) on its own.
+"""
+_sub_A_cotangent!(dA, z, y) = _sparse_outer_sub!(dA, z, y)
+
+function _sub_A_cotangent!(
+        dA::AbstractMatrix{<:Real}, z::AbstractVector{<:Complex}, y::AbstractVector{<:Complex}
+    )
+    _sparse_outer_sub!(dA, real(z), real(y))
+    _sparse_outer_sub!(dA, imag(z), imag(y))
+    return dA
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},
@@ -848,7 +868,7 @@ function EnzymeRules.reverse(
         z = LinearSolve._adjoint_solve(_linsolve, dy)
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
-        _sparse_outer_sub!(dA, z, y)
+        _sub_A_cotangent!(dA, z, y)
         db .+= z
         dy .= eltype(dy)(0)
     end

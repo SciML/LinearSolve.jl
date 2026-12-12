@@ -1,5 +1,5 @@
 using Enzyme, ForwardDiff
-using LinearSolve, LinearAlgebra, Test
+using LinearSolve, LinearAlgebra, SparseArrays, Test
 using FiniteDiff, RecursiveFactorization
 
 @testset "One-shot default solve reverse gradients" begin
@@ -696,4 +696,38 @@ end
     # sum(x) where (lambda * I) x = 1 is 100 / lambda, so the derivative is -100 / lambda^2.
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
+end
+
+@testset "real A with complex b" begin
+    b = ComplexF64[1 + 1im, 2, 3 - 1im]
+    loss(A, b, alg) = sum(abs2, solve(LinearProblem(A, b), alg).u)
+    loss_init(A, b, alg) = sum(abs2, solve!(init(LinearProblem(A, b), alg)).u)
+
+    dense = [4.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 2.0]
+    x = dense \ b
+    λ = dense' \ 2x
+    dA_ref = -real.(λ * x')
+    @test dA_ref ≈ FiniteDiff.finite_difference_gradient(A -> sum(abs2, A \ b), dense) rtol = 1.0e-7
+
+    # A symmetric matrix stores each off-diagonal pair once, so both cotangents land there.
+    sym_ref = tril(dA_ref + dA_ref') - Diagonal(dA_ref)
+    cases = (
+        (loss, dense, nothing, dA_ref),
+        (loss, dense, LUFactorization(), dA_ref),
+        (loss_init, dense, LUFactorization(), dA_ref),
+        (loss, dense, KrylovJL_GMRES(), dA_ref),
+        (loss, sparse(dense), nothing, dA_ref .* .!iszero.(dense)),
+        (loss, Symmetric(dense, :L), LUFactorization(), sym_ref),
+        (loss, Tridiagonal(dense), LUFactorization(), Tridiagonal(dA_ref)),
+    )
+    @testset "$f $(nameof(typeof(A))) $(nameof(typeof(alg)))" for (f, A, alg, ref) in cases
+        dA = Enzyme.make_zero(A)
+        db = zero(b)
+        Enzyme.autodiff(
+            Enzyme.set_runtime_activity(Enzyme.Reverse), Const(f), Active,
+            Duplicated(copy(A), dA), Duplicated(copy(b), db), Const(alg)
+        )
+        @test (A isa Symmetric ? tril(parent(dA)) : dA) ≈ ref rtol = 1.0e-6
+        @test db ≈ λ rtol = 1.0e-6
+    end
 end

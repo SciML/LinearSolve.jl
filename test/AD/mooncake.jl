@@ -426,3 +426,35 @@ end
         @test all(==(CRC.NoTangent()), ∂[4:end])
     end
 end
+
+@testset "real A with complex b" begin
+    A = [4.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 2.0]
+    b = ComplexF64[1 + 1im, 2, 3 - 1im]
+    loss(A, b, alg) = sum(abs2, solve(LinearProblem(A, b), alg).u)
+    loss_init(A, b, alg) = sum(abs2, solve!(init(LinearProblem(A, b), alg)).u)
+    function loss_sensealg(A, b, alg)
+        sensealg = LinearSolveAdjoint(linsolve = LUFactorization())
+        return sum(abs2, solve!(init(LinearProblem(A, b), alg; sensealg)).u)
+    end
+
+    x = A \ b
+    λ = A' \ 2x
+    dA_ref = -real.(λ * x')
+    @test dA_ref ≈ FiniteDiff.finite_difference_gradient(A -> sum(abs2, A \ b), A) rtol = 1.0e-7
+
+    @testset "$f $(nameof(typeof(alg)))" for (f, alg) in (
+            (loss, nothing),
+            (loss, LUFactorization()),
+            (loss, KrylovJL_GMRES()),
+            (loss_init, nothing),
+            (loss_init, LUFactorization()),
+            (loss_sensealg, LUFactorization()),
+        )
+        cache = Mooncake.prepare_gradient_cache(f, copy(A), copy(b), alg)
+        val, (_, dA, db, _) = Mooncake.value_and_gradient!!(cache, f, copy(A), copy(b), alg)
+        @test val ≈ sum(abs2, x)
+        @test dA isa Matrix{Float64}
+        @test dA ≈ dA_ref rtol = 1.0e-6
+        @test db ≈ λ rtol = 1.0e-6
+    end
+end

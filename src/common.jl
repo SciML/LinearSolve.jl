@@ -1051,6 +1051,10 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
             return setup
         end
     end
+    # An empty solution needs no solve, and sparse LU leaves an empty `A` unfactorized
+    isempty(cache.u) && return SciMLBase.build_linear_solution(
+        alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+    )
     u, retcode = _adjoint_solve_result(cache, cache.b)
     copyto!(cache.u, u)
     return SciMLBase.build_linear_solution(

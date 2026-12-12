@@ -1454,6 +1454,125 @@ end
         linsolve = @inferred init(linprob, alg)
         linres = @inferred solve!(linsolve)
     end
+
+    @testset "LUFactorization on sparse Symmetric/Hermitian uses sparse LU" begin
+        n = 200
+        S = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1))
+        S[1, n] = S[n, 1] = 0.5
+        Sc = sparse(ComplexF64.(S))
+        Sc[1, n] = 0.5im
+        for (wrap, A) in (
+                (Symmetric, S), (Hermitian, S),
+                (M -> Symmetric(M, :L), S), (Hermitian, Sc),
+            )
+            W = wrap(A)
+            b = rand(eltype(A), n)
+            cache = init(LinearProblem(W, b), LUFactorization())
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Matrix(W) \ b
+            @test LinearSolve.@get_cacheval(cache, :LUFactorization) isa
+                SparseArrays.UMFPACK.UmfpackLU
+            cache.A = wrap(2A)
+            @test solve!(cache).u ≈ (2 * Matrix(W)) \ b
+        end
+        # element types UMFPACK does not support keep the generic path
+        for T in (Float32, BigFloat)
+            W = Symmetric(T.(S[1:50, 1:50]))
+            b = rand(T, 50)
+            sol = solve(LinearProblem(W, b), LUFactorization())
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Matrix(W) \ b
+        end
+    end
+
+    @testset "sparse LU caches do not share a factorization" begin
+        # `check_pattern = false` skips the pattern check, so each cache must own its
+        # factor rather than refactorize a placeholder shared with other caches
+        A = sparse([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
+        B = sparse([4.0 0.0 1.0; 0.0 4.0 0.0; 1.0 0.0 4.0])
+        b = A * ones(3)
+        alg = LUFactorization(; check_pattern = false)
+        for wrap in (identity, Symmetric)
+            c1 = init(LinearProblem(wrap(A), copy(b)), alg)
+            c2 = init(LinearProblem(wrap(2A), copy(b)), alg)
+            @test solve!(c1).retcode == ReturnCode.Success
+            @test solve!(c2).retcode == ReturnCode.Success
+            for (c, M) in ((c1, A), (c2, 2A))
+                sol = solve!(c)
+                @test sol.retcode == ReturnCode.Success
+                @test norm(M * sol.u - b, Inf) < 1.0e-12
+            end
+            # different patterns on the first solve of each cache
+            d1 = init(LinearProblem(wrap(A), copy(b)), alg)
+            d2 = init(LinearProblem(wrap(B), copy(b)), alg)
+            @test norm(A * solve!(d1).u - b, Inf) < 1.0e-12
+            @test norm(B * solve!(d2).u - b, Inf) < 1.0e-12
+            @test norm(A * solve!(d1).u - b, Inf) < 1.0e-12
+        end
+    end
+
+    @testset "sparse Symmetric/Hermitian LU with other RHS and output buffers" begin
+        W = Symmetric(sparse([3.0 1.0; 1.0 5.0]))
+        H = Hermitian(sparse(ComplexF64[3 1 + im; 1 - im 5]))
+        # right-hand sides and outputs UMFPACK cannot take keep the generic path
+        for (A, b, u0, T) in (
+                (W, Float32[4, 6], nothing, Float32),
+                (W, BigFloat[4, 6], nothing, BigFloat),
+                (H, ComplexF32.(Matrix(H) * ones(2)), nothing, ComplexF32),
+                (W, [4.0, 6.0], Float32[0, 0], Float32),
+            )
+            sol = solve(LinearProblem(A, b; u0), LUFactorization())
+            @test sol.retcode == ReturnCode.Success
+            @test eltype(sol.u) == T
+            @test norm(Matrix(A) * sol.u - b, Inf) < 1.0e-5
+        end
+        # strided and aliased buffers still solve with the sparse factor
+        b = [4.0, 6.0]
+        for (bb, u0, alias) in (
+                (view([4.0, 0.0, 6.0], 1:2:3), nothing, LinearAliasSpecifier(alias_b = true)),
+                (copy(b), view(zeros(3), 1:2:3), LinearAliasSpecifier()),
+                (copy(b), :b, LinearAliasSpecifier(alias_b = true)),
+            )
+            prob = LinearProblem(W, bb; u0 = u0 === :b ? bb : u0)
+            cache = init(prob, LUFactorization(); alias)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test eltype(sol.u) == Float64
+            @test norm(Matrix(W) * sol.u - b, Inf) < 1.0e-12
+            @test LinearSolve.@get_cacheval(cache, :LUFactorization) isa
+                SparseArrays.UMFPACK.UmfpackLU
+        end
+    end
+
+    @testset "empty sparse Symmetric/Hermitian systems" begin
+        for A in (
+                Symmetric(spzeros(0, 0)),
+                Hermitian(spzeros(ComplexF64, Int32, 0, 0)),
+            )
+            T = eltype(A)
+            for adjoint in (false, true)
+                cache = init(LinearProblem(A, T[]), LUFactorization())
+                for _ in 1:2
+                    sol = solve!(cache; adjoint)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u isa Vector{T}
+                    @test isempty(sol.u)
+                end
+            end
+        end
+    end
+
+    @testset "sparse Symmetric LU honours NoPivot" begin
+        W = Symmetric(sparse([0.0 1.0; 1.0 0.0]))
+        alias = LinearAliasSpecifier(alias_A = true)
+        alg = LUFactorization(; pivot = NoPivot())
+        sol = solve(LinearProblem(copy(W), [1.0, 2.0]), alg; alias)
+        @test sol.retcode == ReturnCode.Failure
+        sol = solve(LinearProblem(copy(W), [1.0, 2.0]), LUFactorization(); alias)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [2.0, 1.0]
+    end
 end # testset
 
 # https://github.com/SciML/LinearSolve.jl/issues/347

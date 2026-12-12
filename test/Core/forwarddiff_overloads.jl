@@ -2,6 +2,7 @@ using LinearSolve
 using ForwardDiff
 using Test
 using LinearAlgebra
+using Random
 using SparseArrays
 using BandedMatrices
 using ComponentArrays
@@ -846,6 +847,45 @@ end
     end
 end
 
+# https://github.com/SciML/LinearSolve.jl/issues/1368
+@testset "Symmetric and Hermitian matrices of duals" begin
+    P = rand(6, 6) + 6I  # not symmetric, so the two triangles give different matrices
+    E = rand(6, 6)
+    b = rand(6)
+    for S in (identity, sparse), W in (Symmetric, Hermitian), (u1, u2) in ((:U, :L), (:L, :U)),
+            alg in (nothing, LUFactorization())
+        function f(t)
+            cache = init(LinearProblem(W(S(P + t * E), u1), b), alg)
+            cache.A = W(S(P + 2t * E), u2)
+            return sum(solve!(cache).u)
+        end
+        @test ForwardDiff.derivative(f, 0.0) ≈ ForwardDiff.derivative(t -> sum(W(P + 2t * E, u2) \ b), 0.0)
+    end
+
+    # the other triangle is never assigned
+    for W in (Symmetric, Hermitian), uplo in (:U, :L)
+        function g(t)
+            A = Matrix{typeof(t)}(undef, 2, 2)
+            A[1, 1], A[2, 2] = 4 + t, 8 + 2t
+            uplo === :U ? (A[1, 2] = one(t)) : (A[2, 1] = one(t))
+            return sum(solve(LinearProblem(W(A, uplo), BigFloat[1, 2]), LUFactorization()).u)
+        end
+        @test ForwardDiff.derivative(g, big"0.0") ≈ -84 / big(961)
+    end
+
+    # the parent only takes writes in its own triangle
+    for W in (Symmetric, Hermitian), (T, uplo) in ((UpperTriangular, :U), (LowerTriangular, :L))
+        A(t) = W(T([4 + t one(t); one(t) 8 + 2t]), uplo)
+        function h(t)
+            cache = init(LinearProblem(A(t), [1.0, 2.0]), CholeskyFactorization())
+            cache.A = A(2t)
+            return sum(solve!(cache).u)
+        end
+        @test ForwardDiff.derivative(t -> sum(solve(LinearProblem(A(t), [1.0, 2.0]), CholeskyFactorization()).u), 0.0) ≈ -84 / 961
+        @test ForwardDiff.derivative(h, 0.0) ≈ -168 / 961
+    end
+end
+
 @testset "Sparse matrices" begin
     # Case 1: same number of nonzeros, same sparsity pattern, updated values
     A1 = sparse([1, 2], [1, 2], [ForwardDiff.Dual(1.0, 10.0, 11.0), ForwardDiff.Dual(2.0, 20.0, 21.0)], 2, 2)
@@ -1073,4 +1113,75 @@ end
         end
         @test ForwardDiff.jacobian(grown, q0) ≈ ForwardDiff.jacobian(dense_u, q0) rtol = 1.0e-8
     end
+end
+
+@testset "Fused rhs for Duals only in A" begin
+    function dual_system(n, N; seed = 1)
+        rng = Random.MersenneTwister(seed)
+        A = randn(rng, n, n) + n * I
+        dA = [
+            ForwardDiff.Dual(A[i, j], ntuple(_ -> randn(rng), N)...)
+                for i in 1:n, j in 1:n
+        ]
+        return dA, randn(rng, n)
+    end
+
+    # (6, 3) takes the scalar loop, (100, 3) the gemv
+    @testset "n = $n, N = 3" for n in (6, 100)
+        dA, b = dual_system(n, 3)
+        cache = init(LinearProblem(dA, b), LUFactorization())
+        u = solve!(cache).u
+        uu = ForwardDiff.value.(u)
+        ∂A = getfield(cache, :partials_A)
+        ref = [-(getindex.(∂A, k) * uu) for k in 1:3]
+        FDExt = Base.get_extension(LinearSolve, :LinearSolveForwardDiffExt)
+        rhs = FDExt.xp_linsolve_rhs!(uu, ∂A, nothing, cache)
+        @test rhs ≈ ref
+        @test all(isempty, getfield(cache, :partials_A_list))
+        @test u ≈ ForwardDiff.value.(dA) \ b
+        for k in 1:3
+            @test ForwardDiff.partials.(u, k) ≈ ForwardDiff.value.(dA) \ ref[k]
+        end
+
+        # A new A is picked up, with no allocation in the repeated pattern
+        dA2, _ = dual_system(n, 3; seed = 2)
+        reinit!(cache; A = dA2)
+        u2 = solve!(cache).u
+        @test dual_isapprox(u2, dA2 \ b; rtol = 1.0e-8)
+        # no more than the b-also-Dual repeated path, which takes the same fused sweep
+        cache_ab = init(LinearProblem(dA, ForwardDiff.Dual.(b, 1.0, 0.0, 0.0)), LUFactorization())
+        step!(cache, A) = (reinit!(cache; A); solve!(cache); nothing)
+        for c in (cache, cache_ab)
+            step!(c, dA2)
+        end
+        @test (@allocated step!(cache, dA2)) <= (@allocated step!(cache_ab, dA2))
+    end
+
+    @testset "matrix b, n = $n" for n in (6, 100)
+        dA, _ = dual_system(n, 3)
+        B = randn(Random.MersenneTwister(4), n, 2)
+        cache = init(LinearProblem(dA, B), LUFactorization())
+        @test dual_isapprox(solve!(cache).u, dA \ B; rtol = 1.0e-8)
+        dA2, _ = dual_system(n, 3; seed = 2)
+        reinit!(cache; A = dA2)
+        @test dual_isapprox(solve!(cache).u, dA2 \ B; rtol = 1.0e-8)
+    end
+end
+
+@testset "One-shot Dual solve skips the partials lists" begin
+    n, N = 30, 4
+    rng = Random.MersenneTwister(3)
+    A = randn(rng, n, n) + n * I
+    b = randn(rng, n)
+    dA = [ForwardDiff.Dual(A[i, j], ntuple(_ -> randn(rng), N)...) for i in 1:n, j in 1:n]
+    db = [ForwardDiff.Dual(b[i], ntuple(_ -> randn(rng), N)...) for i in 1:n]
+
+    for (A_, b_) in ((dA, db), (dA, b), (A, db))
+        u = solve(LinearProblem(A_, b_), LUFactorization()).u
+        @test dual_isapprox(u, A_ \ b_; rtol = 1.0e-8)
+    end
+
+    cache = init(LinearProblem(dA, db), LUFactorization())
+    @test all(isempty, getfield(cache, :partials_A_list))
+    @test all(isempty, getfield(cache, :partials_b_list))
 end

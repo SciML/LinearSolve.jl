@@ -2,6 +2,26 @@ using Enzyme, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 
+@testset "One-shot default solve reverse gradients" begin
+    A = [3.0 1.0; 2.0 4.0]
+    b = [1.0, 2.0]
+    x = A \ b
+    z = A' \ ones(length(b))
+    automatic_loss(A, b) = sum(solve(LinearProblem(A, b)).u)
+    function explicit_default_loss(A, b)
+        alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
+        return sum(solve(LinearProblem(A, b), alg).u)
+    end
+
+    for loss in (automatic_loss, explicit_default_loss)
+        dA = zeros(size(A))
+        db = zeros(size(b))
+        Enzyme.autodiff(Reverse, loss, Duplicated(copy(A), dA), Duplicated(copy(b), db))
+        @test dA ≈ -z * x'
+        @test db ≈ z
+    end
+end
+
 n = 4
 A = rand(n, n);
 dA = zeros(n, n);

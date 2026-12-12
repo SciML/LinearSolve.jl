@@ -413,7 +413,9 @@ end
             cacheval = LinearSolve.@get_cacheval(cache, :UMFPACKFactorization)
             if alg.reuse_symbolic
                 # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
-                if length(cacheval.nzval) != length(nonzeros(A)) || alg.check_pattern && pattern_changed(cacheval, A)
+                if length(cacheval.nzval) != length(nonzeros(A)) ||
+                        _reduction_changed(cache.sparse_reduction) ||
+                        alg.check_pattern && pattern_changed(cacheval, A)
                     fact = _umfpack_lu(
                         alg,
                         SparseMatrixCSC(
@@ -607,7 +609,9 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :KLUFactorization)
         if alg.reuse_symbolic
-            if length(cacheval.nzval) != length(nonzeros(A)) || alg.check_pattern && pattern_changed(cacheval, A)
+            if length(cacheval.nzval) != length(nonzeros(A)) ||
+                    _reduction_changed(cache.sparse_reduction) ||
+                    alg.check_pattern && pattern_changed(cacheval, A)
                 fact = KLU.klu(
                     LinearSolve.make_SparseMatrixCSC(A),
                     check = false
@@ -783,6 +787,7 @@ function SciMLBase.solve!(
         cacheval = LinearSolve.@get_cacheval(cache, :KLUFactorization)
         if alg.reuse_symbolic
             if length(cacheval.nzval) != length(nonzeros(A)) ||
+                    _reduction_changed(cache.sparse_reduction) ||
                     alg.check_pattern && pattern_changed(cacheval, A)
                 fact = PureKLU.klu(
                     SparseMatrixCSC(
@@ -959,6 +964,7 @@ function SciMLBase.solve!(
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
         if alg.reuse_symbolic && size(cacheval) == size(As) &&
                 nnz(cacheval.A) == nnz(As) &&
+                !_reduction_changed(cache.sparse_reduction) &&
                 !(alg.check_pattern && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)
@@ -1541,15 +1547,17 @@ mutable struct SparseReduction{Tv, Ti}
     reduced::SparseMatrixCSC{Tv, Ti}
     nanalyze::Int
     nrefactor::Int
-    # Tracks whether the most recent per-solve dropzeros changed the structure
-    # of `reduced` (i.e. nnz changed). Set to `false` after the first per-solve
-    # dropzeros call so the first call never triggers a false "changed" signal.
-    # Used by the DefaultLinearSolver to decide whether to invalidate cached
-    # symbolic factorizations (Sparspak, KLU) whose symbolic reuse is only valid
-    # when the matrix structure is stable across calls.
-    reduced_nnz::Int
+    # Tracks whether the most recent per-solve dropzeros changed the pattern of
+    # `reduced`, including a change that leaves nnz the same. Symbolic reuse is only
+    # valid while that pattern holds, so the sparse solvers read this to invalidate.
     structure_changed::Bool
 end
+
+# The operand handed to the factorization is `reduced`, so symbolic reuse stands or falls
+# on that matrix's structure, not on the caller's stored pattern.
+_same_structure(A::SparseMatrixCSC, B::SparseMatrixCSC) =
+    size(A) == size(B) && nnz(A) == nnz(B) &&
+    getcolptr(A) == getcolptr(B) && rowvals(A) == rowvals(B)
 
 function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
@@ -1607,13 +1615,13 @@ function LinearSolve.init_sparse_reduction(
         keep, reduced = _persistent_reduced(A, colptr, rowval, mask, nz)
         return SparseReduction{Tv, Ti}(
             true, false, cache_union, auto, nstart_zeros, colptr, rowval, mask, keep,
-            reduced, 1, 0, nnz(reduced), false
+            reduced, 1, 0, false
         )
     else
         reduced = LinearSolve.make_SparseMatrixCSC(A)
         return SparseReduction{Tv, Ti}(
             false, pending, cache_union, auto, 0, colptr, rowval, Bool[], Int[], reduced,
-            0, 0, 0, false
+            0, 0, false
         )
     end
 end
@@ -1634,12 +1642,16 @@ function _resolve_pending!(red::SparseReduction, A)
     red.mask = Bool[!iszero(v) for v in nz]
     red.keep, red.reduced = _persistent_reduced(A, red.colptr, red.rowval, red.mask, nz)
     red.nanalyze += 1
-    red.reduced_nnz = nnz(red.reduced)
     # The operand handed to the factorization now has a different structure than the one the
     # cache was initialized with, so cached symbolic factorizations must be redone.
     red.structure_changed = true
     return red
 end
+
+# The reduction can change the operand's pattern even when the caller's own is constant.
+_reduction_changed(::Nothing) = false
+_reduction_changed(red::SparseReduction) =
+    red.active && !red.cache_union && red.structure_changed
 
 function LinearSolve.reduce_operand!(red::SparseReduction, A)
     red.pending && _resolve_pending!(red, A)
@@ -1667,12 +1679,10 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
     if !red.cache_union
         new_reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
         dropzeros!(new_reduced)
-        new_nnz = nnz(new_reduced)
-        # `pattern_changed` is load-bearing: a pattern change whose post-dropzeros nnz
-        # happens to match the previous one is still a structure change to the consumers
-        # of this flag.
-        red.structure_changed = pattern_changed || new_nnz != red.reduced_nnz
-        red.reduced_nnz = new_nnz
+        # Dropping entries that were being dropped anyway changes the stored pattern and
+        # leaves the operand alone, so `pattern_changed` is not the question here. A
+        # different set of dropped zeros can also leave nnz the same.
+        red.structure_changed = !_same_structure(new_reduced, red.reduced)
         red.reduced = new_reduced
         red.nrefactor += 1
         return red.reduced
@@ -1708,10 +1718,9 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
             red.cache_union = false
             red.reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
             dropzeros!(red.reduced)
-            # First per-solve reduction after switching from union caching.
-            # No "previous" per-solve result, so no structure change yet.
-            red.reduced_nnz = nnz(red.reduced)
-            red.structure_changed = false
+            # the operand goes from the union-reduced pattern to this matrix's own
+            # dropzeros result, which can differ at equal nnz
+            red.structure_changed = true
         end
     else
         rnz = nonzeros(red.reduced)

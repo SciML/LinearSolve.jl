@@ -299,22 +299,22 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj = conj(y[j])
             for i in 1:(j - 1)
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj + zj * conj(y[i])
             end
             A_parent[j, j] -= zj * yj
         end
     else
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj = conj(y[j])
             A_parent[j, j] -= zj * yj
             for i in (j + 1):n
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj + zj * conj(y[i])
             end
         end
     end
@@ -364,7 +364,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in 1:j
             A_parent[i, j] -= z[i] * yj
         end
@@ -379,7 +379,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in j:n
             A_parent[i, j] -= z[i] * yj
         end
@@ -395,7 +395,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in 1:(j - 1)
             A_parent[i, j] -= z[i] * yj
         end
@@ -410,7 +410,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in (j + 1):n
             A_parent[i, j] -= z[i] * yj
         end
@@ -423,7 +423,7 @@ function _sparse_outer_sub!(
     )
     # Only the diagonal entries are free parameters.
     @inbounds for i in eachindex(dA.diag)
-        dA.diag[i] -= z[i] * y[i]
+        dA.diag[i] -= z[i] * conj(y[i])
     end
     return dA
 end

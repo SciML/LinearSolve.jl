@@ -697,3 +697,48 @@ end
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
 end
+
+@testset "Enzyme reverse through the default solve for structured A (#1550)" begin
+    default_loss(A, b) = sum(abs2, solve(LinearProblem(A, b)).u)
+    bk_loss(A, b) = sum(abs2, solve(LinearProblem(A, b), BunchKaufmanFactorization()).u)
+
+    A0 = [4 0.1 0.2; 0.3 5 0.4; 0.5 0.6 6]
+    A1 = [0.5 1.0 0.3; 0.2 -0.7 0.9; 0.8 0.4 0.6]
+    b0 = [1.0, 2.0, 3.0]
+    b1 = [2.0, -1.0, 1.0]
+
+    # Each case pairs a wrapper with the map from the dense gradient `G` to the gradient
+    # of the wrapper's free parent entries.
+    free_symmetric(G, part) = part(G + transpose(G)) - Diagonal(diag(G))
+    cases = (
+        (A -> Symmetric(A, :U), G -> free_symmetric(G, triu)),
+        (A -> Symmetric(A, :L), G -> free_symmetric(G, tril)),
+        (UpperTriangular, triu),
+        (LowerTriangular, tril),
+        (UnitUpperTriangular, G -> triu(G, 1)),
+        (UnitLowerTriangular, G -> tril(G, -1)),
+        (Diagonal, diag),
+    )
+    free_entries(dA::Diagonal) = dA.diag
+    free_entries(dA) = parent(dA)
+
+    @testset "$T $(nameof(typeof(wrapper(A0))))" for T in (Float64, ComplexF64),
+            (wrapper, free_gradient) in cases
+
+        M = T <: Complex ? complex.(A0, A1) : copy(A0)
+        b = T <: Complex ? complex.(b0, b1) : copy(b0)
+        x = Matrix(wrapper(M)) \ b
+        λ = Matrix(wrapper(M))' \ 2x
+        G = -λ * x'
+
+        losses = wrapper(M) isa Symmetric ? (default_loss, bk_loss) : (default_loss,)
+        for loss in losses
+            A = wrapper(copy(M))
+            dA = Enzyme.make_zero(A)
+            db = zero(b)
+            Enzyme.autodiff(Reverse, loss, Active, Duplicated(A, dA), Duplicated(copy(b), db))
+            @test db ≈ λ
+            @test free_entries(dA) ≈ free_gradient(G)
+        end
+    end
+end

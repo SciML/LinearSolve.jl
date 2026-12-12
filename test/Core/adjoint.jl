@@ -2,6 +2,7 @@ using Zygote, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using InteractiveUtils, Random, SparseArrays
+using StaticArrays
 import CliqueTrees
 
 struct UnregisteredFactorization <: LinearSolve.AbstractFactorization end
@@ -657,5 +658,81 @@ end
         sol = solve!(cache; adjoint = true)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ pinv(Matrix(A))' * dy
+    end
+end
+
+# Every right-hand side is consistent and `ones` is in each row space, so `-λx'` with
+# `λ = pinv(A)' * ones` is the exact gradient with respect to `A`, square or not.
+@testset "SMatrix $shape solve and gradient" for (shape, A, b) in (
+        ("square", SA[4.0 1 0; 2 3 1; 0 1 2], SA[1.0, 2, 3]),
+        ("tall", SA[1.0 0; 0 1; 0.5 0], SA[1.0, 2, 0.5]),
+        ("wide", SA[1.0 0 1; 0 1 0], SA[1.0, 2]),
+    )
+    x = pinv(Matrix(A)) * Vector(b)
+    λ = pinv(Matrix(A))' * ones(size(A, 2))
+    algs = Any[
+        nothing, SVDFactorization(), QRFactorization(), QRFactorization(ColumnNorm()),
+    ]
+    # The normal equations of a wide `A` are singular
+    shape == "wide" || push!(algs, NormalBunchKaufmanFactorization())
+    @testset "$alg" for alg in algs
+        prob = LinearProblem(A, b)
+        for sol in (solve(prob, alg), solve!(init(prob, alg)))
+            @test sol.u isa SVector{size(A, 2), Float64}
+            @test sol.u ≈ x
+        end
+        ∂A, ∂b = Zygote.gradient((A, b) -> sum(solve(LinearProblem(A, b), alg).u), A, b)
+        @test ∂A ≈ -λ * x'
+        @test ∂b ≈ λ
+    end
+end
+
+@testset "SMatrix least-squares with an inconsistent right-hand side" begin
+    A = SA[1.0 0; 0 1; 0.5 0]
+    b = SA[1.0, 2, 3]
+    for alg in (
+            nothing, SVDFactorization(), QRFactorization(),
+            NormalBunchKaufmanFactorization(),
+        )
+        @test solve(LinearProblem(A, b), alg).u ≈ [2, 2]
+        ∂b = only(Zygote.gradient(b -> sum(solve(LinearProblem(A, b), alg).u), b))
+        @test ∂b ≈ [0.8, 1, 0.4]
+    end
+end
+
+@testset "rank-deficient SMatrix" begin
+    A = SA[1.0 0; 0 0]
+    prob = LinearProblem(A, SA[1.0, 1])
+    for sol in (
+            solve(prob, QRFactorization()),
+            solve!(init(prob, QRFactorization())),
+        )
+        @test sol.retcode == ReturnCode.Failure
+    end
+    for alg in (SVDFactorization(), QRFactorization(ColumnNorm()))
+        @test solve(prob, alg).u ≈ [1, 0]
+        ∂b = only(Zygote.gradient(b -> sum(solve(LinearProblem(A, b), alg).u), prob.b))
+        @test ∂b ≈ [1, 0]
+    end
+end
+
+@testset "SMatrix batched, reused and complex solves with $alg" for alg in (
+        QRFactorization(), QRFactorization(ColumnNorm()), NormalBunchKaufmanFactorization(),
+    )
+    A = SA[4.0 1 0; 2 3 1; 0 1 2]
+    B = SA[1.0 0; 2 1; 3 0]
+    for rhs in (B, Matrix(B))
+        @test solve(LinearProblem(A, rhs), alg).u ≈ Matrix(A) \ Matrix(B)
+    end
+    cache = init(LinearProblem(A, B[:, 1]), alg)
+    @test solve!(cache).u ≈ Matrix(A) \ [1, 2, 3]
+    cache.A = 2A
+    @test solve!(cache).u ≈ Matrix(2A) \ [1, 2, 3]
+
+    if alg isa QRFactorization
+        for C in (SA[1.0 + 2im 0 1; 0 1 1im], SA[1.0 + 2im 0; 0 1; 1im 1])
+            c = SVector{size(C, 1)}(1.0:size(C, 1))
+            @test solve(LinearProblem(C, c), alg).u ≈ pinv(Matrix(C)) * Vector(c)
+        end
     end
 end

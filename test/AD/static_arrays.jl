@@ -14,7 +14,7 @@ end
 
 for alg in (
         nothing, LUFactorization(), SVDFactorization(), CholeskyFactorization(),
-        NormalCholeskyFactorization(), KrylovJL_GMRES(),
+        NormalCholeskyFactorization(), QRFactorization(), KrylovJL_GMRES(),
     )
     sol = solve(LinearProblem(A, b), alg)
     @inferred solve(LinearProblem(A, b), alg)
@@ -32,7 +32,7 @@ end
 A = SMatrix{7, 5}(rand(rng, 7, 5))
 b = SVector{7}(rand(rng, 7))
 
-for alg in (nothing, SVDFactorization(), KrylovJL_LSMR())
+for alg in (nothing, SVDFactorization(), QRFactorization(), KrylovJL_LSMR())
     @inferred solve(LinearProblem(A, b), alg)
     @test_nowarn solve(LinearProblem(A, b), alg)
 end
@@ -40,7 +40,7 @@ end
 A = SMatrix{5, 7}(rand(rng, 5, 7))
 b = SVector{5}(rand(rng, 5))
 
-for alg in (nothing, SVDFactorization(), KrylovJL_LSMR())
+for alg in (nothing, SVDFactorization(), QRFactorization(), KrylovJL_LSMR())
     @inferred solve(LinearProblem(A, b), alg)
     @test_nowarn solve(LinearProblem(A, b), alg)
 end

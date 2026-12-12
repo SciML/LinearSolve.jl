@@ -727,7 +727,13 @@ function EnzymeRules.augmented_primal(
             x.dval
         end
         for (dcache, dx) in zip(dcaches, dxs)
-            func.val(dcache, field, dx)
+            if field === :A
+                # The primal may store a copy of `x`, but the shadow must be `dx` itself
+                # so the cotangent of `A` reaches the caller.
+                setfield!(dcache, :A, dx)
+            else
+                func.val(dcache, field, dx)
+            end
         end
     end
 

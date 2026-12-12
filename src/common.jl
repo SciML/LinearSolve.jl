@@ -331,6 +331,10 @@ end
         x isa FT || (x = convert(FT, x))
     end
     if name === :A
+        # Without `alias_A`, store a copy of a new `A`, as `init` does, so that an
+        # in-place factorization cannot overwrite the caller's matrix. Reassigning the
+        # cache's own `A` (after `copyto!(cache.A, A2)`) does not copy.
+        cache.alias_A || x === getfield(cache, :A) || (x = _cache_owned_A(x))
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
         setfield!(cache, :generic_factorization_invalid, false)
@@ -351,6 +355,13 @@ end
         # return setfield!(cache.cacheval, Symbol(cache.alg.alg), x)
     end
     return setfield!(cache, name, x)
+end
+
+# The copy of `A` that the cache keeps when it may not alias the caller's matrix.
+function _cache_owned_A(A)
+    A isa SMatrix && return A
+    issparsematrixcsc(A) && return make_SparseMatrixCSC(A)
+    return _typed_copy(A)
 end
 
 function Base.resize!(cache::LinearCache, i::Int)
@@ -821,19 +832,7 @@ function __init(
         alias_b = aliases.alias_b
     end
 
-    A = if alias_A || A isa SMatrix
-        A
-    elseif A isa Array
-        copy(A)
-    elseif issparsematrixcsc(A)
-        make_SparseMatrixCSC(A)
-    elseif A isa Adjoint
-        adjoint(copy(parent(A)))
-    elseif A isa Transpose
-        transpose(copy(parent(A)))
-    else
-        copy(A)
-    end
+    A = alias_A ? A : _cache_owned_A(A)
 
     verbose_spec, init_cache_verb = _process_verbose_param(verbose)
 

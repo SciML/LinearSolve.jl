@@ -1158,7 +1158,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 _default_sparse_lu_solve_with_fallback(cache, alg, sol)
@@ -1196,7 +1196,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 SciMLBase.build_linear_solution(

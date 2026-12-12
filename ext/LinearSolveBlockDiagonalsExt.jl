@@ -156,7 +156,7 @@ function SciMLBase.solve!(
         cache.cacheval = fact
         if !LinearAlgebra.issuccess(fact)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
         cache.isfresh = false

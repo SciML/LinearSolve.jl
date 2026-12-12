@@ -285,7 +285,7 @@ function _paru_solve!(
             paru_cache.last_factorize_info = PARU_SINGULAR
             cache.isfresh = false
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
             )
         elseif info != PARU_SUCCESS
             @SciMLMessage(
@@ -311,7 +311,7 @@ function _paru_solve!(
             cache.verbose, :solver_failure
         )
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
         )
     elseif paru_cache.last_factorize_info != PARU_SUCCESS
         @SciMLMessage(

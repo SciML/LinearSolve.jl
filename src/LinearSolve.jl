@@ -634,6 +634,13 @@ end
 @inline _notsuccessful(F) = hasmethod(LinearAlgebra.issuccess, (typeof(F),)) ?
     !LinearAlgebra.issuccess(F) : false
 
+@inline _failure_retcode(alg, ::LinearAlgebra.LU) = ReturnCode.Singular
+@inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
+@inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
+
+@inline _alg_failure_retcode(::Any) = ReturnCode.Failure
+@inline _alg_failure_retcode(::Union{LUFactorization, QRFactorization}) = ReturnCode.Singular
+
 """
     _qr_rank_deficient(F)
 

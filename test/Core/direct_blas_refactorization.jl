@@ -39,7 +39,7 @@ function test_direct_blas_refactorization(alg, ::Type{T}) where {T}
     @test LinearSolve._can_reuse_cache_factorization(alg, cache.cacheval)
 
     @test direct_blas_refactor_solve!(cache, Awork, Asing).retcode ==
-        ReturnCode.Failure
+        ReturnCode.Singular
     sol = direct_blas_refactor_solve!(cache, Awork, A1)
     @test sol.retcode == ReturnCode.Success
     return @test sol.u ≈ A1 \ b

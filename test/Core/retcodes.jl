@@ -200,7 +200,7 @@ lualgs = (
     RFLUFactorization(),
     NormalCholeskyFactorization(),
 )
-@testset "Failure" begin
+@testset "Singular" begin
     for alg in lualgs
         @show alg
         A = [1.0 1.0; 1.0 1.0]
@@ -214,6 +214,7 @@ lualgs = (
             @test SciMLBase.successful_retcode(sol.retcode)
         else
             @test !SciMLBase.successful_retcode(sol.retcode)
+            @test sol.retcode === ReturnCode.Singular
         end
     end
 end
@@ -374,10 +375,10 @@ end
             @test sol.u isa (rhs isa SVector ? SVector : SMatrix)
             @test sol.u ≈ pinv(Matrix(A)) * (rhs isa SVector ? Vector(rhs) : Matrix(rhs))
 
-            # Explicit LUFactorization reports Failure without throwing,
+            # Explicit LUFactorization reports Singular without throwing,
             # matching the dense LUFactorization behavior on singular input.
             sole = solve(LinearProblem(A, rhs), LUFactorization())
-            @test sole.retcode == ReturnCode.Failure
+            @test sole.retcode == ReturnCode.Singular
             @test all(isfinite, sole.u)
         end
     end
@@ -408,7 +409,7 @@ end
     end
 
     # GESVFactorization on static problems: the static analog of the dense
-    # gesv driver — one-shot solve, Failure through the retcode on singular,
+    # gesv driver — one-shot solve, Singular through the retcode on singular,
     # no SVD rescue.
     for (A, b) in ((A2n, SA[1.0, 2.0]), (A4n, SVector{4}(1.0:4.0)))
         sol = solve(LinearProblem(A, b), GESVFactorization())
@@ -421,7 +422,7 @@ end
     As4 = SMatrix{4, 4}([1.0 2.0 3.0 4.0; 2.0 4.0 6.0 8.0; 0.0 0.0 1.0 0.0; 0.0 0.0 0.0 1.0])
     for (As, b) in ((As2, SA[1.0, 2.0]), (As4, SVector{4}(1.0:4.0)))
         sol = solve(LinearProblem(As, b), GESVFactorization())
-        @test sol.retcode == ReturnCode.Failure
+        @test sol.retcode == ReturnCode.Singular
         @test all(iszero, sol.u)
     end
     @test_throws ArgumentError solve(

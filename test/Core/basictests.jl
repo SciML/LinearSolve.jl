@@ -371,11 +371,11 @@ end
         cache.A = X
         @test X * solve!(cache) ≈ b1
 
-        # numerically singular systems surface as Infeasible, not NaN Success
+        # numerically singular systems surface as Singular, not NaN Success
         Z = spzeros(4, 4)
         Z[1, 1] = 1.0
         zsol = solve(LinearProblem(Z, ones(4)), SupernodalLUFactorization())
-        @test zsol.retcode == ReturnCode.Infeasible
+        @test zsol.retcode == ReturnCode.Singular
     end
 
     @testset "Sparspak Factorization (Float64)" begin
@@ -1563,10 +1563,10 @@ end
     bc = rand(ComplexF64, size(Ac, 1))
     @test solve(LinearProblem(Ac, copy(bc)), LUFactorization()).u ≈ Matrix(Ac) \ bc
 
-    # A singular block reports failure rather than crashing.
+    # A singular block reports Singular rather than crashing.
     Asing = BlockDiagonal([zeros(3, 3), rand(3, 3) + 3I])
     sol_sing = solve(LinearProblem(Asing, rand(6)), LUFactorization())
-    @test sol_sing.retcode === ReturnCode.Failure
+    @test sol_sing.retcode === ReturnCode.Singular
 
     # Rectangular blocks do not decompose into independent square subsystems,
     # so they keep the generic dense representation.

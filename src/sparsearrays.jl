@@ -27,7 +27,8 @@ using SciMLLogging: @SciMLMessage
 using SpecializedDeepcopy: specialized_deepcopy
 
 @static if Base.USE_GPL_LIBS
-    using SparseArrays.UMFPACK: UMFPACK_OK, get_umfpack_control,
+    using SparseArrays.UMFPACK: UMFPACK_OK, UMFPACK_WARNING_singular_matrix,
+        get_umfpack_control,
         JL_UMFPACK_PRL, JL_UMFPACK_DENSE_ROW, JL_UMFPACK_DENSE_COL,
         JL_UMFPACK_BLOCK_SIZE, JL_UMFPACK_ORDERING,
         JL_UMFPACK_FIXQ, JL_UMFPACK_AMD_DENSE, JL_UMFPACK_AGGRESSIVE,
@@ -446,10 +447,15 @@ end
             SciMLBase.build_linear_solution(
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
+        elseif F.status == UMFPACK_WARNING_singular_matrix
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+            )
         else
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
     end
@@ -625,7 +631,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
             # and thus it needs to reallocate. `check = false` matches the
             # `reuse_symbolic = true` branch and keeps singular matrices from
             # throwing `LinearAlgebra.SingularException`; the status check
-            # below maps that to `ReturnCode.Infeasible` instead. Fixes
+            # below maps that to `ReturnCode.Singular` instead. Fixes
             # https://github.com/SciML/LinearSolve.jl/issues/991.
             fact = KLU.klu(
                 LinearSolve.make_SparseMatrixCSC(A),
@@ -653,13 +659,15 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
                 cache.verbose, :solver_failure
             )
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
     else
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        retcode = F.common.status == KLU.KLU_SINGULAR ? ReturnCode.Singular :
+            ReturnCode.Failure
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode
         )
     end
 end
@@ -803,7 +811,7 @@ function SciMLBase.solve!(
         else
             # New fact each time since the sparsity pattern can change and thus
             # it needs to reallocate. `check = false` keeps singular matrices from
-            # throwing; the status check below maps that to `ReturnCode.Infeasible`.
+            # throwing; the status check below maps that to `ReturnCode.Singular`.
             fact = PureKLU.klu(
                 SparseMatrixCSC(
                     size(A)..., getcolptr(A), rowvals(A),
@@ -834,13 +842,15 @@ function SciMLBase.solve!(
                 cache.verbose, :solver_failure
             )
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
     else
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        retcode = F.common.status == PureKLU.KLU_SINGULAR ? ReturnCode.Singular :
+            ReturnCode.Failure
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode
         )
     end
 end
@@ -999,7 +1009,7 @@ function SciMLBase.solve!(
     end
     # Static pivoting never aborts: a numerically singular system factors with
     # perturbed pivots and produces a finite but meaningless solution. When
-    # pivots were perturbed (rare), verify the residual so singularity surfaces as `Infeasible`.
+    # pivots were perturbed (rare), verify the residual so singularity surfaces as `Singular`.
     ok = all(isfinite, y)
     if ok && SNLU.nperturbed(F) > 0
         bn = LinearAlgebra.norm(cache.b)
@@ -1025,7 +1035,7 @@ function SciMLBase.solve!(
             cache.verbose, :solver_failure
         )
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
         )
     end
 end

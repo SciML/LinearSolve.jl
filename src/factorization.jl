@@ -2413,7 +2413,7 @@ end
     NormalCholeskyFactorization(; pivot = nothing)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Cholesky factorization of `Symmetric(A' * A)`. Can be much faster than LU
+Cholesky factorization of `Hermitian(A' * A)`. Can be much faster than LU
 factorization, but squares the condition number of `A` and thus should only be
 applied to well-conditioned matrices.
 
@@ -2450,7 +2450,7 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return cholesky(Symmetric((A)' * A))
+    return cholesky(Hermitian((A)' * A))
 end
 
 function init_cacheval(
@@ -2486,9 +2486,9 @@ end
 
 function _normalchol_factorize!(fact, A, alg)
     return if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
-        cholesky(Symmetric((A)' * A); check = false)
+        cholesky(Hermitian((A)' * A); check = false)
     else
-        cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
+        cholesky(Hermitian((A)' * A), _normalize_pivot(alg.pivot); check = false)
     end
 end
 

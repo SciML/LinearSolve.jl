@@ -2,6 +2,7 @@ using LinearSolve, Test
 using SparseArrays, LinearAlgebra
 using Krylov
 using Random
+using StaticArrays
 
 m, n = 13, 3
 
@@ -424,4 +425,16 @@ end
 
     cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
     @test solve!(cache).retcode == ReturnCode.Failure
+end
+
+@testset "NormalCholeskyFactorization on complex non-strided A" begin
+    M = ComplexF64[i == j ? 4 + i : 0.1 * (i + 2j) + 0.3im * (i - j) for i in 1:5, j in 1:5]
+    b = ComplexF64.(1:5)
+    for A in (Tridiagonal(M), UpperTriangular(M), M', sparse(Tridiagonal(M)), SMatrix{5, 5}(M)),
+            pivot in (NoPivot(), RowMaximum())
+
+        sol = solve(LinearProblem(A, b), NormalCholeskyFactorization(; pivot))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+    end
 end

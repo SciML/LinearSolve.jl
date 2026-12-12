@@ -742,3 +742,22 @@ end
         end
     end
 end
+
+@testset "shadow accumulation skips unstored entries (#1488)" begin
+    ext = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)
+    full = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
+    cases = (
+        (A -> Symmetric(A, :U), triu(full)),
+        (A -> Symmetric(A, :L), tril(full)),
+        (UpperTriangular, triu(full)),
+        (LowerTriangular, tril(full)),
+        (UnitUpperTriangular, triu(full, 1)),
+        (UnitLowerTriangular, tril(full, -1)),
+    )
+    for (wrapper, stored) in cases
+        src = wrapper(ifelse.(iszero.(stored), NaN, full))
+        dst = wrapper(zeros(3, 3))
+        ext._safe_add!(dst, src)
+        @test parent(dst) == stored
+    end
+end

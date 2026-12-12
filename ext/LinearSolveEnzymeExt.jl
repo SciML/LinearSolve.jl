@@ -36,13 +36,18 @@ function _safe_add!(dst::AbstractArray, src::AbstractArray)
     return dst
 end
 
+# `copy` of a `Symmetric` or triangular wrapper leaves the ignored entries of the parent
+# uninitialized, so only the stored entries of a shadow may be accumulated.
+_stored_triangle(dst, src) =
+    dst.uplo == 'U' ? LinearAlgebra.triu(src) : LinearAlgebra.tril(src)
+
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
-    parent(dst) .+= parent(src)
+    parent(dst) .+= _stored_triangle(dst, parent(src))
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= _stored_triangle(dst, src)
     return dst
 end
 
@@ -56,43 +61,23 @@ function _safe_add!(dst::LinearAlgebra.Hermitian, src::AbstractArray)
     return dst
 end
 
-function _safe_add!(dst::LinearAlgebra.UpperTriangular, src::LinearAlgebra.UpperTriangular)
-    parent(dst) .+= parent(src)
+const _Triangular = Union{
+    LinearAlgebra.UpperTriangular, LinearAlgebra.LowerTriangular,
+    LinearAlgebra.UnitUpperTriangular, LinearAlgebra.UnitLowerTriangular,
+}
+
+_free_entries(::LinearAlgebra.UpperTriangular, A) = LinearAlgebra.triu(A)
+_free_entries(::LinearAlgebra.LowerTriangular, A) = LinearAlgebra.tril(A)
+_free_entries(::LinearAlgebra.UnitUpperTriangular, A) = LinearAlgebra.triu(A, 1)
+_free_entries(::LinearAlgebra.UnitLowerTriangular, A) = LinearAlgebra.tril(A, -1)
+
+function _safe_add!(dst::_Triangular, src::_Triangular)
+    parent(dst) .+= _free_entries(dst, parent(src))
     return dst
 end
 
-function _safe_add!(dst::LinearAlgebra.UpperTriangular, src::AbstractArray)
-    parent(dst) .+= src
-    return dst
-end
-
-function _safe_add!(dst::LinearAlgebra.LowerTriangular, src::LinearAlgebra.LowerTriangular)
-    parent(dst) .+= parent(src)
-    return dst
-end
-
-function _safe_add!(dst::LinearAlgebra.LowerTriangular, src::AbstractArray)
-    parent(dst) .+= src
-    return dst
-end
-
-function _safe_add!(dst::LinearAlgebra.UnitUpperTriangular, src::LinearAlgebra.UnitUpperTriangular)
-    parent(dst) .+= parent(src)
-    return dst
-end
-
-function _safe_add!(dst::LinearAlgebra.UnitUpperTriangular, src::AbstractArray)
-    parent(dst) .+= src
-    return dst
-end
-
-function _safe_add!(dst::LinearAlgebra.UnitLowerTriangular, src::LinearAlgebra.UnitLowerTriangular)
-    parent(dst) .+= parent(src)
-    return dst
-end
-
-function _safe_add!(dst::LinearAlgebra.UnitLowerTriangular, src::AbstractArray)
-    parent(dst) .+= src
+function _safe_add!(dst::_Triangular, src::AbstractArray)
+    parent(dst) .+= _free_entries(dst, src)
     return dst
 end
 

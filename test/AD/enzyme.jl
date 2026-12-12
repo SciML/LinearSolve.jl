@@ -701,6 +701,7 @@ end
 @testset "Enzyme reverse through the default solve for structured A (#1550)" begin
     default_loss(A, b) = sum(abs2, solve(LinearProblem(A, b)).u)
     bk_loss(A, b) = sum(abs2, solve(LinearProblem(A, b), BunchKaufmanFactorization()).u)
+    cache_loss(cache) = sum(abs2, solve!(cache).u)
 
     A0 = [4 0.1 0.2; 0.3 5 0.4; 0.5 0.6 6]
     A1 = [0.5 1.0 0.3; 0.2 -0.7 0.9; 0.8 0.4 0.6]
@@ -730,9 +731,21 @@ end
         x = Matrix(wrapper(M)) \ b
         λ = Matrix(wrapper(M))' \ 2x
         G = -λ * x'
+        symmetric = wrapper(M) isa Symmetric
 
-        losses = wrapper(M) isa Symmetric ? (default_loss, bk_loss) : (default_loss,)
-        for loss in losses
+        for alg in (symmetric ? (nothing, BunchKaufmanFactorization()) : (nothing,))
+            cache = init(LinearProblem(wrapper(copy(M)), copy(b)), alg)
+            dcache = deepcopy(cache)
+            foreach(x -> fill!(x, 0), (free_entries(dcache.A), dcache.b, dcache.u))
+            Enzyme.autodiff(Reverse, cache_loss, Active, Duplicated(cache, dcache))
+            @test dcache.b ≈ λ
+            @test free_entries(dcache.A) ≈ free_gradient(G)
+        end
+
+        # On Julia 1.10 the default `init` of a complex problem infers a `Union`, which
+        # Enzyme cannot compile, for a plain `Matrix` too.
+        (VERSION >= v"1.11" || T <: Real) || continue
+        for loss in (symmetric ? (default_loss, bk_loss) : (default_loss,))
             A = wrapper(copy(M))
             dA = Enzyme.make_zero(A)
             db = zero(b)

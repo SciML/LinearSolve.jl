@@ -737,6 +737,19 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
+# `lu!` stores its factors back inside `A`, so its return type carries `typeof(A)`
+# as the `LU` factors type parameter. Only take the in-place path when the cached
+# `LU` slot expects that exact factors type (structured/wrapped matrices such as
+# `Diagonal`, `Bidiagonal`, `SymTridiagonal`, triangular/adjoint/transpose wrappers,
+# and `SubArray` views widen their factors under `lu`), and for `Tridiagonal` only
+# with pivoting strategies supported by `LinearAlgebra.lu!(::Tridiagonal, ...)`.
+_lu_inplace_compatible(::AbstractMatrix, ::Any, ::Any) = false
+function _lu_inplace_compatible(
+        A::AbstractMatrix{T}, ::LU{T, S}, pivot
+    ) where {T, S}
+    return typeof(A) === S && (!(A isa Tridiagonal) || pivot isa Union{NoPivot, RowMaximum})
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
     _check_woperator_convertible(alg, A)
@@ -755,6 +768,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         cacheval = @get_cacheval(cache, :LUFactorization)
         local fact
         try
+            pivot = _normalize_pivot(alg.pivot)
             if issparsematrix(A) && alg.reuse_symbolic
                 # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
                 # If SparseMatrixCSC, check if the pattern has changed
@@ -765,10 +779,10 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 end
             elseif cache.alias_A && !issparsematrix(A) &&
                     !(A isa GPUArraysCore.AnyGPUArray) &&
-                    ArrayInterface.can_setindex(typeof(A))
+                    ArrayInterface.can_setindex(typeof(A)) &&
+                    _lu_inplace_compatible(A, cacheval, pivot)
                 # The user permitted overwriting A (`alias_A = true` at `init`),
                 # so refactorize in place and skip the O(n²) copy `lu` makes.
-                pivot = _normalize_pivot(alg.pivot)
                 if A isa StridedMatrix{<:LinearAlgebra.BlasFloat} &&
                         pivot isa RowMaximum
                     if _reusable_lu_cacheval(cacheval, A)
@@ -787,7 +801,6 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                     fact = lu!(A, pivot; check = false)
                 end
             else
-                pivot = _normalize_pivot(alg.pivot)
                 if A isa StridedMatrix{<:LinearAlgebra.BlasFloat} &&
                         pivot isa RowMaximum && _reusable_lu_cacheval(cacheval, A) &&
                         cacheval.factors isa Matrix{eltype(A)} &&

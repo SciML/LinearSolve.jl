@@ -419,4 +419,74 @@ reduction(cache) = cache.cacheval.sparse_reduction
         cache.A = copy(A2)
         @test_throws ArgumentError solve!(cache)
     end
+
+    @testset "a warm solve reuses the per-solve reduced operand ($(nameof(typeof(alg))))" for alg in (
+            nothing, PureKLUFactorization(), KLUFactorization(), SupernodalLUFactorization(),
+            SparseColumnPivotedQRFactorization(),
+            (Base.USE_GPL_LIBS ? (UMFPACKFactorization(),) : ())...,
+        )
+        n = 500
+        A = spdiagm(-1 => zeros(n - 1), 0 => fill(2.0, n), 1 => zeros(n - 1))
+        b = ones(n)
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(LinearProblem(A, copy(b)), alg; assumptions)
+        solve!(cache)
+        red = alg === nothing ? reduction(cache) : cache.sparse_reduction
+        reduced = red.reduced
+        @test nnz(reduced) == n
+
+        cache.b = 4b
+        @test solve!(cache).u ≈ 2b
+        @test red.reduced === reduced
+        # a reduction copies `A`, which takes more than 40 kB at this size
+        warm_bytes(cache) = @allocated solve!(cache)
+        warm_bytes(cache)
+        @test warm_bytes(cache) < 10_000
+
+        # a new matrix is reduced again, including after an in-place edit
+        A[1, 2] = 1.0
+        cache.A = A
+        @test solve!(cache).u ≈ Matrix(A) \ cache.b
+        @test red.reduced !== reduced
+        @test nnz(red.reduced) == n + 1
+        reinit!(cache; A = 2A)
+        @test solve!(cache).u ≈ Matrix(2A) \ cache.b
+    end
+
+    # Dropping the stored zeros moves this matrix across the size/density threshold that
+    # picks the sparse QR backend of the singular fallback.
+    @testset "the sparse QR fallback is reused by the backend that built it ($nz)" for nz in (
+            NonstructuralZeros.Present, NonstructuralZeros.Persistent,
+        )
+        n = 1001
+        A = spdiagm(0 => [1.0; zeros(n - 1)])
+        b = [1.0; zeros(n - 1)]
+        b[2] = 1.0   # outside the range of `A`, so the LU solve cannot succeed
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = nz)
+        cache = init(LinearProblem(A, b); assumptions)
+        first_u = copy(solve!(cache).u)
+        @test cache.cacheval.fell_back_to_qr
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u == first_u
+        @test LinearSolve.defaultalg_adjoint_eval(cache, copy(b)) ≈ [1.0; zeros(n - 1)]
+    end
+
+    @testset "a QR fallback on a warm solve factorizes the current values" begin
+        n = 8
+        A = spdiagm(-1 => zeros(n - 1), 0 => fill(2.0, n))
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(LinearProblem(A, ones(n)); assumptions)
+        solve!(cache)
+        # edited in place and not reassigned: the LU factorization is still the old one
+        nonzeros(A) .*= 2
+        @test solve!(cache).u ≈ fill(0.5, n)
+        # a non-finite solve falls back to a QR factorization of `A` as it now is
+        cache.b = fill(Inf, n)
+        solve!(cache)
+        @test cache.cacheval.fell_back_to_qr
+        @test cache.A === A
+        cache.b = ones(n)
+        @test solve!(cache).u ≈ fill(0.25, n)
+    end
 end

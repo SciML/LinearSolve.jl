@@ -42,6 +42,9 @@ mutable struct DefaultLinearSolverInit{
     residual_buf::Tb  # pre-allocated buffer for post-solve residual check (same size/type as b)
     a_backup_allocated::Bool  # true once A_backup has been replaced with a private buffer
     fell_back_to_qr::Bool  # true after QR fallback; reuse QR until matrix is refreshed
+    # Slot the last sparse QR fallback filled: `QRFactorizationPivoted` (SPQR) if true,
+    # else `SparseColumnPivotedQRFactorization`.
+    fell_back_to_spqr::Bool
     # Persistent-nonstructural-zero reduction state, shared across the sparse
     # sub-algorithm slots (the two sparse LU slots + the QR fallback all factor
     # matrix). `nothing` when inactive / non-sparse. See `init_sparse_reduction`.
@@ -688,7 +691,7 @@ end
     end
     return Expr(
         :call, :DefaultLinearSolverInit, caches...,
-        :A_original, :(similar(b)), false, false,
+        :A_original, :(similar(b)), false, false, false,
         :(init_sparse_reduction(A, assump))
     )
 end
@@ -854,7 +857,7 @@ restoration step like in the dense path's `_do_qr_fallback`.
 
 Unlike the dense path, we do not recurse through `solve!(cache, QRFactorization(...))`
 to compute the QR. We compute the rank-revealing column-pivoted sparse QR
-directly via `sparse_colpivqr_factorize(cache.A)` (implemented in
+directly via `sparse_colpivqr_factorize` (implemented in
 `src/sparsearrays.jl` over SparseColumnPivotedQR.jl) and stash it in the dedicated
 `:SparseColumnPivotedQRFactorization` slot ourselves with `setfield!`. That slot
 is pre-initialized to a `SparseColumnPivotedQRFactorization` of the matching element type for the
@@ -878,16 +881,21 @@ function _do_sparse_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     # more-structured matrices (which would have used UMFPACK) fall back to
     # SuiteSparse SPQR. Without GPL libraries SPQR is unavailable, so always use
     # the pure-Julia solver there.
-    if Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
-        qr_fact = qr(convert(AbstractMatrix, cache.A))
+    # A warm solve skips the per-solve reduction, so `cache.A` may still be unreduced here.
+    red = cache.cacheval.sparse_reduction
+    A = red === nothing || cache.A === red.reduced ? cache.A : reduce_operand!(red, cache.A)
+    use_spqr = Base.USE_GPL_LIBS && !use_klulike_sparse_structure(A, cache.b)
+    if use_spqr
+        qr_fact = qr(convert(AbstractMatrix, A))
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :QRFactorizationPivoted, qr_fact)
     else
-        qr_fact = sparse_colpivqr_factorize(cache.A)
+        qr_fact = sparse_colpivqr_factorize(A)
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :SparseColumnPivotedQRFactorization, qr_fact)
     end
     cache.cacheval.fell_back_to_qr = true
+    cache.cacheval.fell_back_to_spqr = use_spqr
     cache.isfresh = false
     return SciMLBase.build_linear_solution(
         alg, y, nothing, nothing; retcode = ReturnCode.Success, iters = 0, stats = nothing
@@ -899,13 +907,12 @@ end
 
 Reuse the cached sparse QR factorization stored by `_do_sparse_qr_fallback`.
 Called when `fell_back_to_qr` is `true` and the matrix has not changed since the
-fallback — we reuse the QR instead of retrying the (failed) LU. The structure
-heuristic is re-derived (unchanged `A`) to read the slot the fallback wrote:
-`:SparseColumnPivotedQRFactorization` (pure-Julia) or, for more-structured GPL
-cases, `:QRFactorizationPivoted` (SPQR).
+fallback — we reuse the QR instead of retrying the (failed) LU. The slot is the
+one recorded in `fell_back_to_spqr`: the structure heuristic cannot be re-applied
+here, since `cache.A` is not the reduced operand the fallback may have factorized.
 """
 function _reuse_sparse_qr_fallback(cache::LinearCache, alg)
-    qr_fact = if Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
+    qr_fact = if cache.cacheval.fell_back_to_spqr
         getfield(cache.cacheval, :QRFactorizationPivoted)
     else
         getfield(cache.cacheval, :SparseColumnPivotedQRFactorization)
@@ -1158,7 +1165,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 _default_sparse_lu_solve_with_fallback(cache, alg, sol)
@@ -1196,7 +1203,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 SciMLBase.build_linear_solution(
@@ -1310,7 +1317,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
         end
         return F \ dy
     end
-    F = if Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
+    F = if cv.fell_back_to_spqr
         getfield(cv, :QRFactorizationPivoted)
     else
         getfield(cv, :SparseColumnPivotedQRFactorization)

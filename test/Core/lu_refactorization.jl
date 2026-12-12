@@ -147,6 +147,36 @@ if LinearSolve.appleaccelerate_isavailable()
     end
 end
 
+if LinearSolve.appleaccelerate_isavailable()
+    @testset "Apple Accelerate vector solve matches getrs across the naive cutoff ($T)" for T in
+        (Float32, Float64, ComplexF32, ComplexF64)
+        tol = 1000 * eps(real(T)) * 128
+        for n in (
+                LinearSolve._AA_NAIVE_SOLVE_MIN - 1, LinearSolve._AA_NAIVE_SOLVE_MIN,
+                LinearSolve._AA_NAIVE_SOLVE_MIN + 28,
+            )
+            A = rand(rng, T, n, n) + n * I
+            b = rand(rng, T, n)
+            cache = init(LinearProblem(copy(A), copy(b)), AppleAccelerateLUFactorization())
+            u = copy(solve!(cache).u)
+
+            cv = cache.cacheval
+            ref = copy(b)
+            LinearSolve.aa_getrs!('N', cv.factors, cv.ipiv, ref, cv.info)
+            @test norm(u - ref) <= tol * norm(ref)
+            @test norm(u - A \ b) <= tol * norm(ref)
+
+            B = rand(rng, T, n, 3)
+            @test solve(LinearProblem(copy(A), B), AppleAccelerateLUFactorization()).u ≈ A \ B
+
+            Awork = cache.A
+            refactor_solve!(cache, Awork, A)
+            VERSION >= v"1.12" && @test @allocated(refactor_solve!(cache, Awork, A)) == 0
+            @test norm(cache.u - ref) <= tol * norm(ref)
+        end
+    end
+end
+
 @testset "default algorithm QR safety fallback survives warm singular refactorization" begin
     n = 8
     Agood = rand(rng, n, n) + n * I

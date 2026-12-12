@@ -329,10 +329,8 @@ A_deficient = [
     0.0 0.0
     0.0 0.0
 ]
-# Reference computed up front: `cache.A = X` stores `X` itself and the in-place
-# QR overwrites it.
 res_deficient = A_deficient \ b
-cache.A = copy(A_deficient)
+cache.A = A_deficient
 
 sol = solve!(cache)
 

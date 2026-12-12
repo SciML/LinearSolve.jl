@@ -61,6 +61,20 @@ import AMD
 
 LinearSolve.issparsematrixcsc(A::AbstractSparseMatrixCSC) = true
 LinearSolve.issparsematrix(A::AbstractSparseArray) = true
+function LinearSolve._copy_coefficient_matrix(A::SparseMatrixCSC{Tv, Ti}) where {Tv, Ti}
+    return isbitstype(Tv) && isbitstype(Ti) ? specialized_deepcopy(A) : copy(A)
+end
+
+function LinearSolve._copy_updated_coefficient_matrix(
+        cache::LinearCache{TA, Tb, Tu, Tp, <:SimpleGMRES}, A::TA
+    ) where {TA <: SparseMatrixCSC, Tb, Tu, Tp}
+    dest = cache.A
+    if size(dest) == size(A) && !Base.mightalias(dest, A)
+        return copyto!(dest, A)
+    end
+    return _copy_coefficient_matrix(A)
+end
+
 LinearSolve.make_SparseMatrixCSC(A::SparseMatrixCSC) = A
 function LinearSolve.make_SparseMatrixCSC(A::AbstractSparseArray)
     return SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))

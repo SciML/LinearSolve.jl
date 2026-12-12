@@ -835,6 +835,10 @@ end
         step()
         @test (@allocated step()) < 10_000
         @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
+
+        x = copy(cb.u)
+        Ab2.nzval .*= 2
+        @test solve!(cb).u ≈ x
     end
 
     # `restart = false` grows the Krylov basis past `memory` once; re-solving a

@@ -279,11 +279,9 @@ end
         cache.b = b2
         @test solve!(cache).u ≈ A \ b2
         # A fresh full-rank `A` resets the fallback and stays on unpivoted QR.
-        # `cache.A = X` stores `X` itself and the in-place QR overwrites it, so
-        # compute the reference first and hand the cache a copy.
         A_full = rand(10, 4)
         res_full = A_full \ b2
-        cache.A = copy(A_full)
+        cache.A = A_full
         @test !cache.cacheval.fell_back_to_qr
         @test solve!(cache).u ≈ res_full
         @test !cache.cacheval.fell_back_to_qr

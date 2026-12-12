@@ -13,11 +13,12 @@ The following are the options these algorithms take, along with their defaults.
     the default behavior is used, which is to default to `true` when the algorithm is known
     not to modify the matrices, and false otherwise.
 
-    `alias_A = true` also extends to caching interface refactorizations: after replacing
-    the matrix via `cache.A = A2`, dense factorizations such as `LUFactorization` will
-    factorize in place (`lu!(cache.A)`), overwriting `cache.A` with its factors instead
-    of making an O(n²) copy on every refactorization. A `GenericFactorization` callable
-    can also receive the aliased matrix directly during initialization and refactorization.
+    The caching interface applies `alias_A` when assigning a new coefficient matrix
+    via `cache.A = A2`. With `alias_A = false`, the cache takes a private copy of `A2`.
+    Reassigning the cache's own matrix with `cache.A = cache.A` marks the factorization
+    stale without copying the matrix. With `alias_A = true`, an in-place factorization
+    such as dense `LUFactorization` can overwrite `A2` with its factors. A
+    `GenericFactorization` callable can also receive the aliased matrix directly.
     If the algorithm overwrites the matrix, refill or replace it before asking the cache
     to factorize it again.
   - `verbose`: Whether to print extra information. Defaults to `false`.

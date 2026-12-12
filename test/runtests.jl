@@ -67,6 +67,7 @@ else
             @time @safetestset "GenericLU naive back-solve" include("Core/genericlu_naive_ldiv.jl")
             @time @safetestset "Blocked generic_lufact! kernel" include("Core/blocked_lufact.jl")
             @time @safetestset "GESV Factorization" include("Core/gesv.jl")
+            @time @safetestset "Matrix Aliasing" include("Core/matrix_aliasing.jl")
             @time @safetestset "LU Refactorization Reuse" include("Core/lu_refactorization.jl")
             @time @safetestset "KLU refactorization accuracy" include("Core/klu_refactor_accuracy.jl")
             @time @safetestset "PureKLU refactorization accuracy" include("Core/pureklu_refactor_accuracy.jl")

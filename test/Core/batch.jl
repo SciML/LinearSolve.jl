@@ -125,9 +125,7 @@ end
         @test solve!(cache).u ≈ A1 \ B1
         cache.b = B2
         @test solve!(cache).u ≈ A1 \ B2
-        # `cache.A = ...` aliases (in-place factorizations mutate it), so hand the
-        # cache its own copy and compare against the pristine A2.
-        cache.A = copy(A2)
+        cache.A = A2
         @test solve!(cache).u ≈ A2 \ B2
     end
 end

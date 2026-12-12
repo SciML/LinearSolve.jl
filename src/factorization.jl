@@ -2541,7 +2541,7 @@ end
     NormalBunchKaufmanFactorization(; rook = false)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Bunch-Kaufman factorization of `Symmetric(A' * A)`. Can be much faster than LU
+Bunch-Kaufman factorization of `Hermitian(A' * A)`. Can be much faster than LU
 factorization, but squares the condition number of `A` and thus should only be
 applied to well-conditioned matrices.
 
@@ -2565,7 +2565,13 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.bunchkaufman_instance(convert(AbstractMatrix, A))
+    A_ = convert(AbstractMatrix, A)
+    # On Julia 1.10, LAPACK rejects the empty complex matrix that `bunchkaufman_instance`
+    # factorizes, unless it is wrapped in `Symmetric`
+    if A_ isa Matrix{<:Union{ComplexF32, ComplexF64}}
+        return bunchkaufman(Symmetric(similar(A_, 0, 0)); check = false)
+    end
+    return ArrayInterface.bunchkaufman_instance(A_)
 end
 
 function SciMLBase.solve!(
@@ -2575,7 +2581,7 @@ function SciMLBase.solve!(
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
-        fact = bunchkaufman(Symmetric((A)' * A), alg.rook)
+        fact = bunchkaufman(Hermitian((A)' * A), alg.rook)
         cache.cacheval = fact
         cache.isfresh = false
     end

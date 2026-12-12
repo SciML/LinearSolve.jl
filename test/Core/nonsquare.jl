@@ -87,6 +87,32 @@ solve(
     )
 ).u;
 
+# The normal matrix of a complex `A` is Hermitian, not symmetric
+@testset "NormalBunchKaufmanFactorization $T $(m)x$n, rook = $rook" for T in (ComplexF64, ComplexF32),
+        (m, n) in ((8, 8), (16, 4)), rook in (false, true)
+
+    rng = MersenneTwister(123)
+    A1 = rand(rng, T, m, n) + Matrix{T}(n * I, m, n)
+    A2 = rand(rng, T, m, n) + Matrix{T}(n * I, m, n)
+    b = rand(rng, T, m)
+    cache = init(LinearProblem(copy(A1), copy(b)), NormalBunchKaufmanFactorization(; rook))
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ A1 \ b
+    cache.A = copy(A2)
+    @test solve!(cache).u ≈ A2 \ b
+
+    # Julia 1.10 has no sparse `bunchkaufman`
+    if VERSION >= v"1.12"
+        sparse_cache = init(
+            LinearProblem(sparse(A1), copy(b)), NormalBunchKaufmanFactorization(; rook)
+        )
+        @test solve!(sparse_cache).u ≈ A1 \ b
+        sparse_cache.A = sparse(A2)
+        @test solve!(sparse_cache).u ≈ A2 \ b
+    end
+end
+
 # Underdetermined
 m, n = 2, 3
 

@@ -1361,6 +1361,19 @@ end
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.BunchKaufmanFactorization)
+            quote
+                _adjoint_ldiv(getproperty(cache.cacheval, $(Meta.quot(alg))), dy)
+            end
+        elseif alg == Symbol(DefaultAlgorithmChoice.DiagonalFactorization)
+            # No cached factors: `cache.A` is left intact by the forward solve.
+            quote
+                adjoint(convert(AbstractMatrix, cache.A)).diag .\ dy
+            end
+        elseif alg == Symbol(DefaultAlgorithmChoice.DirectLdiv!)
+            quote
+                adjoint(cache.A) \ dy
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,
@@ -1369,7 +1382,6 @@ end
                     DefaultAlgorithmChoice.SupernodalLUFactorization,
                     DefaultAlgorithmChoice.LDLtFactorization,
                     DefaultAlgorithmChoice.SparspakFactorization,
-                    DefaultAlgorithmChoice.BunchKaufmanFactorization,
                     DefaultAlgorithmChoice.CHOLMODFactorization,
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,

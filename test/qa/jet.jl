@@ -255,6 +255,7 @@ end
         SVDFactorization(),
         CholeskyFactorization(),
         NormalCholeskyFactorization(),
+        BunchKaufmanFactorization(),
     )
     for alg in algs_concrete
         @testset "$(nameof(typeof(alg)))" begin
@@ -269,7 +270,6 @@ end
     # Known unrelated inference issues — tracked separately, not what this
     # group is guarding against.
     algs_broken = (
-        BunchKaufmanFactorization(),
         LDLtFactorization(),
     )
     for alg in algs_broken

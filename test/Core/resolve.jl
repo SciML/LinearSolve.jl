@@ -123,6 +123,7 @@ for alg in vcat(
         alg in [CHOLMODFactorization] && (A = sparse(Symmetric(A, :L)))
         alg in [BunchKaufmanFactorization] && (A = Symmetric(A, :L))
         alg in [LDLtFactorization] && (A = SymTridiagonal(A))
+        A_given = copy(A)
         linsolve.A = A
         @test linsolve.isfresh
 
@@ -132,6 +133,8 @@ for alg in vcat(
         else
             @test solve!(linsolve).u ≈ expected
         end
+        # With `alias_A = false` the assigned matrix is not overwritten (#1313).
+        @test A == A_given
     end
 end
 
@@ -198,3 +201,45 @@ A = [
 A = Symmetric(A * A')
 b = [1.0, 2.0]
 @test solve!(linsolve).u ≈ [-1 / 3, 2 / 3]
+
+# `cache.A = A2` follows the aliasing choice: without `alias_A` the cache factorizes a
+# copy and `A2` is left alone, and with `alias_A = true` it stores `A2` itself (#1428).
+@testset "cache.A = A2 follows alias_A ($(nameof(typeof(alg))))" for alg in (
+        nothing, LUFactorization(), GenericLUFactorization(), QRFactorization(),
+        CholeskyFactorization(),
+    )
+    n = 20
+    spd = alg isa CholeskyFactorization
+    newA() = (M = rand(n, n); spd ? M * M' + n * I : M + n * I)
+    b = rand(n)
+    initcache(A; kw...) = alg === nothing ? init(LinearProblem(A, b); kw...) :
+        init(LinearProblem(A, b), alg; kw...)
+
+    cache = initcache(newA())
+    solve!(cache)
+    A2 = newA()
+    A2_given = copy(A2)
+    cache.A = A2
+    @test solve!(cache).u ≈ A2_given \ b
+    @test A2 == A2_given
+    # Changing `A2` afterwards does not reach the cache.
+    A2 .= newA()
+    cache.b = b
+    @test solve!(cache).u ≈ A2_given \ b
+
+    # Refilling the cache's own matrix still refactorizes without a copy.
+    Aown = cache.A
+    A3 = newA()
+    copyto!(Aown, A3)
+    cache.A = Aown
+    @test cache.A === Aown
+    @test solve!(cache).u ≈ A3 \ b
+
+    cache = initcache(newA(); alias = LinearAliasSpecifier(alias_A = true))
+    solve!(cache)
+    A2 = newA()
+    A2_given = copy(A2)
+    cache.A = A2
+    @test cache.A === A2
+    @test solve!(cache).u ≈ A2_given \ b
+end

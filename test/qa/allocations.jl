@@ -23,11 +23,12 @@ end
     @test alloc <= sizeof(A) + 8192
 end
 
+# `cache.A = Awork` stays outside: assigning a matrix the cache does not own copies it,
+# so the static check would see that branch. The `@allocated` check below covers it.
 @check_allocs function allocation_checked_direct_lu_refactor_solve!(
         cache, Awork, A, alg
     )
     copyto!(Awork, A)
-    cache.A = Awork
     info = LinearSolve._direct_lu_factorize!(cache.cacheval, Awork, alg)
     iszero(info) || return info
     LinearSolve._direct_lu_solve!(cache.cacheval, cache.u, cache.b, alg)
@@ -108,6 +109,7 @@ function test_allocation_free_refactorization(alg, ::Type{T}) where {T}
     Awork = cache.A
 
     @test solve!(cache).u ≈ A1 \ b
+    cache.A = Awork
     info = allocation_checked_direct_lu_refactor_solve!(cache, Awork, A2, alg)
     @test iszero(info)
     @test cache.u ≈ A2 \ b
@@ -116,10 +118,10 @@ function test_allocation_free_refactorization(alg, ::Type{T}) where {T}
     cache.A = Awork
     @test solve!(cache).u ≈ A1 \ b
     copyto!(Awork, A2)
-    cache.A = Awork
     if VERSION >= v"1.12"
-        @test @allocated(solve!(cache)) == 0
+        @test @allocated((cache.A = Awork; solve!(cache))) == 0
     else
+        cache.A = Awork
         solve!(cache)
     end
     return @test cache.u ≈ A2 \ b

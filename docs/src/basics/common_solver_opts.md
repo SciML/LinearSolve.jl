@@ -20,6 +20,10 @@ The following are the options these algorithms take, along with their defaults.
     can also receive the aliased matrix directly during initialization and refactorization.
     If the algorithm overwrites the matrix, refill or replace it before asking the cache
     to factorize it again.
+
+    With `alias_A = false`, `cache.A = A2` stores a copy of `A2`, as `init` does, so the
+    solver never writes to `A2`. Refilling the cache's own matrix with
+    `copyto!(cache.A, A2); cache.A = cache.A` avoids that copy.
   - `verbose`: Whether to print extra information. Defaults to `false`.
   - `assumptions`: Sets the assumptions of the operator in order to effect the default
     choice algorithm. See the [Operator Assumptions page for more details](@ref assumptions).

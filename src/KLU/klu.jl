@@ -148,11 +148,16 @@ mutable struct KLUFactorization{Tv <: KLUTypes, Ti <: KLUITypes, Tklu <: Union{k
     colptr::Vector{Ti}
     rowval::Vector{Ti}
     nzval::Vector{Tv}
+    # Reciprocal pivot growth of the last `klu_factor!`, the factorization that chooses the
+    # pivots (`Inf`: none yet, or it failed). `klu!` reuses the pivots and leaves it alone.
+    rgrowth_pivoted::Float64
     function KLUFactorization(n, colptr, rowval, nzval)
         Ti = eltype(colptr)
         common = _common(Ti)
         commonref = Ref(common)
-        obj = new{eltype(nzval), Ti, typeof(common), typeof(commonref)}(common, commonref, C_NULL, C_NULL, n, colptr, rowval, nzval)
+        obj = new{eltype(nzval), Ti, typeof(common), typeof(commonref)}(
+            common, commonref, C_NULL, C_NULL, n, colptr, rowval, nzval, Inf
+        )
         function f(klu)
             _free_symbolic(klu)
             return _free_numeric(klu)
@@ -528,6 +533,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 end
             end
             K._numeric = num
+            K.rgrowth_pivoted = K.common.status == KLU_OK ? rgrowth(K) : Inf
             return K
         end
     end

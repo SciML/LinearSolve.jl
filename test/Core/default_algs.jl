@@ -975,3 +975,89 @@ end
             typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
     end
 end
+
+@testset "init does not factorize an adjoint or transpose (#1513)" begin
+    n = 50
+    dense_slots = (
+        :LUFactorization, :GenericLUFactorization, :RFLUFactorization,
+        :QRFactorization, :QRFactorizationPivoted, :CholeskyFactorization,
+    )
+    for T in (Float64, ComplexF64), wrap in (transpose, adjoint)
+        M = rand(T, n, n)
+        W = wrap(M' * M + n * I)
+        b = rand(T, n)
+        cacheval = init(LinearProblem(W, b)).cacheval
+        for slot in dense_slots
+            @test Base.summarysize(getfield(cacheval, slot)) < sizeof(T) * n^2
+        end
+        for alg in (
+                nothing, LUFactorization(), GenericLUFactorization(),
+                QRFactorization(), QRFactorization(false), QRFactorization(ColumnNorm()),
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization),
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.GenericLUFactorization),
+            )
+            sol = solve(LinearProblem(W, b), alg)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol.u ≈ Matrix(W) \ b
+        end
+    end
+
+    S = sprand(n, n, 0.1) + n * I
+    b = rand(n)
+    for wrap in (transpose, adjoint)
+        prob = LinearProblem(wrap(S), b)
+        @test size(init(prob, LUFactorization()).cacheval) == (1, 1)
+        @test size(init(prob, RFLUFactorization()).cacheval[1]) == (1, 1)
+        @test size(init(prob, CholeskyFactorization()).cacheval) == (1, 1)
+    end
+end
+
+@testset "dense adjoint and transpose default to a factorization (#1513)" begin
+    Choice = LinearSolve.DefaultAlgorithmChoice
+    for T in (Float32, Float64, ComplexF64, BigFloat), wrap in (transpose, adjoint),
+            n in (5, 50)
+
+        W = wrap(rand(T, n, n) + n * I)
+        b = rand(T, n)
+        cache = init(LinearProblem(W, b))
+        @test cache.alg.alg === Choice.LUFactorization
+        @test solve!(cache).u ≈ Matrix(W) \ b
+        @test cache.A == W
+        cache.b = 2b
+        @test solve!(cache).u ≈ Matrix(W) \ 2b
+        W2 = wrap(rand(T, n, n) + n * I)
+        reinit!(cache; A = W2)
+        @test solve!(cache).u ≈ Matrix(W2) \ 2b
+    end
+
+    for wrap in (transpose, adjoint)
+        # singular, so LU falls back to the pivoted QR minimum-norm solution
+        for alg in (nothing, LinearSolve.DefaultLinearSolver(Choice.LUFactorization))
+            cache = init(LinearProblem(wrap(ones(6, 6)), ones(6)), alg)
+            for _ in 1:2
+                sol = solve!(cache)
+                @test SciMLBase.successful_retcode(sol)
+                @test sol.u ≈ fill(1 / 6, 6)
+            end
+        end
+
+        for condition in (
+                OperatorCondition.VeryIllConditioned,
+                OperatorCondition.SuperIllConditioned,
+            )
+            assumptions = OperatorAssumptions(true; condition)
+            cache = init(LinearProblem(wrap(rand(5, 5) + I), rand(5)); assumptions)
+            @test cache.alg.alg === Choice.KrylovJL_GMRES
+        end
+
+        for (m, n) in ((30, 20), (20, 30)), T in (Float64, ComplexF64)
+            W = wrap(rand(T, n, m))
+            b = rand(T, m)
+            @test solve(LinearProblem(W, b)).u ≈ Matrix(W) \ b
+        end
+
+        # rank-deficient and tall: both columns are `v`
+        v = [1.0, 2.0, 3.0, 4.0]
+        @test solve(LinearProblem(wrap([v'; v']), v)).u ≈ [0.5, 0.5]
+    end
+end

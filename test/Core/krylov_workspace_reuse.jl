@@ -318,6 +318,19 @@ end
 end
 
 
+@testset "KrylovJL diom! on dense and sparse A" begin
+    A = Matrix(Tridiagonal(fill(-1.0, 29), fill(4.0, 30), fill(-1.5, 29)))
+    b = collect(1.0:30)
+    for M in (A, sparse(A))
+        cache = init(LinearProblem(M, b), KrylovJL(KrylovAlg = Krylov.diom!); reltol = 1.0e-10)
+        @test solve!(cache).u ≈ A \ b
+        cache.A = 2M
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ (2A) \ b
+    end
+end
+
 @testset "KrylovJL rectangular partitioned storage" begin
     rng = MersenneTwister(1378)
     A = randn(rng, 6, 3)

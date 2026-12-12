@@ -2,6 +2,7 @@ using ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
+using StableRNGs
 using SciMLLogging: None
 import ChainRulesCore as CRC
 
@@ -396,6 +397,311 @@ end
     fd_jac_A = FiniteDiff.finite_difference_jacobian(fA_closure, A) |> vec
     A_grad = en_jac[2] |> vec
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
+end
+
+# Cotangent of `A` for `x = pinv(A) * b` and output cotangent `g`, from the SVD
+# pseudoinverse, for a direction that keeps the rank of `A`.
+function pinv_solution_cotangent(A, b, g)
+    P = pinv(A)
+    x = P * b
+    λ = P' * g
+    return -λ * x' + (b - A * x) * (P * λ)' + (P' * x) * (g - P * (A * g))'
+end
+
+# `solve(prob)` goes through a different rule, so it serves as the reference for `db`.
+@testset "solve! after the default LU falls back to QR (n = $n)" for n in (4, 8, 50)
+    rng = StableRNG(n)
+    if n == 4
+        Asing = [1.0 2 3 4; 1 2 3 4; 2 1 5 3; 7 1 1 2]
+    else
+        Asing = randn(rng, n, n) + 5I
+        Asing[:, 3] .= 0
+    end
+    c1 = Asing * randn(rng, n)
+    c2 = Asing * randn(rng, n)
+    w = randn(rng, n)
+
+    primal_cache = init(LinearProblem(copy(Asing), copy(c1)))
+    solve!(primal_cache)
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    relerr(x, ref) = norm(x - ref) / norm(ref)
+    function grad(loss, args...)
+        grad_cache = prepare_gradient_cache(loss, map(copy, args)...)
+        return Mooncake.value_and_gradient!!(grad_cache, loss, map(copy, args)...)[2][2:end]
+    end
+
+    once_cache(A, b) = dot(w, solve!(init(LinearProblem(A, b))).u)
+    once_solve(A, b) = dot(w, solve(LinearProblem(A, b)).u)
+    dA, db = grad(once_cache, Asing, c1)
+    _, db_ref = grad(once_solve, Asing, c1)
+    # `Asing` is rank-deficient, and the `solve(prob)` rule still gives `dA = -λ x'`
+    # without the minimum-norm terms, so `dA` is checked against the pseudoinverse.
+    @test relerr(dA, pinv_solution_cotangent(Asing, c1, w)) < 1.0e-10
+    @test relerr(db, db_ref) < 1.0e-10
+
+    # A second `solve!` on the same cache reuses the QR factorization.
+    function twice_cache(A, b1, b2)
+        cache = init(LinearProblem(A, b1))
+        s1 = copy(solve!(cache).u)
+        cache.b = b2
+        s2 = copy(solve!(cache).u)
+        return dot(w, s1 + s2)
+    end
+    twice_solve(A, b1, b2) = once_solve(A, b1) + once_solve(A, b2)
+    dA, db1, db2 = grad(twice_cache, Asing, c1, c2)
+    _, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
+    dA_ref = pinv_solution_cotangent(Asing, c1, w) + pinv_solution_cotangent(Asing, c2, w)
+    @test relerr(dA, dA_ref) < 1.0e-10
+    @test relerr(db1, db1_ref) < 1.0e-10
+    @test relerr(db2, db2_ref) < 1.0e-10
+end
+
+@testset "Matrix gradient after QR fallback: A = [1 t; 0 0] (t = $t)" for t in (0.0, 0.5)
+    b = [1.0, 0.0]
+    Aof(t) = [1.0 t; 0.0 0.0]
+    primal_cache = init(LinearProblem(Aof(t), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    via_cache(t) = solve!(init(LinearProblem(Aof(t), copy(b)); verbose = false)).u[2]
+    via_solve(t) = solve(LinearProblem(Aof(t), copy(b)); verbose = false).u[2]
+    exact = (1 - t^2) / (1 + t^2)^2
+    h = 1.0e-6
+    central = (via_solve(t + h) - via_solve(t - h)) / 2h
+    grad_cache = prepare_gradient_cache(via_cache, t)
+    val, (_, dt) = Mooncake.value_and_gradient!!(grad_cache, via_cache, t)
+    @test via_solve(t) ≈ t / (1 + t^2)
+    @test val ≈ t / (1 + t^2)
+    @test central ≈ exact rtol = 1.0e-8
+    @test dt ≈ exact rtol = 1.0e-12
+end
+
+# From #1495: `A` has rank 1 for every `t`, and `b` is in its range.
+@testset "Matrix gradient after QR fallback: rank-1 A from #1495" begin
+    u = [1.0, 2, 3, 4]
+    w = [2.0, -1, 0, 0]
+    Aof(t) = u * [t, 2, 3, 4]'
+    dAdt = u * [1.0, 0, 0, 0]'
+    via_cache(A) = dot(w, solve!(init(LinearProblem(A, copy(u)); verbose = false)).u)
+    via_solve(A) = dot(w, solve(LinearProblem(A, copy(u)); verbose = false).u)
+    primal_cache = init(LinearProblem(Aof(1.0), copy(u)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    h = 1.0e-5
+    central = (via_solve(Aof(1 + h)) - via_solve(Aof(1 - h))) / 2h
+    grad_cache = prepare_gradient_cache(via_cache, Aof(1.0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, via_cache, Aof(1.0))
+    @test central ≈ 1 / 15 rtol = 1.0e-8
+    @test dot(dA, dAdt) ≈ 1 / 15 rtol = 1.0e-12
+    @test dA ≈ pinv_solution_cotangent(Aof(1.0), u, w) rtol = 1.0e-12
+end
+
+# `b` is outside the range of `A` and `w` has a component in its null space, so all three
+# terms of the cotangent contribute. `A(t)` has rank 3 for every `t`.
+@testset "Matrix gradient after QR fallback: inconsistent b ($T)" for T in (Float64, ComplexF64)
+    rng = StableRNG(3)
+    A0 = zeros(T, 4, 4)
+    A0[1:3, 1:3] = randn(rng, T, 3, 3)
+    X = randn(rng, T, 4, 4)
+    Y = randn(rng, T, 4, 4)
+    Aof(t) = (I + t * X) * A0 * (I + t * Y)
+    dAdt = X * A0 + A0 * Y
+    b = randn(rng, T, 4)
+    w = randn(rng, T, 4)
+    loss(A) = real(dot(w, solve!(init(LinearProblem(A, copy(b)); verbose = false)).u))
+
+    primal_cache = init(LinearProblem(copy(A0), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    @test norm(b - A0 * primal_cache.u) > 0.1
+
+    h = 1.0e-5
+    pinv_loss(t) = real(dot(w, pinv(Aof(t)) * b))
+    central = (pinv_loss(h) - pinv_loss(-h)) / 2h
+    dA_ref = pinv_solution_cotangent(A0, b, w)
+    grad_cache = prepare_gradient_cache(loss, copy(A0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A0))
+    @test real(dot(dA_ref, dAdt)) ≈ central rtol = 1.0e-7
+    @test real(dot(dA, dAdt)) ≈ central rtol = 1.0e-7
+    @test dA ≈ dA_ref rtol = 1.0e-12
+end
+
+# `P λ` and `P' x` overflow for this tiny scale, while the residual and null-space parts they
+# multiply are zero or of order `TINY`, and the exact cotangents are finite.
+const TINY = 1.0e-155
+@testset "Matrix gradient after QR fallback: tiny A (A = $A, b = $b)" for (A, b, dA_exact) in (
+        ([TINY 0.0; 0.0 0.0], [TINY, 0.0], [-1 / TINY 0.0; 0.0 0.0]),
+        ([TINY 0.0; 0.0 0.0], [TINY, TINY], [-1 / TINY 0.0; 1 / TINY 0.0]),
+        ([TINY TINY; 0.0 0.0], [TINY, 0.0], [0.0 -1 / (2TINY); 0.0 0.0]),
+    )
+    loss(A) = solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    grad_cache = prepare_gradient_cache(loss, copy(A))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+    @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
+end
+
+# Here `P λ` is finite and the residual is large, so moving its norm inside would overflow
+# `λ`; the exact cotangent is `r (P λ)' = [0 0; 1e300 0]`.
+@testset "Matrix gradient after QR fallback: large residual" begin
+    A = [1.0e100 0.0; 0.0 0.0]
+    b = [0.0, 1.0e200]
+    loss(A) = 1.0e300 * solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    grad_cache = prepare_gradient_cache(loss, copy(A))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+    dA_exact = [0.0 0.0; 1.0e300 0.0]
+    @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
+end
+
+# A solve outside AD falls back and leaves the QR factors in `cache.A`; a later `solve!`
+# on that cache reuses them, so its pullback must use the matrix that was factorized.
+@testset "Matrix gradient after QR fallback: cache solved before differentiation" begin
+    A = [1.0 0.0; 1.0 0.0]
+    b = [2.0, 0.0]
+    cache = init(LinearProblem(copy(A), [1.0, 0.0]); verbose = false)
+    solve!(cache)
+    @test cache.cacheval.fell_back_to_qr
+    @test cache.A != A
+    loss(cache, b) = (cache.b = b; sum(solve!(cache).u))
+    grad_cache = prepare_gradient_cache(loss, cache, copy(b))
+    _, (_, dcache, db) = Mooncake.value_and_gradient!!(grad_cache, loss, cache, copy(b))
+    @test db ≈ pinv(A)' * ones(2)
+    @test dcache.fields.A ≈ pinv_solution_cotangent(A, b, ones(2))
+end
+
+# Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where
+# QR does not, and this full-rank matrix (condition number 2e9) reaches the QR
+# fallback. Its cotangent is `-λ x'` alone.
+@testset "Matrix gradient after QR fallback: full-rank ill-conditioned A" begin
+    n = 60
+    A = Matrix{Float64}(I, n, n)
+    for i in 1:n, j in 1:(i - 1)
+        A[i, j] = -0.9
+    end
+    A[:, n] .= 1.0e-8
+    b = 1.0e295 * sin.(1:n)
+    w = 1.0e-10 * cos.(1:n)
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    loss(A, b) = dot(w, solve!(init(LinearProblem(A, b); verbose = false)).u)
+    grad_cache = prepare_gradient_cache(loss, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A), copy(b))
+    λ = big.(A)' \ big.(w)
+    dA_ref = -λ * (big.(A) \ big.(b))'
+    @test norm(dA - dA_ref) / norm(dA_ref) < 1.0e-12
+    @test norm(db - λ) / norm(λ) < 1.0e-12
+end
+
+# The second right-hand side overflows, so it falls back to QR after the first solve used LU.
+@testset "LU solve followed by a QR fallback on the same cache" begin
+    A = [1.0 0.0; 0.0 1.0e-20]
+    b1 = [1.0, 0.0]
+    b2 = [0.0, 1.0e300]
+    function lu_then_qr(b1, b2)
+        cache = init(LinearProblem(copy(A), b1))
+        s1 = sum(solve!(cache).u)
+        cache.b = b2
+        solve!(cache)
+        return s1
+    end
+    grad_cache = prepare_gradient_cache(lu_then_qr, copy(b1), copy(b2))
+    _, (_, db1, _) = Mooncake.value_and_gradient!!(grad_cache, lu_then_qr, copy(b1), copy(b2))
+    @test db1 ≈ [1.0, 1.0e20]
+end
+
+# A fresh LU of the backed-up matrix for the first pullback hits a zero pivot here,
+# while the first solve's own LU factors solve the adjoint. The exact `db1` is [1, 0, 0].
+@testset "LU solve followed by a QR fallback on the same cache (Float16)" begin
+    A = Float16[-4 -5.99609375 10; 7 1 -27; 6 2 -22]
+    b1 = A[:, 1]
+    b2 = Float16[0, 7, -5]
+    w = A[1, :]
+
+    primal_cache = init(LinearProblem(copy(A), copy(b1)); verbose = false)
+    sol1 = solve!(primal_cache)
+    @test LinearSolve.SciMLBase.successful_retcode(sol1)
+    @test !primal_cache.cacheval.fell_back_to_qr
+    primal_cache.b = copy(b2)
+    sol2 = solve!(primal_cache)
+    @test LinearSolve.SciMLBase.successful_retcode(sol2)
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    function lu_then_qr(b1, b2)
+        cache = init(LinearProblem(copy(A), b1); verbose = false)
+        y1 = dot(w, solve!(cache).u)
+        cache.b = b2
+        solve!(cache)
+        return y1
+    end
+    grad_cache = prepare_gradient_cache(lu_then_qr, copy(b1), copy(b2))
+    _, (_, db1, db2) = Mooncake.value_and_gradient!!(grad_cache, lu_then_qr, copy(b1), copy(b2))
+    once_solve(b) = dot(w, solve(LinearProblem(copy(A), b); verbose = false).u)
+    ref_cache = prepare_gradient_cache(once_solve, copy(b1))
+    _, (_, db1_ref) = Mooncake.value_and_gradient!!(ref_cache, once_solve, copy(b1))
+    @test all(isfinite, db1)
+    @test db1 == db1_ref
+    @test norm(db1 - Float16[1, 0, 0], Inf) <= 4 * eps(Float16)
+    @test iszero(db2)
+end
+
+# These factorize into `cache.A`, which the rule replaces after the forward solve.
+@testset "Second solve! reuses factors held in cache.A ($(nameof(typeof(alg))))" for alg in (
+        GenericLUFactorization(), QRFactorization(),
+    )
+    rng = StableRNG(4)
+    Ains = randn(rng, 4, 4) + 4I
+    c1 = randn(rng, 4)
+    c2 = randn(rng, 4)
+    primal_cache = init(LinearProblem(copy(Ains), copy(c1)), alg)
+    solve!(primal_cache)
+    @test primal_cache.A != Ains
+
+    function twice_factored(A, b1, b2)
+        cache = init(LinearProblem(A, b1), alg)
+        s1 = copy(solve!(cache).u)
+        cache.b = b2
+        s2 = copy(solve!(cache).u)
+        return sum(s1 + s2)
+    end
+    grad_cache = prepare_gradient_cache(twice_factored, copy(Ains), copy(c1), copy(c2))
+    _, (_, dA, db1, db2) = Mooncake.value_and_gradient!!(
+        grad_cache, twice_factored, copy(Ains), copy(c1), copy(c2)
+    )
+    λ = Ains' \ ones(4)
+    @test dA ≈ -λ * (Ains \ (c1 + c2))'
+    @test db1 ≈ λ
+    @test db2 ≈ λ
+end
+
+mutable struct CopiesToMatrix <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::CopiesToMatrix) = size(A.data)
+Base.getindex(A::CopiesToMatrix, i::Int, j::Int) = A.data[i, j]
+Base.copy(A::CopiesToMatrix) = copy(A.data)
+Base.convert(::Type{CopiesToMatrix}, A::Matrix{Float64}) = CopiesToMatrix(A)
+
+# `init` is outside the differentiated function: its pullback does not support this matrix type.
+# At `t = 0` the cotangent of `u` is zero and the derivative in `t` is the forward result.
+@testset "solve! rule converts the saved copy back to the type of cache.A" begin
+    M = [4.0 1.0; 1.0 3.0]
+    c = [1.0, 2.0]
+    w = [2.0, -1.0]
+    krylov_cache = init(LinearProblem(CopiesToMatrix(M), c), KrylovJL_GMRES())
+    loss(t) = t * dot(w, solve!(krylov_cache).u)
+    grad_cache = prepare_gradient_cache(loss, 0.0)
+    _, (_, dt) = Mooncake.value_and_gradient!!(grad_cache, loss, 0.0)
+    @test krylov_cache.A isa CopiesToMatrix
+    @test dt ≈ dot(w, M \ c)
 end
 
 @testset "init keeps its keyword arguments" begin

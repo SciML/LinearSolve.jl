@@ -1330,6 +1330,67 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
     return adjoint(F) \ dy
 end
 
+# The rank at which `F \ b` truncates: `ldiv!(::QRPivoted, B)` passes this `rcond`.
+# The generic (non-BLAS) solve does not truncate.
+function _qr_solve_rank(F::LinearAlgebra.QRPivoted{T, <:StridedMatrix}) where {T <: LinearAlgebra.BlasFloat}
+    m, n = size(F)
+    return LinearAlgebra.ldiv!(F, zeros(T, max(m, n), 1), min(m, n) * eps(real(T)))[2]
+end
+_qr_solve_rank(F) = min(size(F)...)
+
+"""
+    _qr_fallback_pullback(A, b, x, dy)
+
+Cotangents `(∂A, ∂b)` of a solve that took the dense QR fallback, for the forward
+matrix `A`, right-hand side `b`, solution `x` and solution cotangent `dy`, or
+`nothing` when `A` is square and the fallback's QR found it of full rank: then
+`-λ x'`, with `λ` from `_qr_fallback_adjoint_eval`, is the whole cotangent.
+
+Otherwise the fallback returned `x = P b`, with `P` the pseudoinverse of `A`
+truncated at the rank `r` its column-pivoted QR detects, and `-λ x'` alone misses
+how the range and row space of `A` turn with it. Along directions that keep the
+rank, the derivative of `P` gives, with `λ = P' dy`,
+
+    ∂A = -λ x' + (b - A x) (P λ)' + (P' x) ((I - P A) dy)'
+
+`P` and `P'` are applied through `A ≈ U C V'`, from the same pivoted QR and rank as
+the forward solve, so both truncate at `r`: `U` holds the first `r` columns of its
+`Q`, and `V`, `C` come from a QR of the first `r` rows of its `R`. With `A` this
+rank-`r` matrix, `b - A x = b - U U' b` and `I - P A = I - V V'`. The rank is
+taken as fixed: for a full-rank `A` that the QR truncates numerically, the
+dependence of the kept factors on the discarded part is not included.
+"""
+function _qr_fallback_pullback(A, b, x, dy)
+    F = qr(Matrix(A), ColumnNorm())
+    m, n = size(F)
+    r = _qr_solve_rank(F)
+    r == m == n && return nothing
+    T = eltype(F)
+    r == 0 && return zeros(T, m, n), zero(b)
+    U = F.Q * Matrix{T}(I, m, r)
+    G = qr(F.R[1:r, :]')
+    V = similar(U, n, r)
+    V[F.p, :] = G.Q * Matrix{T}(I, n, r)
+    C = UpperTriangular(G.R)'
+    P(v) = V * (C \ (U' * v))
+    Pt(v) = U * (C' \ (V' * v))
+    λ = Pt(dy)
+    ∂A = -λ * x'
+    # `P λ` and `P' x` can overflow where their products with a small residual or
+    # null-space part do not; only then is the norm of that part moved inside.
+    r = b - U * (U' * b)
+    if !iszero(r)
+        w = P(λ)
+        ∂A += all(isfinite, w) ? r * w' : (r / norm(r)) * P(λ * norm(r))'
+    end
+    g_null = dy - V * (V' * dy)
+    if !iszero(g_null)
+        w = Pt(x)
+        ∂A += all(isfinite, w) ? w * g_null' : Pt(x * norm(g_null)) * (g_null / norm(g_null))'
+    end
+    return ∂A, λ
+end
+
 """
 ```
 elseif DefaultAlgorithmChoice.LUFactorization === cache.alg
@@ -1338,8 +1399,16 @@ else
     ...
 end
 ```
+
+`fell_back_to_qr` selects the `_qr_fallback_adjoint_eval` route. It defaults to
+the cache's current state; a reverse rule passes the route its own forward solve took,
+because a later solve on the same matrix can fall back to QR after this one used LU.
 """
-@generated function defaultalg_adjoint_eval(cache::LinearCache, dy)
+@generated function defaultalg_adjoint_eval(
+        cache::LinearCache, dy,
+        fell_back_to_qr::Bool = cache.cacheval isa DefaultLinearSolverInit &&
+            cache.cacheval.fell_back_to_qr && !cache.isfresh
+    )
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
         newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
@@ -1409,8 +1478,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
-        if cache.cacheval isa DefaultLinearSolverInit &&
-                cache.cacheval.fell_back_to_qr && !cache.isfresh
+        if fell_back_to_qr
             _qr_fallback_adjoint_eval(cache, dy)
         else
             $alg_dispatch

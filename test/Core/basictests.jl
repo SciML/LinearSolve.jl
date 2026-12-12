@@ -1118,6 +1118,19 @@ end
                 @test solve(prob5, KrylovKitJL_GMRES()).retcode == ReturnCode.Success
             end
 
+            @testset "SciMLOperators" begin
+                A = Matrix(Tridiagonal(fill(-1.0, 9), fill(4.0, 10), fill(-1.0, 9)))
+                b = collect(1.0:10)
+                fop = FunctionOperator(
+                    (v, u, p, t) -> A * v, zeros(10), zeros(10); isinplace = false
+                )
+                for op in (MatrixOperator(A), fop), alg in (KrylovKitJL_CG(), KrylovKitJL_GMRES())
+                    sol = solve(LinearProblem(op, b), alg)
+                    @test sol.retcode == ReturnCode.Success
+                    @test A * sol.u ≈ b
+                end
+            end
+
             @testset "no preconditioner warning without Pl/Pr (#1318)" begin
                 # The defaults are `IdentityOperator`, not `UniformScaling`, so
                 # this warned on every plain solve.

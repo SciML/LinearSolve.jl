@@ -168,8 +168,9 @@ function SciMLBase.init(
         end
     end
 
+    # HYPRE never overwrites `A` and uses it as given, as other iterative solvers do.
     if isnothing(aliases.alias_A)
-        alias_A = false
+        alias_A = true
     else
         alias_A = aliases.alias_A
     end

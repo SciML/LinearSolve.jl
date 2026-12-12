@@ -306,6 +306,9 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     alias_A::Bool
     generic_factorization_invalid::Bool
     generic_factorization_work::Union{Nothing, TA}
+    # Temporary shaped like `b`, `nothing` until a `solve!` method first needs one.
+    # Its contents are undefined between solves.
+    scratch::Union{Nothing, Tb}
 end
 
 # `@inline` is load-bearing: `name` must constant-propagate into the body so the
@@ -345,6 +348,10 @@ end
     elseif name === :b
         # In case there is something that needs to be done when b is updated
         update_cacheval!(cache, :b, x)
+        # Released here: a solve may return before it next checks the shape
+        if cache.scratch !== nothing && axes(cache.scratch) != axes(x)
+            setfield!(cache, :scratch, nothing)
+        end
     elseif name === :cacheval && cache.alg isa DefaultLinearSolver
         @assert cache.cacheval isa DefaultLinearSolverInit
         return __setfield!(cache.cacheval, cache.alg, x)
@@ -355,6 +362,10 @@ end
 
 function Base.resize!(cache::LinearCache, i::Int)
     resize_cacheval!(cache, cache.cacheval, i)
+    # `b` and `u` may have been resized in place, bypassing the release in `setproperty!`
+    if cache.scratch !== nothing && length(cache.scratch) != i
+        setfield!(cache, :scratch, nothing)
+    end
     setfield!(cache, :isfresh, true)
     return cache
 end
@@ -934,7 +945,7 @@ function _build_linear_cache(
         typeof(sensealg), typeof(sparse_reduction),
     }(
         A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A
+        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A, nothing
     )
 end
 

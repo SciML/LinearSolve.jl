@@ -27,7 +27,7 @@
 
 module SupernodalLU
 
-using SparseArrays: SparseMatrixCSC, sparse, getcolptr, rowvals, nonzeros, nnz
+using SparseArrays: SparseMatrixCSC, sparse, getcolptr, rowvals, nonzeros, nnz, nzrange
 using LinearAlgebra: LinearAlgebra, SingularException, UpperTriangular,
     UnitLowerTriangular, ldiv!, rdiv!, mul!, norm, BLAS
 using Base: require_one_based_indexing

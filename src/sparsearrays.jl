@@ -22,7 +22,7 @@ using ArrayInterface: ArrayInterface
 using LinearAlgebra: LinearAlgebra, I, Hermitian, Symmetric, cholesky, ldiv!, lu, lu!
 using SparseArrays: SparseArrays, AbstractSparseArray, AbstractSparseMatrixCSC,
     SparseMatrixCSC,
-    nonzeros, rowvals, getcolptr, sparse, sprand, dropzeros!, nnz
+    nonzeros, rowvals, getcolptr, sparse, sprand, dropzeros!, nnz, nzrange
 using SciMLLogging: @SciMLMessage
 using SpecializedDeepcopy: specialized_deepcopy
 
@@ -911,8 +911,11 @@ end
 function LinearSolve.pattern_changed(
         F::SNLU.SupernodalLUFactor, A::SparseArrays.AbstractSparseMatrixCSC
     )
-    Aold = F.A
-    return getcolptr(Aold) != getcolptr(A) || rowvals(Aold) != rowvals(A)
+    size(A) == size(F) || return true
+    for j in axes(A, 2)
+        F.Acolptr[j] == first(nzrange(A, j)) || return true
+    end
+    return F.Acolptr[end] != nnz(A) + 1 || F.Arowval != rowvals(A)
 end
 
 function _snlu_residual!(F, y, b)
@@ -958,7 +961,7 @@ function SciMLBase.solve!(
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
         if alg.reuse_symbolic && size(cacheval) == size(As) &&
-                nnz(cacheval.A) == nnz(As) &&
+                length(cacheval.Vpos) == nnz(As) &&
                 !(alg.check_pattern && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)

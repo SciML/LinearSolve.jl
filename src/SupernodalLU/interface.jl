@@ -186,9 +186,15 @@ function _snlu_assemble(
     ) where {Tv, Ti <: Integer}
     n = sym.n
     bcaches, bcacheidx = _dense_block_caches(Tv, sym, dense_alg, dense_threshold)
+    Acolptr = Vector{Ti}(undef, n + 1)
+    for j in 1:n
+        Acolptr[j] = first(nzrange(A, j))
+    end
+    Acolptr[end] = nnz(A) + 1
     F = SupernodalLUFactor{Tv, Ti}(
         sym, W, Z, collect(1:n), collect(1:n), rowsfac, 0, NaN, eps_pivot,
-        A, Vector{Tv}(undef, n), Vector{Tv}(undef, 64),
+        A, Acolptr, copy(rowvals(A)),
+        Vector{Tv}(undef, n), Vector{Tv}(undef, 64),
         ms === nothing ? collect(1:n) : ms.rowperm,
         ms === nothing ? ones(n) : ms.r,
         ms === nothing ? ones(n) : ms.c,

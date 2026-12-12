@@ -1040,6 +1040,19 @@ solution is written into `cache.u` as usual.
 end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
+    if _is_direct_ldiv(cache.alg)
+        # `DirectLdiv!` holds no factorization to reuse, so there is no forward solve to
+        # prepare: solve with `adjoint(A)` directly and report a singular one.
+        if _direct_adjoint_ldiv!(cache.u, cache.A, cache.b) !== nothing
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            return SciMLBase.build_linear_solution(
+                cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Failure
+            )
+        end
+        return SciMLBase.build_linear_solution(
+            cache.alg, cache.u, nothing, cache; retcode = ReturnCode.Success
+        )
+    end
     alg = cache.alg
     if cache.isfresh
         setup = solve!(cache, alg, args...; kwargs...)

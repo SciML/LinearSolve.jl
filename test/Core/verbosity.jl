@@ -527,3 +527,25 @@ end
         )
     end
 end
+
+@testset "Bool verbose" begin
+    n = 8
+    A = Matrix(SymTridiagonal(fill(4.0, n), fill(-1.0, n - 1)))
+    prob = LinearProblem(A, ones(n))
+    init_false(prob, alg) = init(prob, alg; verbose = false)
+    init_true(prob, alg) = init(prob, alg; verbose = true)
+    init_flag(prob, alg, flag) = init(prob, alg; verbose = flag)
+
+    rt = only(Base.return_types(init_flag, (typeof(prob), typeof(LUFactorization()), Bool)))
+    @test all(isconcretetype, Base.uniontypes(rt)) && length(Base.uniontypes(rt)) == 2
+    @test init_false(prob, LUFactorization()).verbose isa LinearVerbosity
+    @test typeof(init_false(prob, LUFactorization()).verbose) !==
+        typeof(init_true(prob, LUFactorization()).verbose)
+
+    alg = IterativeSolversJL_CG()
+    Pr = Diagonal(fill(0.5, n))
+    @test_logs (:warn, r"doesn't support right preconditioning") match_mode = :any solve(
+        prob, alg; Pr, verbose = true
+    )
+    @test_logs min_level = SciMLLogging.Logging.Warn solve(prob, alg; Pr, verbose = false)
+end

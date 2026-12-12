@@ -6,6 +6,27 @@ import CliqueTrees
 
 struct UnregisteredFactorization <: LinearSolve.AbstractFactorization end
 
+struct UpperTriangularOnlySolver <: LinearSolve.SciMLLinearSolveAlgorithm end
+
+LinearSolve.needs_concrete_A(::UpperTriangularOnlySolver) = true
+
+function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::UpperTriangularOnlySolver; kwargs...)
+    retcode = if istriu(cache.A)
+        ldiv!(cache.u, UpperTriangular(cache.A), cache.b)
+        ReturnCode.Success
+    else
+        ReturnCode.Failure
+    end
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
+end
+
+struct UpperTriangularOnlyFactors{T}
+    A::T
+end
+
+LinearAlgebra.issuccess(F::UpperTriangularOnlyFactors) = istriu(F.A)
+LinearAlgebra.ldiv!(u, F::UpperTriangularOnlyFactors, b) = ldiv!(u, UpperTriangular(F.A), b)
+
 function factorization_leaf_types(T)
     children = subtypes(T)
     isempty(children) && return Any[T]
@@ -20,6 +41,43 @@ Random.seed!(1234)
 n = 4
 A = rand(n, n);
 b1 = rand(n);
+
+@testset "Adjoint setup failure and recovery" begin
+    for (alg, bad) in (
+            (GenericFactorization(lu), ones(2, 2)),
+            (LUFactorization(), [NaN 1.0; 1.0 3.0]),
+            (
+                LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization),
+                [NaN 1.0; 1.0 3.0],
+            ),
+        )
+        cache = init(LinearProblem([2.0 1.0; 1.0 3.0], [1.0, 2.0]), alg)
+        @test solve!(cache).retcode == ReturnCode.Success
+        cache.A = bad
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        cache.A = [4.0 2.0; 1.0 3.0]
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.1, 0.6]
+    end
+end
+
+@testset "Explicit adjoint solve return codes" begin
+    A = [2.0 0.0; 1.0 3.0]
+    b = [4.0, 3.0]
+    @testset "$alg" for alg in (
+            UpperTriangularOnlySolver(), GenericFactorization(UpperTriangularOnlyFactors),
+        )
+        cache = init(LinearProblem(A, b), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test A' * sol.u ≈ b
+
+        cache.A = Matrix(A')
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+    end
+end
 
 @testset "Adjoint factorization cache dispatch follows the solver" begin
     factorization = lu(copy(A))
@@ -507,5 +565,97 @@ end
             @test cvec == cvec_original
             @test solve!(cache).u ≈ A \ cvec_original rtol = rtol
         end
+    end
+end
+
+@testset "adjoint after the default's LU-to-QR fallback (#1367)" begin
+    # On a singular `A` the default falls back to column-pivoted QR and returns
+    # `pinv(A) * b`; the adjoint solve cannot go through the failed LU slot —
+    # its factors no longer match `A` — so the gradient must be `pinv(A)' * ∂u`.
+    rng = MersenneTwister(4)
+    A = randn(rng, 6, 6)
+    A[:, 3] .= 0
+    b = A * randn(rng, 6)
+
+    cache = init(LinearProblem(copy(A), copy(b)))
+    sol = solve!(cache)
+    @test cache.cacheval.fell_back_to_qr
+    @test sol.u ≈ pinv(A) * b
+
+    db, = Zygote.gradient(y -> sum(solve(LinearProblem(copy(A), y)).u), b)
+    @test all(isfinite, db)
+    @test db ≈ pinv(A)' * ones(6)
+
+    # `solve!(cache; adjoint = true)` and the reverse-mode rules share `_adjoint_solve`.
+    @test solve!(cache; adjoint = true).u ≈ pinv(A)' * b
+
+    # The sparse LU -> column-pivoted sparse QR fallback returns a basic
+    # solution, whose consistent adjoint is `adjoint(F) \ dy` on the stored
+    # factorization.
+    As = sparse(A)
+    cache_sp = init(LinearProblem(copy(As), copy(b)))
+    sol_sp = solve!(cache_sp)
+    @test cache_sp.cacheval.fell_back_to_qr
+    F_sp = getfield(cache_sp.cacheval, :SparseColumnPivotedQRFactorization)
+    @test sol_sp.u ≈ F_sp \ b
+    @test LinearSolve._adjoint_solve(cache_sp, ones(6)) ≈ adjoint(F_sp) \ ones(6)
+
+    λ_batched = LinearSolve._adjoint_solve(cache_sp, ones(6, 2))
+    @test λ_batched[:, 1] ≈ adjoint(F_sp) \ ones(6)
+
+    db_sp, = Zygote.gradient(y -> sum(solve(LinearProblem(As, y)).u), b)
+    @test all(isfinite, db_sp)
+    @test db_sp ≈ adjoint(F_sp) \ ones(6)
+
+    # Stored-SPQR map whose basic variables differ from a fresh pivoted QR;
+    # the adjoint is checked against finite differences of the forward solve.
+    Abig = spdiagm(0 => ones(1001))
+    Abig[1:6, 1:6] = sparse(
+        [
+            -2 0 0 0 0 -2; 0 -1 0 -2 2 -2; -2 1 0 0 0 0;
+            -1 0 0 -2 0 -1; 0 0 2 -2 0 0; -2 -1 -2 2 1 -4
+        ]
+    )
+    Abig[end, end] = 0
+    bbig = ones(1001)
+    cache_spqr = init(LinearProblem(copy(Abig), copy(bbig)))
+    solve!(cache_spqr)
+    @test cache_spqr.cacheval.fell_back_to_qr
+
+    for (k, idx) in ((2, (1, 3, 6)), (5, (1, 2, 3)))
+        fk(y) = solve(LinearProblem(Abig, y)).u[k]
+        dbk, = Zygote.gradient(fk, bbig)
+        for i in idx
+            ei = zeros(1001)
+            ei[i] = 1
+            fd = (fk(bbig .+ 1.0e-4 .* ei) - fk(bbig .- 1.0e-4 .* ei)) / 2.0e-4
+            @test dbk[i] ≈ fd atol = 1.0e-6
+        end
+        if Base.USE_GPL_LIBS
+            F = cache_spqr.cacheval.QRFactorizationPivoted
+            @test F isa SparseArrays.SPQR.QRSparse
+            for i in 1:6
+                ei = zeros(1001)
+                ei[i] = 1
+                @test dbk[i] ≈ (F \ ei)[k]
+            end
+            @test iszero(dbk[7:end])
+        end
+    end
+end
+
+@static if VERSION < v"1.11"
+    @testset "adjoint after the default's QR fallback on a Tridiagonal" begin
+        # On Julia 1.10 the default factors a `Tridiagonal` with LU; on this singular
+        # system it fails and the default falls back to dense column-pivoted QR.
+        A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
+        cache = init(LinearProblem(copy(A), [1.0, 1.0, 1.0]))
+        @test solve!(cache).retcode == ReturnCode.Success
+        @test cache.cacheval.fell_back_to_qr
+        dy = [1.0, -2.0, 0.5]
+        cache.b = dy
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ pinv(Matrix(A))' * dy
     end
 end

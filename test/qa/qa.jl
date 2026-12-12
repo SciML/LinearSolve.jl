@@ -29,10 +29,10 @@ using AMDGPU, CUDSS, Metal, cuSOLVER
 #   julia >= 1.12 - LinearSolveParUExt (ParU_jll needs a newer SuiteSparse_jll than
 #                   the LTS stdlib ships, and QA also runs on lts)
 #   unresolvable  - LinearSolveCUSOLVERRFExt. CUSOLVERRF 0.2.6 pins CUDA to 5.7-5.11
-#                   while CUDSS 0.7 requires CUDACore 6, so the root [compat] entries
-#                   for the two cannot both be satisfied in one environment. CUDSS is
-#                   loaded here; adding CUSOLVERRF back needs that conflict resolved
-#                   upstream first.
+#                   while CUDSS 0.7 and 0.8 require CUDACore 6, so the root
+#                   [compat] entries for the two cannot both be satisfied in
+#                   one environment. CUDSS is loaded here; adding CUSOLVERRF
+#                   back needs that conflict resolved upstream first.
 loaded_extensions = (
     :LinearSolveAMDGPUExt, :LinearSolveAlgebraicMultigridExt,
     :LinearSolveArnoldiMethodExt, :LinearSolveArpackExt, :LinearSolveBLISExt,
@@ -145,9 +145,9 @@ linearsolve_internal_accesses = (
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,
     :_custom_can_reuse_adjoint_factorization, Symbol("_direct_lu_factorize!"),
-    Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv,
-    :_init_cacheval,
-    :_isidentity_struct, Symbol("_ldiv!"), :_select_eigenpairs, :_sym_givens,
+    Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv, :_gmres_blocksize,
+    :_has_ldiv, :_init_cacheval,
+    :_isidentity_struct, Symbol("_ldiv!"), :_select_eigenpairs, Symbol("_solve_default!"), :_sym_givens,
     :cudss_loaded, :default_alias_A, :default_num_eigenpairs, :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
     :handle_sparsematrixcsc_lu, :init_cacheval, :init_sparse_reduction, :is_cusparse,
@@ -172,7 +172,7 @@ linearsolve_internal_accesses = (
 external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
-    :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
     # LinearAlgebra (+ .BLAS / .LAPACK)
     :AdjointFactorization, :BlasFloat, :BlasInt, :PivotingStrategy, :QRCompactWY,
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),
@@ -195,8 +195,8 @@ external_internal_accesses = (
     Symbol("gmres_iterable!"), Symbol("idrs_iterable!"), Symbol("init!"),
     Symbol("init_residual!"), Symbol("minres_iterable!"),
     # Krylov / Mooncake / EnumX / PureKLU / MKL_jll / OpenBLAS_jll
-    Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
-    :symbol_map, :KLU_OK, :is_available,
+    :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
+    :symbol_map, :KLU_OK, :KLU_SINGULAR, :is_available,
     # Reactant has no public callback or non-wrapper registration API; these hooks
     # preserve the solve as one operation and let it traverse LinearSolution.
     Symbol("@reactant_overlay"), :Ops, :_parent_type, :julia_callback,

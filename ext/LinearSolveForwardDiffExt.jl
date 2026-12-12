@@ -5,7 +5,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, __init, LinearVerbosi
     OperatorAssumptions, PureKLUFactorization, SparspakFactorization, defaultalg,
     default_alias_A
 using ConcreteStructs: @concrete
-using LinearAlgebra: LinearAlgebra, mul!
+using LinearAlgebra: LinearAlgebra, ColumnNorm, Hermitian, QRPivoted, Symmetric, lmul!, mul!, qr
 using SparseArrays: SparseArrays, SparseMatrixCSC, nonzeros
 using ForwardDiff: ForwardDiff, Dual, Partials
 using SciMLBase: SciMLBase, LinearAliasSpecifier, LinearProblem, init, solve, solve!
@@ -78,23 +78,37 @@ const DualAbstractLinearProblem = Union{
     dual_linear_cache
 end
 
+# For a nested `DualLinearCache`, `lc.b` is only its dual array: `.=` into it leaves the
+# primal copy underneath and the partials holding the previous right hand side.
+function _fill_b!(lc, src)
+    lc.b .= src
+    lc isa DualLinearCache && setb!(lc, getfield(lc, :dual_b))
+    return nothing
+end
+
+# the rule of `rank(::QRPivoted)`, which Julia 1.10 does not have
+function _rank(F::QRPivoted)
+    R = F.factors
+    k = minimum(size(R))
+    k == 0 && return 0
+    tol = k * eps(real(eltype(R))) * abs(R[1, 1])
+    return something(findfirst(i -> abs(R[i, i]) <= tol, 1:k), k + 1) - 1
+end
+
 function linearsolve_forwarddiff_solve!(cache::DualLinearCache, alg, args...; kwargs...)
     # Check if A is square - if not, use the non-square system path
     A = cache.linear_cache.A
 
     if !issquare(A)
-        # For overdetermined systems, differentiate the normal equations: A'Ax = A'b
-        # Taking d/dθ of both sides:
-        # dA'/dθ · Ax + A' · dA/dθ · x + A'A · dx/dθ = dA'/dθ · b + A' · db/dθ
-        # Rearranging:
-        # A'A · dx/dθ = A' · db/dθ + dA'/dθ · (b  - Ax) - A' · dA/dθ · x
+        # The minimum-norm least-squares solution x = A⁺b of a non-square system moves by
+        # dx = A⁺(db - dA x + (Aᴴ)⁺ dAᴴ r) + (I - A⁺A) dAᴴ y, with r = b - Ax and y = (Aᴴ)⁺x.
 
         # Solve the primal problem first
         cache.dual_u0_cache .= cache.linear_cache.u
         sol = solve!(cache.linear_cache, alg, args...; kwargs...)
         cache.primal_u_cache .= cache.linear_cache.u
         cache.primal_b_cache .= cache.linear_cache.b
-        u = sol.u
+        u = cache.primal_u_cache
 
         # Get the partials and primal values
         # After solve!, cache.linear_cache.A may be modified by factorization,
@@ -102,9 +116,7 @@ function linearsolve_forwarddiff_solve!(cache::DualLinearCache, alg, args...; kw
         ∂_A = cache.partials_A
         ∂_b = cache.partials_b
         A = nodual_value(cache.dual_A)
-        A_adj = A'
         b = cache.primal_b_cache
-        residual = b - A * u  # residual r = b - Ax
 
         rhs_list = cache.rhs_list
 
@@ -120,30 +132,32 @@ function linearsolve_forwarddiff_solve!(cache::DualLinearCache, alg, args...; kw
         A_list = cache.partials_A_list
         b_list = cache.partials_b_list
 
-        # Compute RHS: A' · db/dθ + dA'/dθ · (b - Ax) - A' · dA/dθ · x
+        if !isnothing(A_list)
+            residual = b - A * u
+            # One pivoted QR of Aᴴ for all the solves with it and for the rank. `A' \` would build
+            # it on every call, and makes a non-strided `A` dense too.
+            F = qr(A isa StridedMatrix ? A' : Matrix(A'), ColumnNorm())
+            r = _rank(F)
+            y = r == size(A, 2) ? nothing : F \ u
+        end
         for i in eachindex(rhs_list)
-            if !isnothing(b_list)
-                # A' · db/dθ
-                rhs_list[i] .= A_adj * b_list[i]
-            else
-                fill!(rhs_list[i], 0)
-            end
-
+            z = isnothing(b_list) ? zero(b) : copy(b_list[i])
             if !isnothing(A_list)
-                # Add dA'/dθ · (b - Ax) = (dA/dθ)' · residual
-                rhs_list[i] .+= A_list[i]' * residual
-                # Subtract A' · dA/dθ · x
-                temp = A_list[i] * u
-                rhs_list[i] .-= A_adj * temp
+                z .+= F \ (A_list[i]' * residual)
+                mul!(z, A_list[i], u, -1, true)
+            end
+            _fill_b!(cache.linear_cache, z)
+            rhs_list[i] .= solve!(cache.linear_cache, alg, args...; kwargs...).u
+            if !isnothing(A_list) && y !== nothing
+                # The first r columns of F.Q span the row space of A, so zeroing those entries
+                # of F.Qᴴ dAᴴ y leaves its null-space part, where subtracting A⁺A dAᴴ y cancels.
+                w = lmul!(F.Q', A_list[i]' * y)
+                w[1:r] .= 0
+                rhs_list[i] .+= lmul!(F.Q, w)
             end
         end
 
-        for i in eachindex(rhs_list)
-            cache.linear_cache.b .= A_adj \ rhs_list[i]
-            rhs_list[i] .= solve!(cache.linear_cache, alg, args...; kwargs...).u
-        end
-
-        cache.linear_cache.b .= cache.primal_b_cache
+        _fill_b!(cache.linear_cache, cache.primal_b_cache)
         cache.linear_cache.u .= cache.primal_u_cache
 
         return sol
@@ -167,18 +181,12 @@ function linearsolve_forwarddiff_solve!(cache::DualLinearCache, alg, args...; kw
     cache.linear_cache.u .= cache.dual_u0_cache
     # We can reuse the linear cache, because the same factorization will work for the partials.
     for i in eachindex(rhs_list)
-        if cache.linear_cache isa DualLinearCache
-            # For nested duals, assign directly to partials_b
-            cache.linear_cache.b = copy(rhs_list[i])
-        else
-            # For regular linear cache, use broadcasting assignment
-            cache.linear_cache.b .= rhs_list[i]
-        end
+        _fill_b!(cache.linear_cache, rhs_list[i])
         rhs_list[i] .= solve!(cache.linear_cache, alg, args...; kwargs...).u
     end
 
     # Reset to the original `b` and `u`, users will expect that `b` doesn't change if they don't tell it to
-    cache.linear_cache.b .= cache.primal_b_cache
+    _fill_b!(cache.linear_cache, cache.primal_b_cache)
     cache.linear_cache.u .= cache.primal_u_cache
 
     return sol
@@ -211,6 +219,18 @@ function xp_linsolve_rhs!(
         uu, ∂_A::DenseMatrix{<:Partials},
         ∂_b::DenseVector{<:Partials}, cache::DualLinearCache
     )
+    return _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache)
+end
+
+# Duals only in A: the same sweep with a zero right-hand side
+function xp_linsolve_rhs!(
+        uu::AbstractVector, ∂_A::DenseMatrix{<:Partials}, ∂_b::Nothing,
+        cache::DualLinearCache
+    )
+    return _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache)
+end
+
+function _xp_linsolve_rhs_fused!(uu, ∂_A, ∂_b, cache::DualLinearCache)
     if _use_scalar_dual_rhs(∂_A, ∂_b, uu)
         return _xp_linsolve_rhs_scalar!(uu, ∂_A, ∂_b, cache)
     end
@@ -235,7 +255,9 @@ const DUAL_RHS_GEMV_CUTOFF = 30_000
 # Only a plain Array is eligible for the loop: it indexes elements scalarly,
 # which is exactly what a GPU array forbids. Anything else -- a CuArray, a
 # JLArray -- always takes the gemv, where the work lands in CUBLAS.
-@inline function _use_scalar_dual_rhs(∂_A::Array, ∂_b::Array, uu::Array)
+@inline function _use_scalar_dual_rhs(
+        ∂_A::Array, ∂_b::Union{Array, Nothing}, uu::Array
+    )
     return length(∂_A) * ForwardDiff.npartials(eltype(∂_A)) < DUAL_RHS_GEMV_CUTOFF
 end
 @inline _use_scalar_dual_rhs(∂_A, ∂_b, uu) = false
@@ -246,8 +268,12 @@ function _xp_linsolve_rhs_gemv!(uu, ∂_A, ∂_b, cache::DualLinearCache)
     rhs_flat = cache.partials_scratch_flat
     V = eltype(scratch)
 
-    rhs_flat .= reinterpret(V, ∂_b)
-    mul!(rhs_flat, reinterpret(V, ∂_A), uu, -1, 1)
+    if isnothing(∂_b)
+        mul!(rhs_flat, reinterpret(V, ∂_A), uu, -1, 0)
+    else
+        rhs_flat .= reinterpret(V, ∂_b)
+        mul!(rhs_flat, reinterpret(V, ∂_A), uu, -1, 1)
+    end
 
     for k in eachindex(rhs_list)
         rhs_list[k] .= view(scratch, k, :)
@@ -269,7 +295,7 @@ function _xp_linsolve_rhs_scalar!(uu, ∂_A, ∂_b, cache::DualLinearCache)
     p = ForwardDiff.npartials(eltype(∂_A))
 
     @inbounds for i in 1:m
-        bi = ∂_b[i]
+        bi = isnothing(∂_b) ? zero(eltype(∂_A)) : ∂_b[i]
         for k in 1:p
             scratch[k, i] = bi[k]
         end
@@ -486,26 +512,32 @@ function __dual_init(
     end
 
     non_partial_cache = init(
-        primal_prob, alg, assumptions, args...;
+        primal_prob, alg, args...;
         alias = alias, abstol = abstol, reltol = reltol,
         maxiters = maxiters, verbose = verbose, Pl = Pl, Pr = Pr, assumptions = assumptions,
         sensealg = sensealg, u0 = new_u0, kwargs...
     )
 
-    # Initialize caches for partials lists and intermediate calculations
-    partials_A_list = !isnothing(∂_A) ? partials_to_list(∂_A) : nothing
-    partials_b_list = !isnothing(∂_b) ? partials_to_list(∂_b) : nothing
+    # The fused rhs of a square system never reads the lists, so leave them empty
+    fused = _fused_rhs(∂_A, ∂_b, b) && issquare(∂_A)
+    partials_A_list = if isnothing(∂_A)
+        nothing
+    else
+        fused ? empty_partials_list(∂_A) : partials_to_list(∂_A)
+    end
+    partials_b_list = if isnothing(∂_b)
+        nothing
+    else
+        fused ? empty_partials_list(∂_b) : partials_to_list(∂_b)
+    end
 
     # Determine size and type for rhs_list
     # For square systems, use b size. For overdetermined, use u size (solution size)
     rhs_template = length(non_partial_cache.u) == length(non_partial_cache.b) ?
         non_partial_cache.b : non_partial_cache.u
 
-    if !isnothing(partials_A_list)
-        n_partials = length(partials_A_list)
-        rhs_list = [similar(rhs_template) for _ in 1:n_partials]
-    elseif !isnothing(partials_b_list)
-        n_partials = length(partials_b_list)
+    if !isnothing(∂_A) || !isnothing(∂_b)
+        n_partials = ForwardDiff.npartials(eltype(something(∂_A, ∂_b)))
         rhs_list = [similar(rhs_template) for _ in 1:n_partials]
     else
         rhs_list = nothing
@@ -517,7 +549,7 @@ function __dual_init(
     # mirrors the fused method's signature exactly, so that method can use the
     # field unconditionally; `∂_A`/`∂_b` keep their type and size for the life of
     # the cache, since setA!/setb! update them in place.
-    partials_scratch = if ∂_A isa DenseMatrix{<:Partials} && ∂_b isa DenseVector{<:Partials}
+    partials_scratch = if _fused_rhs(∂_A, ∂_b, b)
         V = eltype(eltype(∂_A))
         similar(∂_A, V, ForwardDiff.npartials(eltype(∂_A)), size(∂_A, 1))
     else
@@ -652,7 +684,7 @@ function _solve_direct_dual!(
     # solve! on the regular LinearCache directly with the dual values (bypasses ForwardDiff extension)
     dual_sol = SciMLBase.solve!(dual_cache)
 
-    setfield!(linear_cache, :isfresh, false)
+    linear_cache.isfresh = false
 
     # Update the cache
     if getfield(cache, :dual_u) isa AbstractArray
@@ -790,13 +822,13 @@ end
 # "Forwards" getproperty to LinearCache if necessary
 function Base.getproperty(dc::DualLinearCache, sym::Symbol)
     if sym === :A
-        dc.dual_A
+        return getfield(dc, :dual_A)
     elseif sym === :b
-        dc.dual_b
+        return getfield(dc, :dual_b)
     elseif sym === :u
-        dc.dual_u
+        return getfield(dc, :dual_u)
     elseif hasfield(LinearSolve.LinearCache, sym)
-        return getproperty(dc.linear_cache, sym)
+        return getproperty(getfield(dc, :linear_cache), sym)
     else
         return getfield(dc, sym)
     end
@@ -814,6 +846,12 @@ partial_vals(x::Dual{T, V, P}) where {T, V <: Dual, P} = ForwardDiff.partials(x)
 partial_vals(x::AbstractArray{<:Dual}) = map(ForwardDiff.partials, x)
 partial_vals(x) = nothing
 partial_vals!(out, x) = map!(partial_vals, out, x) # Update in-place
+# `map` over a sparse `Symmetric`/`Hermitian` visits all n^2 entries and stores every `Partials`
+const SymHermSparseDual = Union{
+    Symmetric{<:Dual, <:SparseMatrixCSC}, Hermitian{<:Dual, <:SparseMatrixCSC},
+}
+partial_vals(x::SymHermSparseDual) = partial_vals(SparseMatrixCSC(x))
+partial_vals!(out::SparseMatrixCSC, x::SymHermSparseDual) = partial_vals!(out, SparseMatrixCSC(x))
 
 # Add recursive handling for nested dual values
 nodual_value(x) = x
@@ -827,6 +865,23 @@ function nodual_value(x::AbstractArray{<:Dual})
     return nodual_value!(similar(x, ForwardDiff.valtype(eltype(x))), x)
 end
 nodual_value!(out, x) = map!(nodual_value, out, x) # Update in-place
+# `Symmetric`/`Hermitian` reject `setindex!` off the diagonal, so fill the parent instead,
+# reading `x` through its wrapper since its other triangle may be unassigned
+function nodual_value!(
+        out::Union{Symmetric{<:Any, S}, Hermitian{<:Any, S}}, x::Union{Symmetric, Hermitian}
+    ) where {S <: Union{DenseMatrix, SparseMatrixCSC}}
+    nodual_value!(parent(out), x)
+    return out
+end
+# a structured parent, such as `UpperTriangular`, only takes writes in the triangle `out` reads
+function nodual_value!(out::Union{Symmetric, Hermitian}, x::Union{Symmetric, Hermitian})
+    P = parent(out)
+    for j in axes(P, 2), i in (out.uplo == 'U' ? (1:j) : (j:size(P, 1)))
+        P[i, j] = nodual_value(x[i, j])
+    end
+    return out
+end
+nodual_value!(out::SparseMatrixCSC, x::SymHermSparseDual) = nodual_value!(out, SparseMatrixCSC(x))
 
 # `map!` into a `SparseMatrixCSC` is zero-pruning (`SparseArrays._map_zeropres!`):
 # it rebuilds the destination's structure and drops any stored entry whose mapped
@@ -896,6 +951,17 @@ function update_partials_list!(partial_matrix::AbstractMatrix{T}, list_cache) wh
         list_cache[k] .= getindex.(partial_matrix, k)
     end
     return list_cache
+end
+
+function _fused_rhs(
+        ::DenseMatrix{<:Partials}, ::Union{DenseVector{<:Partials}, Nothing}, ::AbstractVector
+    )
+    return true
+end
+_fused_rhs(_, _, _) = false
+
+function empty_partials_list(x::AbstractArray{T}) where {T}
+    return typeof(similar(x, ForwardDiff.valtype(T), ntuple(Returns(0), ndims(x))))[]
 end
 
 function partials_to_list(partial_matrix::AbstractVector{T}) where {T}

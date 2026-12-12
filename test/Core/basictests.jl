@@ -1675,6 +1675,27 @@ end
     @test norm(u - u0, Inf) < 1.0e-8
 end
 
+if Base.USE_GPL_LIBS
+    @testset "CholeskyFactorization on a transposed or adjoint sparse matrix" begin
+        S = sparse([4.0 1 0 0; 1 5 1 0; 0 1 3 1; 0 0 1 6])
+        H = sparse(ComplexF64[4 1im 0 0; -1im 5 1 0; 0 1 3 1im; 0 0 -1im 6])
+        for A in (S, SparseMatrixCSC{Float64, Int32}(S), Float32.(S), H, SparseArrays.fixed(S)),
+                wrap in (transpose, adjoint)
+
+            W = wrap(A)
+            b = ones(eltype(A), 4)
+            cache = init(LinearProblem(W, b), CholeskyFactorization())
+            @test solve!(cache).u ≈ Matrix(W) \ b
+            cache.b = 2b
+            @test solve!(cache).u ≈ Matrix(W) \ (2b)
+            A2 = copy(A)
+            nonzeros(A2) .*= 2
+            cache.A = wrap(A2)
+            @test solve!(cache).u ≈ Matrix(W) \ b
+        end
+    end
+end
+
 @testset "ParallelSolves" begin
     n = 1000
     @info "ParallelSolves: Threads.nthreads()=$(Threads.nthreads())"

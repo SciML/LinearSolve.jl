@@ -601,6 +601,32 @@ end
     @test norm(db - λ) / norm(λ) < 1.0e-12
 end
 
+# Replacing `cache.A` and solving again must not change the pullback of the first solve.
+@testset "Matrix gradient after QR fallback: matrix replaced after the differentiated solve" begin
+    n = 60
+    A = Matrix{Float64}(I, n, n)
+    for i in 1:n, j in 1:(i - 1)
+        A[i, j] = -0.9
+    end
+    A[:, n] .= 1.0e-8
+    b = 1.0e295 * sin.(1:n)
+    w = 1.0e-10 * cos.(1:n)
+
+    function two_solves(A, b)
+        cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+        s1 = dot(w, solve!(cache).u)
+        cache.A = 2 .* A
+        solve!(cache)
+        return s1
+    end
+    grad_cache = prepare_gradient_cache(two_solves, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_gradient!!(grad_cache, two_solves, copy(A), copy(b))
+    λ = big.(A)' \ big.(w)
+    dA_ref = -λ * (big.(A) \ big.(b))'
+    @test norm(dA - dA_ref) / norm(dA_ref) < 1.0e-12
+    @test norm(db - λ) / norm(λ) < 1.0e-12
+end
+
 # The second right-hand side overflows, so it falls back to QR after the first solve used LU.
 @testset "LU solve followed by a QR fallback on the same cache" begin
     A = [1.0 0.0; 0.0 1.0e-20]

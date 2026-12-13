@@ -1276,7 +1276,7 @@ end
 end
 
 """
-    _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+    _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
 
 Adjoint solve for the state where a previous solve fell back to QR
 (`fell_back_to_qr` set, matrix unchanged since). The slot
@@ -1298,10 +1298,10 @@ is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
 and the dense-style fresh pivoted QR for a materialized `QRPivoted` (whose
 forward solve is already the minimum-norm least-squares one).
 """
-function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
     cv = cache.cacheval
     if !_used_sparse_qr_fallback(cache.alg)
-        A = cv.A_backup
+        A = A_backup
         Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
             qr(Aq)

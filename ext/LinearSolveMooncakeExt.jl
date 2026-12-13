@@ -88,7 +88,8 @@ function Mooncake.rrule!!(
     # on a solve that reuses the fallback) can hold QR factors rather than the matrix.
     dense_fallback = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
         LinearSolve._qr_fallback_pivot(A_orig) isa ColumnNorm
-    A_fwd = dense_fallback ? copy(cache.cacheval.A_backup) : nothing
+    A_fwd = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) ?
+        copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
@@ -118,7 +119,9 @@ function Mooncake.rrule!!(
             end
         end
 
-        if sensealg.linsolve === missing &&
+        if sensealg.linsolve === missing && A_fwd !== nothing
+            λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
+        elseif sensealg.linsolve === missing &&
                 LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing

@@ -799,7 +799,7 @@ end
         cacheb.b = bb
         @test (@allocated solve!(cacheb)) < 1_000_000
     end
-      
+
     @testset "Simple GMRES new A reuses workspace: blocksize = $blocksize" for
         blocksize in (0, 2)
 
@@ -836,7 +836,7 @@ end
         @test (@allocated step()) < 10_000
         @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
     end
-          
+
     # `restart = false` grows the Krylov basis past `memory` once; re-solving a
     # reused cache must not grow it again.
     @testset "Simple GMRES unrestarted resolve does not grow: blocksize = $blocksize" for

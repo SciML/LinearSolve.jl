@@ -79,10 +79,15 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
+    # A later right-hand side can trigger QR even if this solve used LU.
+    fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
+        cache.cacheval.fell_back_to_qr && !cache.isfresh
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
-    cache.A = A_orig
+    # Restoring a copy is not a coefficient update. The public setter would
+    # invalidate the factors and clear the QR fallback flag.
+    setfield!(cache, :A, convert(fieldtype(typeof(cache), :A), A_orig))
     cache.b = b_orig
 
     function solve!_adjoint(::NoRData)
@@ -99,7 +104,9 @@ function Mooncake.rrule!!(
         if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
+            λ = LinearSolve._adjoint_solve(
+                cache, ∂u, A_ === nothing ? cache.A : A_; fell_back_to_qr = fell_back
+            )
         else
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr

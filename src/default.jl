@@ -1339,7 +1339,7 @@ else
 end
 ```
 """
-@generated function defaultalg_adjoint_eval(cache::LinearCache, dy)
+@generated function defaultalg_adjoint_eval(cache::LinearCache, dy, fell_back_to_qr::Bool)
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
         newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
@@ -1409,8 +1409,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
-        if cache.cacheval isa DefaultLinearSolverInit &&
-                cache.cacheval.fell_back_to_qr && !cache.isfresh
+        if fell_back_to_qr
             _qr_fallback_adjoint_eval(cache, dy)
         else
             $alg_dispatch

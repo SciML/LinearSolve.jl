@@ -301,7 +301,9 @@ Krylov, default-solver and generic routes otherwise.
 The reverse-mode rules use the solution array. The public `solve!(cache; adjoint = true)`
 also uses the return code from the same solve.
 """
-_adjoint_solve(cache::LinearCache, b, A = cache.A) = first(_adjoint_solve_result(cache, b, A))
+function _adjoint_solve(cache::LinearCache, b, A = cache.A; kwargs...)
+    return first(_adjoint_solve_result(cache, b, A; kwargs...))
+end
 
 _default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
 function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
@@ -311,7 +313,11 @@ function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
     )
 end
 
-function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
+function _adjoint_solve_result(
+        cache::LinearCache, b, A = cache.A;
+        fell_back_to_qr = cache.cacheval isa DefaultLinearSolverInit &&
+            cache.cacheval.fell_back_to_qr && !cache.isfresh
+    )
     alg = cache.alg
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached, ReturnCode.Success
@@ -322,7 +328,7 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
             alg, A, b; cache.abstol, cache.reltol, cache.verbose, Pl, Pr
         )
     elseif _default_adjoint_uses_forward_factors(alg)
-        return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
+        return defaultalg_adjoint_eval(cache, b, fell_back_to_qr), ReturnCode.Success
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
         invprob = LinearProblem(adjoint(A), b)

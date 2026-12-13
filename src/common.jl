@@ -926,7 +926,8 @@ end
 # two `LinearVerbosity` types, instead of building the cache type at runtime.
 function _build_linear_cache(
         A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A
+        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A,
+        generic_factorization_invalid, generic_factorization_work
     )
     return LinearCache{
         typeof(A), typeof(b), typeof(u0), typeof(p), typeof(alg), typeof(cacheval),
@@ -934,7 +935,8 @@ function _build_linear_cache(
         typeof(sensealg), typeof(sparse_reduction),
     }(
         A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A
+        maxiters, verbose, assumptions, sensealg, sparse_reduction, alias_A,
+        generic_factorization_invalid, generic_factorization_work
     )
 end
 

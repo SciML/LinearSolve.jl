@@ -399,6 +399,15 @@ end
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
 
+# Cotangent of `A` for `x = pinv(A) * b` and output cotangent `g`, from the SVD
+# pseudoinverse, for a direction that keeps the rank of `A`.
+function pinv_solution_cotangent(A, b, g)
+    P = pinv(A)
+    x = P * b
+    λ = P' * g
+    return -λ * x' + (b - A * x) * (P * λ)' + (P' * x) * (g - P * (A * g))'
+end
+
 @testset "QR fallback RHS gradient agrees with ForwardDiff and centered differences" begin
     A = [1.0 0.0; 1.0 0.0]
     b = [1.0, 3.0]
@@ -443,8 +452,9 @@ end
 
     once_cache(A, b) = dot(w, solve!(init(LinearProblem(A, b))).u)
     once_solve(A, b) = dot(w, solve(LinearProblem(A, b)).u)
-    _, db = grad(once_cache, Asing, c1)
+    dA, db = grad(once_cache, Asing, c1)
     _, db_ref = grad(once_solve, Asing, c1)
+    @test relerr(dA, pinv_solution_cotangent(Asing, c1, w)) < 1.0e-10
     @test relerr(db, pinv(Asing)' * w) < 1.0e-10
     @test relerr(db, db_ref) < 1.0e-10
 
@@ -457,12 +467,223 @@ end
         return dot(w, s1 + s2)
     end
     twice_solve(A, b1, b2) = once_solve(A, b1) + once_solve(A, b2)
-    _, db1, db2 = grad(twice_cache, Asing, c1, c2)
+    dA, db1, db2 = grad(twice_cache, Asing, c1, c2)
     _, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
+    dA_ref = pinv_solution_cotangent(Asing, c1, w) + pinv_solution_cotangent(Asing, c2, w)
+    @test relerr(dA, dA_ref) < 1.0e-10
     @test relerr(db1, pinv(Asing)' * w) < 1.0e-10
     @test relerr(db2, pinv(Asing)' * w) < 1.0e-10
     @test relerr(db1, db1_ref) < 1.0e-10
     @test relerr(db2, db2_ref) < 1.0e-10
+end
+
+@testset "Matrix gradient after QR fallback: A = [1 t; 0 0] (t = $t)" for t in (0.0, 0.5)
+    b = [1.0, 0.0]
+    Aof(t) = [1.0 t; 0.0 0.0]
+    primal_cache = init(LinearProblem(Aof(t), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    via_cache(t) = solve!(init(LinearProblem(Aof(t), copy(b)); verbose = false)).u[2]
+    via_solve(t) = solve(LinearProblem(Aof(t), copy(b)); verbose = false).u[2]
+    exact = (1 - t^2) / (1 + t^2)^2
+    h = 1.0e-6
+    central = (via_solve(t + h) - via_solve(t - h)) / 2h
+    grad_cache = prepare_gradient_cache(via_cache, t)
+    val, (_, dt) = Mooncake.value_and_gradient!!(grad_cache, via_cache, t)
+    @test via_solve(t) ≈ t / (1 + t^2)
+    @test val ≈ t / (1 + t^2)
+    @test central ≈ exact rtol = 1.0e-8
+    @test dt ≈ exact rtol = 1.0e-12
+    @test dt ≈ ForwardDiff.derivative(s -> s / (1 + s^2), t) rtol = 1.0e-12
+end
+
+# From #1495: `A` has rank 1 for every `t`, and `b` is in its range.
+@testset "Matrix gradient after QR fallback: rank-1 A from #1495" begin
+    u = [1.0, 2, 3, 4]
+    w = [2.0, -1, 0, 0]
+    Aof(t) = u * [t, 2, 3, 4]'
+    dAdt = u * [1.0, 0, 0, 0]'
+    via_cache(A) = dot(w, solve!(init(LinearProblem(A, copy(u)); verbose = false)).u)
+    via_solve(A) = dot(w, solve(LinearProblem(A, copy(u)); verbose = false).u)
+    primal_cache = init(LinearProblem(Aof(1.0), copy(u)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    h = 1.0e-5
+    central = (via_solve(Aof(1 + h)) - via_solve(Aof(1 - h))) / 2h
+    grad_cache = prepare_gradient_cache(via_cache, Aof(1.0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, via_cache, Aof(1.0))
+    @test central ≈ 1 / 15 rtol = 1.0e-8
+    @test dot(dA, dAdt) ≈ 1 / 15 rtol = 1.0e-12
+    @test dA ≈ pinv_solution_cotangent(Aof(1.0), u, w) rtol = 1.0e-12
+end
+
+# `b` is outside the range of `A` and `w` has a component in its null space, so all three
+# terms of the cotangent contribute. `A(t)` has rank 3 for every `t`.
+@testset "Matrix gradient after QR fallback: inconsistent b ($T)" for T in (Float64, ComplexF64)
+    rng = StableRNG(3)
+    A0 = zeros(T, 4, 4)
+    A0[1:3, 1:3] = randn(rng, T, 3, 3)
+    X = randn(rng, T, 4, 4)
+    Y = randn(rng, T, 4, 4)
+    Aof(t) = (I + t * X) * A0 * (I + t * Y)
+    dAdt = X * A0 + A0 * Y
+    b = randn(rng, T, 4)
+    w = randn(rng, T, 4)
+    loss(A) = real(dot(w, solve!(init(LinearProblem(A, copy(b)); verbose = false)).u))
+
+    primal_cache = init(LinearProblem(copy(A0), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    @test norm(b - A0 * primal_cache.u) > 0.1
+
+    h = 1.0e-5
+    pinv_loss(t) = real(dot(w, pinv(Aof(t)) * b))
+    central = (pinv_loss(h) - pinv_loss(-h)) / 2h
+    dA_ref = pinv_solution_cotangent(A0, b, w)
+    grad_cache = prepare_gradient_cache(loss, copy(A0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A0))
+    @test real(dot(dA_ref, dAdt)) ≈ central rtol = 1.0e-7
+    @test real(dot(dA, dAdt)) ≈ central rtol = 1.0e-7
+    @test dA ≈ dA_ref rtol = 1.0e-12
+end
+
+# `P λ` and `P' x` overflow for this tiny scale, while the residual and null-space parts they
+# multiply are zero or of order `TINY`, and the exact cotangents are finite.
+const TINY = 1.0e-155
+@testset "Matrix gradient after QR fallback: tiny A (A = $A, b = $b)" for (A, b, dA_exact) in (
+        ([TINY 0.0; 0.0 0.0], [TINY, 0.0], [-1 / TINY 0.0; 0.0 0.0]),
+        ([TINY 0.0; 0.0 0.0], [TINY, TINY], [-1 / TINY 0.0; 1 / TINY 0.0]),
+        ([TINY TINY; 0.0 0.0], [TINY, 0.0], [0.0 -1 / (2TINY); 0.0 0.0]),
+    )
+    loss(A) = solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    grad_cache = prepare_gradient_cache(loss, copy(A))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+    @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
+end
+
+# Here `P λ` is finite and the residual is large, so moving its norm inside would overflow
+# `λ`; the exact cotangent is `r (P λ)' = [0 0; 1e300 0]`.
+@testset "Matrix gradient after QR fallback: large residual" begin
+    A = [1.0e100 0.0; 0.0 0.0]
+    b = [0.0, 1.0e200]
+    loss(A) = 1.0e300 * solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+    grad_cache = prepare_gradient_cache(loss, copy(A))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+    dA_exact = [0.0 0.0; 1.0e300 0.0]
+    @test norm(dA - dA_exact) <= 1.0e-12 * norm(dA_exact)
+end
+
+# A solve outside AD falls back and leaves the QR factors in `cache.A`; a later `solve!`
+# on that cache reuses them, so its pullback must use the matrix that was factorized.
+@testset "Matrix gradient after QR fallback: cache solved before differentiation" begin
+    A = [1.0 0.0; 1.0 0.0]
+    b = [2.0, 0.0]
+    cache = init(LinearProblem(copy(A), [1.0, 0.0]); verbose = false)
+    solve!(cache)
+    @test cache.cacheval.fell_back_to_qr
+    @test cache.A != A
+    loss(cache, b) = (cache.b = b; sum(solve!(cache).u))
+    grad_cache = prepare_gradient_cache(loss, cache, copy(b))
+    _, (_, dcache, db) = Mooncake.value_and_gradient!!(grad_cache, loss, cache, copy(b))
+    @test db ≈ pinv(A)' * ones(2)
+    @test dcache.fields.A ≈ pinv_solution_cotangent(A, b, ones(2))
+end
+
+# Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where
+# QR does not, and this full-rank matrix (condition number 2e9) reaches the QR
+# fallback. Its cotangent is `-λ x'` alone.
+@testset "Matrix gradient after QR fallback: full-rank ill-conditioned A" begin
+    n = 60
+    A = Matrix{Float64}(I, n, n)
+    for i in 1:n, j in 1:(i - 1)
+        A[i, j] = -0.9
+    end
+    A[:, n] .= 1.0e-8
+    b = 1.0e295 * sin.(1:n)
+    w = 1.0e-10 * cos.(1:n)
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    loss(A, b) = dot(w, solve!(init(LinearProblem(A, b); verbose = false)).u)
+    grad_cache = prepare_gradient_cache(loss, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A), copy(b))
+    λ = big.(A)' \ big.(w)
+    dA_ref = -λ * (big.(A) \ big.(b))'
+    @test norm(dA - dA_ref) / norm(dA_ref) < 1.0e-12
+    @test norm(db - λ) / norm(λ) < 1.0e-12
+end
+
+@testset "QR fallback keeps distinct cotangents for multiple right-hand sides" begin
+    A = [1.0 0.0; 0.0 0.0]
+    B = [2.0 3.0; 5.0 7.0]
+    W = [4.0 6.0; 8.0 9.0]
+    cache = init(LinearProblem(copy(A), copy(B)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(cache))
+    @test cache.cacheval.fell_back_to_qr
+    loss(cache) = dot(W, solve!(cache).u)
+    grad_cache = prepare_gradient_cache(loss, cache)
+    _, (_, dc) = Mooncake.value_and_gradient!!(grad_cache, loss, cache)
+    @test dc.fields.b ≈ pinv(A)' * W
+    @test dc.fields.A ≈ pinv_solution_cotangent(A, B, W)
+end
+
+@testset "Truncated QR uses only the leading pivots to move the range" begin
+    Aof(t) = Float32[2 1; 0 t; 0 0]
+    b = Float32[0, 1, 0]
+    t = 3.0f-8
+    h = 1.0f-8
+    for s in (t - h, t, t + h)
+        cache = init(LinearProblem(Aof(s), copy(b)); verbose = false)
+        sol = solve!(cache)
+        @test LinearSolve.SciMLBase.successful_retcode(sol)
+        @test cache.cacheval.fell_back_to_qr
+        @test iszero(sol.u[2])
+    end
+    loss(A) = solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[2]
+    grad_cache = prepare_gradient_cache(loss, Aof(t))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, Aof(t))
+    @test abs(dA[2, 2]) <= 8eps(Float32)
+    @test dA[2, 1] ≈ 0.1f0
+end
+
+# The small discarded entry can still affect the reduced matrix when a
+# leading pivot column rotates. The exact slope at zero is one.
+@testset "Truncated QR differentiates the projected trailing column" begin
+    Aof(t) = [1.0 0.0; t 1.0e-16; 0.0 0.0]
+    b = [1.0e16, 0.0, 0.0]
+    loss(A) = solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[2]
+    h = 1.0e-5
+    for t in (-h, 0.0, h)
+        cache = init(LinearProblem(Aof(t), copy(b)); verbose = false)
+        @test LinearSolve.SciMLBase.successful_retcode(solve!(cache))
+        @test cache.cacheval.fell_back_to_qr
+    end
+    central = (loss(Aof(h)) - loss(Aof(-h))) / (2h)
+    grad_cache = prepare_gradient_cache(loss, Aof(0.0))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, Aof(0.0))
+    @test central ≈ 1.0 rtol = 1.0e-8
+    @test dA[2, 1] ≈ 1.0 rtol = 1.0e-12
+end
+
+@testset "An underflowing intermediate can hide a large directional derivative" begin
+    A = [1.0e170 0.0; 0.0 0.0]
+    b = [0.0, 1.0e200]
+    cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(cache))
+    @test cache.cacheval.fell_back_to_qr
+    loss(A) = solve!(init(LinearProblem(A, copy(b)); verbose = false)).u[1]
+    grad_cache = prepare_gradient_cache(loss, copy(A))
+    _, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+    @test dA[2, 1] * 1.0e170 ≈ 1.0e30 rtol = 1.0e-12
 end
 
 # The second right-hand side overflows, so it falls back to QR after the first solve used LU.

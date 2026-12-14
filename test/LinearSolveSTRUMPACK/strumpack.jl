@@ -150,6 +150,18 @@ using Test
         @test option(:STRUMPACK_reordering_method) == 5     # rcm
         @test option(:STRUMPACK_matching) == 0
 
+        @testset "Concurrent option parsing" begin
+            results = Vector{Bool}(undef, 4000)
+            Threads.@threads for i in eachindex(results)
+                maxit = 10 + i % 20
+                alg = STRUMPACKFactorization(options = ["--sp_maxit", string(maxit)])
+                local_cache = ext.STRUMPACKCache()
+                ext._ensure_initialized!(local_cache, alg)
+                results[i] = ext._strumpack_option(local_cache, :STRUMPACK_maxit) == maxit
+            end
+            @test all(results)
+        end
+
         B = [1.0 4.0; -2.0 5.0; 3.0 6.0]
         sol_B = solve(LinearProblem(A, B), STRUMPACKFactorization())
         @test sol_B.retcode == ReturnCode.Success

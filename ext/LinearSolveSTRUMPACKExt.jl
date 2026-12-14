@@ -27,6 +27,7 @@ struct STRUMPACKSparseSolver
 end
 
 const _libstrumpack = Ref{Union{Nothing, Ptr{Cvoid}}}(nothing)
+const _options_lock = ReentrantLock()
 
 function _load_libstrumpack()
     if libstrumpack isa AbstractString
@@ -133,12 +134,14 @@ function _ensure_initialized!(cache::STRUMPACKCache, alg::LinearSolve.STRUMPACKF
         Cint(0)
     )
     # `STRUMPACK_init_mt` only stores the options.
-    ccall(
-        _strumpack_fptr(:STRUMPACK_set_from_options),
-        Cvoid,
-        (STRUMPACKSparseSolver,),
-        cache.solver[]
-    )
+    lock(_options_lock) do
+        ccall(
+            _strumpack_fptr(:STRUMPACK_set_from_options),
+            Cvoid,
+            (STRUMPACKSparseSolver,),
+            cache.solver[]
+        )
+    end
     return
 end
 

@@ -798,6 +798,13 @@ PrecompileTools.@compile_workload begin
     sol = solve(LinearProblem(Ablocked, bblocked), GenericLUFactorization())
 end
 
+PrecompileTools.@compile_workload begin
+    A = rand(4, 4)
+    b = rand(4)
+    solve(LinearProblem(MatrixOperator(A), b))
+    solve(LinearProblem(MatrixOperator(A), b), KrylovJL_GMRES())
+end
+
 const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
 error_no_cudss_lu(A) = nothing
 cudss_loaded(A) = false
@@ -809,6 +816,28 @@ is_cusparse_csc(A) = false
 PrecompileTools.@compile_workload begin
     Asparse = SparseArrays.sprand(4, 4, 0.3) + I
     solve(LinearProblem(Asparse, rand(4)))
+end
+
+PrecompileTools.@compile_workload begin
+    T = SparseArrays.sparse(SymTridiagonal(fill(4.0, 4), fill(-1.0, 3)))
+    solve(LinearProblem(Symmetric(T), rand(4)))
+end
+
+PrecompileTools.@compile_workload begin
+    T = SparseArrays.sparse(Tridiagonal(fill(-1.0 + 0.5im, 3), fill(4.0 + 0im, 4), fill(-1.0 + 0.2im, 3)))
+    solve(LinearProblem(T, rand(ComplexF64, 4)))
+end
+
+PrecompileTools.@compile_workload begin
+    m = 32
+    T = SparseArrays.sparse(SymTridiagonal(fill(4.0, m), fill(-1.0, m - 1)))
+    A = kron(SparseArrays.sparse(I, m, m), T) + kron(T - 4I, SparseArrays.sparse(I, m, m))
+    solve(LinearProblem(A, rand(m * m)))
+end
+
+PrecompileTools.@compile_workload begin
+    T = SparseArrays.sparse(SymTridiagonal(fill(4.0, 4), fill(-1.0, 3)))
+    solve(LinearProblem(T, rand(4)), KrylovJL_GMRES())
 end
 
 # These fail to precompile if moved into the first workload above.

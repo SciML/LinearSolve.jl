@@ -5,6 +5,8 @@ using LinearAlgebra: LinearAlgebra, diag
 using EnzymeCore: EnzymeCore, EnzymeRules, Active, Const, Duplicated
 using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC
 
+const UnarySolve = Union{typeof(LinearSolve.solve!), typeof(LinearSolve._solve_default!)}
+
 @inline EnzymeCore.EnzymeRules.inactive_type(::Type{<:LinearSolve.SciMLLinearSolveAlgorithm}) = true
 
 # Helper functions for sparse-safe gradient accumulation
@@ -512,7 +514,7 @@ function EnzymeRules.forward(
 end
 
 function EnzymeRules.forward(
-        config::EnzymeRules.FwdConfigWidth{1}, func::Const{typeof(LinearSolve.solve!)},
+        config::EnzymeRules.FwdConfigWidth{1}, func::Const{<:UnarySolve},
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
@@ -753,7 +755,7 @@ end
 #   dA −= z y^T
 #   dB += z, where  z = inv(A^T) dy
 function EnzymeRules.augmented_primal(
-        config, func::Const{typeof(LinearSolve.solve!)},
+        config, func::Const{<:UnarySolve},
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
@@ -814,7 +816,7 @@ function EnzymeRules.augmented_primal(
 end
 
 function EnzymeRules.reverse(
-        config, func::Const{typeof(LinearSolve.solve!)},
+        config, func::Const{<:UnarySolve},
         ::Type{RT}, cache, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}

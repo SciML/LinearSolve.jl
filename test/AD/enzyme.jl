@@ -686,6 +686,82 @@ end
     @test !iszero(db_en)
 end
 
+# https://github.com/SciML/LinearSolve.jl/issues/1535
+@testset "complex gradient of A (#1535)" begin
+    A = ComplexF64[4 + 1im 1 - 2im 0 + 0.5im; 2 + 0im 5 - 1im 1 + 1im; 1 - 1im 0 + 2im 6 + 2im]
+    b = ComplexF64[1 + 2im, 3 - 1im, -2 + 1im]
+    w = ComplexF64[1 - 1im, 2 + 1im, 1 + 3im]
+    d, dl, du = diag(A), diag(A, -1), diag(A, 1)
+
+    # Central differences, as ∂L/∂Re(p[I]) + im * ∂L/∂Im(p[I])
+    function central_gradient(f, p; h = 1.0e-6)
+        return map(CartesianIndices(p)) do I
+            E = zero(p)
+            E[I] = 1
+            (f(p + h * E) - f(p - h * E)) / 2h +
+                im * (f(p + im * h * E) - f(p - im * h * E)) / 2h
+        end
+    end
+
+    # `Symmetric`, `Hermitian` and `Bidiagonal` are covered for lower storage only.
+    @testset "$name" for (name, wrap, params) in (
+            ("Matrix", identity, (A,)),
+            ("Symmetric", p -> Symmetric(p, :L), (A,)),
+            ("Hermitian", p -> Hermitian(p, :L), (A,)),
+            ("UpperTriangular", UpperTriangular, (A,)),
+            ("LowerTriangular", LowerTriangular, (A,)),
+            ("UnitUpperTriangular", UnitUpperTriangular, (A,)),
+            ("UnitLowerTriangular", UnitLowerTriangular, (A,)),
+            ("Diagonal", Diagonal, (d,)),
+            ("Bidiagonal", (d, e) -> Bidiagonal(d, e, :L), (d, dl)),
+            ("Tridiagonal", Tridiagonal, (dl, d, du)),
+            ("SymTridiagonal", SymTridiagonal, (d, dl)),
+        )
+        loss(b, ps...) = real(dot(w, solve(LinearProblem(wrap(ps...), b), LUFactorization()).u))
+        grads = map(zero, params)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(b), zero(b)),
+            map((p, g) -> Duplicated(copy(p), g), params, grads)...
+        )
+        for k in eachindex(params)
+            expected = central_gradient(params[k]) do p
+                loss(b, Base.setindex(params, p, k)...)
+            end
+            # The unused triangle of a `Symmetric` or `Hermitian` shadow holds no gradient.
+            grad = name in ("Symmetric", "Hermitian") ? tril(grads[k]) : grads[k]
+            @test grad ≈ expected rtol = 1.0e-7
+        end
+    end
+
+    pattern = sparse(Tridiagonal(A))
+    x = Matrix(pattern) \ b
+    λ = Matrix(pattern)' \ w
+    expected = -λ * x' .* (Matrix(pattern) .!= 0)
+
+    @testset "sparse" begin
+        loss(A, b) = real(dot(w, solve(LinearProblem(A, b), KLUFactorization()).u))
+        dA = Enzyme.make_zero(pattern)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active,
+            Duplicated(copy(pattern), dA), Duplicated(copy(b), zero(b))
+        )
+        @test dA ≈ expected
+    end
+
+    # The method for non-CPU sparse matrices, which a `SparseMatrixCSC` does not reach.
+    @testset "generic sparse CSC" begin
+        outer_sub! = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)._sparse_outer_sub!
+        dA = copy(pattern)
+        fill!(SparseArrays.nonzeros(dA), 0)
+        invoke(
+            outer_sub!,
+            Tuple{SparseArrays.AbstractSparseMatrixCSC, AbstractVector, AbstractVector},
+            dA, λ, x
+        )
+        @test dA ≈ expected
+    end
+end
+
 @testset "Cache mutation between solves rewinds in reverse (#380)" begin
     # The `solve!` rule keeps the live cache rather than a defensive `deepcopy`, so the
     # `setproperty!` rules have to restore what each assignment overwrote. Replacing `A`

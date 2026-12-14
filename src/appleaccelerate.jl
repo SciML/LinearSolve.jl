@@ -306,8 +306,22 @@ end
         cacheval::AppleAccelerateLUCache, u, b, ::AppleAccelerateLUFactorization
     )
     copyto!(u, b)
+    return _aa_lu_solve!(cacheval, u)
+end
+
+# Measured on Apple silicon: the naive sweep beats Accelerate `getrs` for single
+# vectors from n = 100 at every BLAS eltype, with and without vecLib threading.
+const _AA_NAIVE_SOLVE_MIN = 100
+
+_aa_lu_solve!(cacheval::AppleAccelerateLUCache, u) =
     aa_getrs!('N', cacheval.factors, cacheval.ipiv, u, cacheval.info)
-    return u
+
+function _aa_lu_solve!(
+        cacheval::AppleAccelerateLUCache{<:StridedMatrix{T}}, u::StridedVector{T}
+    ) where {T <: BLASELTYPES}
+    length(u) < _AA_NAIVE_SOLVE_MIN &&
+        return aa_getrs!('N', cacheval.factors, cacheval.ipiv, u, cacheval.info)
+    return _naive_lu_ldiv!(cacheval.factors, cacheval.ipiv, u)
 end
 
 function LinearSolve.init_cacheval(

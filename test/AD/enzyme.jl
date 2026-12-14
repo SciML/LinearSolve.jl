@@ -465,6 +465,41 @@ end
     end
 end
 
+# Through the reverse rule, so that the matrix method and the vector methods it calls
+# conjugate the solution exactly once between them.
+@testset "complex matrix right-hand side gradient, $name A" for (name, wrap, alg, project) in (
+        ("dense", identity, LUFactorization(), identity),
+        ("sparse CSC", identity, KLUFactorization(), G -> G .* .!iszero.(Tridiagonal(G))),
+        (
+            "lower Symmetric", p -> Symmetric(p, :L), LUFactorization(),
+            G -> tril(G + transpose(G)) - Diagonal(G),
+        ),
+        (
+            "lower Hermitian", p -> Hermitian(p, :L), LUFactorization(),
+            G -> tril(G + G', -1) + Diagonal(real(diag(G))),
+        ),
+        ("LowerTriangular", LowerTriangular, LUFactorization(), tril),
+    )
+    rng = StableRNG(1535)
+    M = rand(rng, ComplexF64, 4, 4) + 4I
+    name == "sparse CSC" && (M = sparse(Tridiagonal(M)))
+    B = rand(rng, ComplexF64, 4, 2)
+    W = rand(rng, ComplexF64, 4, 2)
+    loss(p, B) = matrix_rhs_solve(wrap(p), B, W, alg)
+    gA = Enzyme.make_zero(M)
+    gB = zero(B)
+    Enzyme.autodiff(
+        set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(M), gA),
+        Duplicated(copy(B), gB)
+    )
+    A = Matrix(wrap(M))
+    λ = A' \ W
+    # The unused triangle of a `Symmetric` or `Hermitian` shadow holds no gradient.
+    grad = wrap(M) isa Union{Symmetric, Hermitian} ? tril(gA) : gA
+    @test grad ≈ project(-λ * (A \ B)')
+    @test gB ≈ λ
+end
+
 # https://github.com/SciML/LinearSolve.jl/issues/929
 @testset "Symmetric BunchKaufman reverse" begin
 

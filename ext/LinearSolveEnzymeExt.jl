@@ -203,19 +203,6 @@ function _sparse_outer_sub!(dA::AbstractArray, z::AbstractMatrix, y::AbstractMat
         _sparse_outer_sub!(dA, real(z), real(y))
         return _sparse_outer_sub!(dA, imag(z), imag(y))
     end
-    # These three test `uplo` against a `Symbol`, so they update the wrong triangle or
-    # off-diagonal of an upper-stored `dA`.
-    if dA isa Union{
-            LinearAlgebra.Symmetric, LinearAlgebra.Hermitian, LinearAlgebra.Bidiagonal,
-        } && dA.uplo == 'U'
-        throw(
-            ArgumentError(
-                "Enzyme rules for a matrix right-hand side do not support an \
-                upper-stored $(nameof(typeof(dA))) matrix. Use lower storage or a dense \
-                matrix."
-            )
-        )
-    end
     for j in axes(z, 2)
         _sparse_outer_sub!(dA, view(z, :, j), view(y, :, j))
     end
@@ -857,6 +844,8 @@ function EnzymeRules.reverse(
 
     @assert !(linsolve isa Const)
     @assert !(linsolve isa Active)
+
+    y isa AbstractMatrix && LinearSolve._check_square_for_matrix_rhs(_linsolve.A)
 
     if EnzymeRules.width(config) == 1
         dys = (dys,)

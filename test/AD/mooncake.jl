@@ -384,6 +384,44 @@ end
     @test ∂A ≈ real(-(M' \ W) * (M \ B)')
 end
 
+# The gradient of a non-square `A` needs a residual term that the rules do not have. A
+# single column keeps the gradient of the vector right-hand side.
+@testset "matrix right-hand side with a non-square A $(size_A)" for size_A in (
+        (5, 3), (3, 5),
+    )
+    rng = StableRNG(1533)
+    A = rand(rng, size_A...)
+    B = rand(rng, size_A[1], 2)
+    W = rand(rng, size_A[2], 2)
+    alg = SVDFactorization()
+    gradient(f, args...) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(f, map(copy, args[1:(end - 1)])..., args[end]), f,
+        map(copy, args[1:(end - 1)])..., args[end]
+    )[2]
+    @test_throws ArgumentError gradient(matrix_rhs_solve, A, B, W, alg)
+
+    one_column = gradient(matrix_rhs_solve, A, B[:, 1:1], W[:, 1:1], alg)
+    vector = gradient(matrix_rhs_solve, A, B[:, 1], W[:, 1], alg)
+    @test one_column[2] ≈ vector[2]
+    @test vec(one_column[3]) ≈ vector[3]
+
+end
+
+# A complex cotangent does not fit a real `A`, and its real part would be an incomplete
+# gradient. `NormalCholeskyFactorization` is used because `QRFactorization` and
+# `SVDFactorization` do not solve a real non-square system for a complex right-hand side.
+@testset "non-square real A with a single complex column" begin
+    rng = StableRNG(1533)
+    A = rand(rng, 5, 3)
+    B = rand(rng, ComplexF64, 5, 1)
+    W = rand(rng, 3, 1)
+    alg = NormalCholeskyFactorization()
+    rule = prepare_gradient_cache(matrix_rhs_solve, copy(A), copy(B), W, alg)
+    @test_throws InexactError Mooncake.value_and_gradient!!(
+        rule, matrix_rhs_solve, copy(A), copy(B), W, alg
+    )
+end
+
 @testset "solve! with a zero cotangent" begin
     f_5(A, b) = copy(solve!(init(LinearProblem(A, b), LUFactorization())).u)
     rule = Mooncake.build_rrule(f_5, copy(A), copy(b1))

@@ -54,6 +54,17 @@ function CRC.rrule(
         ∂∅ = NoTangent()
 
         ∂u = hasproperty(∂sol, :u) ? ∂sol.u : ∂sol
+
+        # A single row or column of `A` against as many right-hand sides still broadcasts
+        # elementwise. That `∂A` has the wrong shape, which Zygote rejects, but the gradient
+        # of `B` is right, so keep it.
+        ncols = size(sol.u, 2)
+        elementwise = !(sol.u isa AbstractMatrix) ||
+            (ncols > 1 && size(prob.A) in ((1, ncols), (ncols, 1)))
+        if !elementwise && ncols > 1
+            LinearSolve._check_square_for_matrix_rhs(prob.A)
+        end
+
         if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
@@ -71,9 +82,11 @@ function CRC.rrule(
 
         tu = adjoint(sol.u)
         # A matrix right-hand side sums the outer products of the columns.
-        ∂A = λ isa AbstractMatrix ? (-λ) * tu : .-(λ .* tu)
-        if λ isa AbstractMatrix && eltype(prob.A) <: Real
-            ∂A = real(∂A)  # `∂A` is complex when the right-hand side is
+        ∂A = elementwise ? .-(λ .* tu) : (-λ) * tu
+        # `∂A` is complex when the right-hand side is. A non-square `A` has no complete
+        # gradient here, so it is left as it is, for Mooncake to reject.
+        if λ isa AbstractMatrix && eltype(prob.A) <: Real && issquare(prob.A)
+            ∂A = real(∂A)
         end
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)

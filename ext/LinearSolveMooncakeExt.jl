@@ -96,6 +96,9 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
+        u_fwd isa AbstractMatrix && size(u_fwd, 2) > 1 &&
+            LinearSolve._check_square_for_matrix_rhs(A_orig)
+
         if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
@@ -114,8 +117,10 @@ function Mooncake.rrule!!(
         tu = adjoint(u_fwd)
         # A matrix right-hand side sums the outer products of the columns.
         ∂A = λ isa AbstractMatrix ? (-λ) * tu : .-(λ .* tu)
-        if λ isa AbstractMatrix && eltype(A_orig) <: Real
-            ∂A = real(∂A)  # `∂A` is complex when the right-hand side is
+        # `∂A` is complex when the right-hand side is. A non-square `A` has no complete
+        # gradient here, so it is left as it is, to fail on the addition below.
+        if λ isa AbstractMatrix && eltype(A_orig) <: Real && size(A_orig, 1) == size(A_orig, 2)
+            ∂A = real(∂A)
         end
         ∂b = λ
 

@@ -389,6 +389,9 @@ end
         )
         dB = Matrix(A)' \ W
         dA = -dB * (Matrix(A) \ B)'
+        # With Julia 1.10, Enzyme cannot compile the default solver for a complex system
+        # (`IllegalTypeAnalysisException`), for a vector right-hand side too.
+        alg === nothing && T <: Complex && VERSION < v"1.11" && continue
         # A sparse shadow holds the gradient on the sparsity pattern only.
         A isa SparseMatrixCSC && (dA = dA .* (Matrix(A) .!= 0))
         @testset "$f" for f in (matrix_rhs_solve, matrix_rhs_solve!)
@@ -457,28 +460,45 @@ end
     S = SparseMatrixCSC(4, 4, pattern.colptr, pattern.rowval, zeros(T, nnz(pattern)))
     @test cotangent(S) ≈ G .* (pattern .!= 0)
 
-    for dA in (
-            Symmetric(copy(O), :U), Hermitian(copy(O), :U),
-            Bidiagonal(copy(d), copy(dl), :U),
-        )
-        @test_throws ArgumentError cotangent(dA)
-    end
+    @test cotangent(Bidiagonal(copy(d), copy(du), :U)) ≈
+        Bidiagonal(diag(G), diag(G, 1), :U)
+    @test parent(cotangent(Symmetric(copy(O), :U))) ≈
+        triu(G + transpose(G)) - Diagonal(G)
+    @test parent(cotangent(Hermitian(copy(O), :U))) ≈
+        triu(G + G', 1) + Diagonal(real(diag(G)))
 end
 
 # Through the reverse rule, so that the matrix method and the vector methods it calls
 # conjugate the solution exactly once between them.
-@testset "complex matrix right-hand side gradient, $name A" for (name, wrap, alg, project) in (
-        ("dense", identity, LUFactorization(), identity),
-        ("sparse CSC", identity, KLUFactorization(), G -> G .* .!iszero.(Tridiagonal(G))),
+# `stored` picks the entries the shadow of `p` holds a gradient in; the rest of it can hold
+# uninitialized values. The wrappers are closures for the reason given in the #1535 test.
+@testset "complex matrix right-hand side gradient, $name A" for (name, wrap, alg, stored, project) in (
+        ("dense", identity, LUFactorization(), identity, identity),
         (
-            "lower Symmetric", p -> Symmetric(p, :L), LUFactorization(),
+            "sparse CSC", identity, KLUFactorization(), identity,
+            G -> G .* .!iszero.(Tridiagonal(G)),
+        ),
+        (
+            "lower Symmetric", p -> Symmetric(p, :L), LUFactorization(), tril,
             G -> tril(G + transpose(G)) - Diagonal(G),
         ),
         (
-            "lower Hermitian", p -> Hermitian(p, :L), LUFactorization(),
+            "upper Symmetric", p -> Symmetric(p, :U), LUFactorization(), triu,
+            G -> triu(G + transpose(G)) - Diagonal(G),
+        ),
+        (
+            "lower Hermitian", p -> Hermitian(p, :L), LUFactorization(), tril,
             G -> tril(G + G', -1) + Diagonal(real(diag(G))),
         ),
-        ("LowerTriangular", LowerTriangular, LUFactorization(), tril),
+        (
+            "upper Hermitian", p -> Hermitian(p, :U), LUFactorization(), triu,
+            G -> triu(G + G', 1) + Diagonal(real(diag(G))),
+        ),
+        ("LowerTriangular", p -> LowerTriangular(p), LUFactorization(), tril, tril),
+        (
+            "upper Bidiagonal", p -> Bidiagonal(p, :U), LUFactorization(), identity,
+            G -> Matrix(Bidiagonal(G, :U)),
+        ),
     )
     rng = StableRNG(1535)
     M = rand(rng, ComplexF64, 4, 4) + 4I
@@ -494,10 +514,26 @@ end
     )
     A = Matrix(wrap(M))
     λ = A' \ W
-    # The unused triangle of a `Symmetric` or `Hermitian` shadow holds no gradient.
-    grad = wrap(M) isa Union{Symmetric, Hermitian} ? tril(gA) : gA
-    @test grad ≈ project(-λ * (A \ B)')
+    @test stored(gA) ≈ project(-λ * (A \ B)')
     @test gB ≈ λ
+end
+
+@testset "matrix right-hand side with a non-square A $(size_A), $k columns" for size_A in (
+            (5, 3), (3, 5),
+        ), k in (1, 2)
+    rng = StableRNG(1533)
+    A = rand(rng, size_A...)
+    B = rand(rng, size_A[1], k)
+    W = rand(rng, size_A[2], k)
+    # Explicit QR does not solve a wide system.
+    algs = size_A[1] > size_A[2] ? (QRFactorization(), SVDFactorization()) :
+        (SVDFactorization(),)
+    @testset "$(nameof(typeof(alg)))" for alg in algs
+        @test_throws ArgumentError Enzyme.autodiff(
+            set_runtime_activity(Reverse), matrix_rhs_solve, Active,
+            Duplicated(copy(A), zero(A)), Duplicated(copy(B), zero(B)), Const(W), Const(alg)
+        )
+    end
 end
 
 # https://github.com/SciML/LinearSolve.jl/issues/929

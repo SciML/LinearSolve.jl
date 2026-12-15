@@ -319,7 +319,7 @@ end
 # `SVDFactorization` and a pivoted `QRFactorization` solve a singular system with a
 # pseudoinverse, whose derivative has more terms than `-λ * u'`.
 _stored_singular_values(F::LinearAlgebra.SVD) = F.S
-_stored_singular_values(F::LinearAlgebra.QRPivoted) = abs.(diag(F.R))
+_stored_singular_values(F::LinearAlgebra.QRPivoted) = abs.(LinearAlgebra.diag(F.R))
 _stored_singular_values(_) = nothing
 
 function _check_matrix_rhs_cotangent(cache::LinearCache)

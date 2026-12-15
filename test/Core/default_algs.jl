@@ -887,6 +887,7 @@ end
             A in (
                 SymTridiagonal(fill(T(4), n), fill(T(-1), n - 1)),
                 Tridiagonal(fill(T(-1), n - 1), fill(T(4), n), fill(T(-1), n - 1)),
+                Tridiagonal(fill(T(-1), n - 1), fill(T(4), n), fill(T(-2), n - 1)),
                 Bidiagonal(fill(T(4), n), fill(T(-1), n - 1), :U),
             )
 
@@ -896,10 +897,31 @@ end
         @test A * solve!(cache).u ≈ b
     end
 
-    # the factor type differs from the Hermitian case, and the cache has to hold it
-    A = SymTridiagonal(ComplexF64[4, 4], ComplexF64[im])
-    sol = solve(LinearProblem(A, ones(ComplexF64, 2)), CholeskyFactorization())
-    @test sol.retcode == ReturnCode.Failure
+    # the factor type can depend on `ishermitian(A)`, and the slot has to hold it
+    @testset "Cholesky slot type $(nameof(typeof(A))) $(eltype(A))" for A in (
+            SymTridiagonal([4.0, 4.0], [1.0]),
+            SymTridiagonal(ComplexF64[4, 4], ComplexF64[0]),
+            SymTridiagonal(ComplexF64[4, 4], ComplexF64[im]),
+            Tridiagonal([1.0], [4.0, 4.0], [1.0]), Tridiagonal([2.0], [4.0, 4.0], [1.0]),
+            Tridiagonal(ComplexF64[-im], ComplexF64[4, 4], ComplexF64[im]),
+            Tridiagonal(ComplexF64[im], ComplexF64[4, 4], ComplexF64[im]),
+            Bidiagonal([4.0, 4.0], [0.0], :U), Bidiagonal([4.0, 4.0], [1.0], :L),
+            Bidiagonal(ComplexF64[4, 4], ComplexF64[im], :U),
+        )
+        expected = typeof(cholesky(A; check = false))
+        prob = LinearProblem(A, ones(eltype(A), 2))
+        @test init(prob, alg).cacheval.CholeskyFactorization isa expected
+        @test init(prob, CholeskyFactorization()).cacheval isa expected
+    end
+
+    # a failed factorization of a non-Hermitian `A` has to fit the slot
+    failing = Any[SymTridiagonal(ComplexF64[4, 4], ComplexF64[im])]
+    # before Julia 1.13 the solve throws on a `Tridiagonal`
+    VERSION >= v"1.13.0-" && push!(failing, Tridiagonal([2.0], [4.0, 4.0], [1.0]))
+    @testset "$(nameof(typeof(A)))" for A in failing
+        sol = solve(LinearProblem(A, ones(eltype(A), 2)), CholeskyFactorization())
+        @test sol.retcode == ReturnCode.Failure
+    end
 end
 
 @testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin

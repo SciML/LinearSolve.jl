@@ -984,7 +984,9 @@ sparse_init_bytes(prob) = @allocated init(prob)
     b = ones(n)
     prob = LinearProblem(A, b)
 
-    shared = [:SupernodalLUFactorization]
+    # the SupernodalLU placeholder is typed for Int64 indices, which only 64-bit `spdiagm` produces
+    snlu_int64 = Int === Int64
+    shared = snlu_int64 ? [:SupernodalLUFactorization] : Symbol[]
     Base.USE_GPL_LIBS && append!(
         shared,
         [
@@ -1000,7 +1002,8 @@ sparse_init_bytes(prob) = @allocated init(prob)
     Base.USE_GPL_LIBS && @test sparse_init_bytes(prob) < 10_000
 
     # `solve!` must replace a shared placeholder, never refactorize into it
-    algs = Any[SupernodalLUFactorization()]
+    algs = Any[]
+    snlu_int64 && push!(algs, SupernodalLUFactorization())
     Base.USE_GPL_LIBS && append!(
         algs,
         [
@@ -1019,7 +1022,8 @@ sparse_init_bytes(prob) = @allocated init(prob)
     end
 
     # a 0×0 system has the size and pattern of the SupernodalLU placeholder
-    empty_prob = LinearProblem(spzeros(0, 0), Float64[])
+    empty_A = SparseMatrixCSC{Float64, Int64}(0, 0, [Int64(1)], Int64[], Float64[])
+    empty_prob = LinearProblem(empty_A, Float64[])
     cache = init(empty_prob, SupernodalLUFactorization())
     placeholder = cache.cacheval
     placeholder_A = placeholder.A

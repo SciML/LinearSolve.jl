@@ -1354,11 +1354,13 @@ end
     end
 
     @testset "Solve Function" begin
-        A1 = rand(n) |> Diagonal
-        b1 = rand(n)
+        # GMRES may stop at a residual of `abstol + reltol * norm(b)`, which is within the default
+        # tolerance of `≈` only for `norm(b) > 2.05` with `cache_kwargs`.
+        A1 = Diagonal(collect(range(0.5, 1.5; length = n)))
+        b1 = collect(range(1.0, 2.0; length = n))
         x1 = zero(b1)
-        A2 = rand(n) |> Diagonal
-        b2 = rand(n)
+        A2 = Diagonal(collect(range(2.0, 1.0; length = n)))
+        b2 = collect(range(3.0, 1.0; length = n))
         x2 = zero(b1)
 
         @testset "LinearSolveFunction" begin

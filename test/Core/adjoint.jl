@@ -381,6 +381,19 @@ end
     @test vec(one_column[2]) ≈ vector[2]
 end
 
+# `SVDFactorization` and a pivoted `QRFactorization` solve a singular system with a
+# pseudoinverse, whose derivative has more terms than the rule has.
+@testset "matrix right-hand side with a rank-deficient A, $(nameof(typeof(alg)))" for alg in (
+        SVDFactorization(), QRFactorization(ColumnNorm()),
+    )
+    A = [1.0 0.0; 0.0 0.0]
+    B = [0.0 0.0 0.0; 1.0 0.0 0.0]
+    W = [1.0 0.0 0.0; 0.0 0.0 0.0]
+    @test_throws ArgumentError Zygote.gradient(
+        (A, B) -> dot(W, solve(LinearProblem(A, B), alg).u), A, B
+    )
+end
+
 # The one case where the elementwise formula still gave the right gradient of `B`.
 @testset "gradient of B for a single-column A and matching right-hand sides" begin
     rng = MersenneTwister(1533)

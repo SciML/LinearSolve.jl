@@ -407,6 +407,21 @@ end
 
 end
 
+# `SVDFactorization` and a pivoted `QRFactorization` solve a singular system with a
+# pseudoinverse, whose derivative has more terms than the rule has.
+@testset "matrix right-hand side with a rank-deficient A, $(nameof(typeof(alg)))" for alg in (
+        SVDFactorization(), QRFactorization(ColumnNorm()),
+    )
+    A = [1.0 0.0; 0.0 0.0]
+    B = [0.0 0.0 0.0; 1.0 0.0 0.0]
+    W = [1.0 0.0 0.0; 0.0 0.0 0.0]
+    # Preparing the cache already runs the pullback once.
+    @test_throws ArgumentError begin
+        rule = prepare_gradient_cache(matrix_rhs_solve, copy(A), copy(B), W, alg)
+        Mooncake.value_and_gradient!!(rule, matrix_rhs_solve, copy(A), copy(B), W, alg)
+    end
+end
+
 # A complex cotangent does not fit a real `A`, and its real part would be an incomplete
 # gradient. `NormalCholeskyFactorization` is used because `QRFactorization` and
 # `SVDFactorization` do not solve a real non-square system for a complex right-hand side.

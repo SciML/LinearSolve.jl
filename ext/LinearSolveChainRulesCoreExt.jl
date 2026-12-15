@@ -62,7 +62,7 @@ function CRC.rrule(
         elementwise = !(sol.u isa AbstractMatrix) ||
             (ncols > 1 && size(prob.A) in ((1, ncols), (ncols, 1)))
         if !elementwise && ncols > 1
-            LinearSolve._check_square_for_matrix_rhs(prob.A)
+            LinearSolve._check_matrix_rhs_cotangent(cache)
         end
 
         if sensealg.linsolve === missing

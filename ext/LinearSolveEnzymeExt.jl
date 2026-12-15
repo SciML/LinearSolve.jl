@@ -36,6 +36,19 @@ function _safe_add!(dst::AbstractArray, src::AbstractArray)
     return dst
 end
 
+# A dense `src` against a sparse `dst`, as when `init` has densified a sparse right-hand
+# side: broadcasting would insert the off-pattern entries into the shadow, which shares its
+# structure with the primal, so only the stored entries are updated.
+function _safe_add!(dst::SparseMatrixCSC, src::StridedMatrix)
+    rows = rowvals(dst)
+    vals = nonzeros(dst)
+    colptr = getcolptr(dst)
+    @inbounds for col in axes(dst, 2), idx in colptr[col]:(colptr[col + 1] - 1)
+        vals[idx] += src[rows[idx], col]
+    end
+    return dst
+end
+
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
     parent(dst) .+= parent(src)
     return dst
@@ -198,11 +211,6 @@ end
 # Matrix right-hand side: `dA .-= z * y'`, one column at a time through the vector methods
 # so that `dA` keeps its structure.
 function _sparse_outer_sub!(dA::AbstractArray, z::AbstractMatrix, y::AbstractMatrix)
-    # A real `A` with a complex right-hand side takes `real(z * y')`.
-    if eltype(dA) <: Real && eltype(z) <: Complex
-        _sparse_outer_sub!(dA, real(z), real(y))
-        return _sparse_outer_sub!(dA, imag(z), imag(y))
-    end
     for j in axes(z, 2)
         _sparse_outer_sub!(dA, view(z, :, j), view(y, :, j))
     end
@@ -498,6 +506,17 @@ function _sparse_outer_sub!(
     end
     return dA
 end
+# A real `A` holds the real part of the cotangent. For `z` and `y` that is
+# `real(z) * real(y)' + imag(z) * imag(y)'`, which every method above is bilinear in. The
+# matrix method relies on this too, so it does not take the real part itself.
+function _outer_sub!(dA, z::AbstractVecOrMat, y::AbstractVecOrMat)
+    if eltype(dA) <: Real && !(eltype(z) <: Real && eltype(y) <: Real)
+        _sparse_outer_sub!(dA, real(z), real(y))
+        return _sparse_outer_sub!(dA, imag(z), imag(y))
+    end
+    return _sparse_outer_sub!(dA, z, y)
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},
@@ -845,7 +864,7 @@ function EnzymeRules.reverse(
     @assert !(linsolve isa Const)
     @assert !(linsolve isa Active)
 
-    y isa AbstractMatrix && LinearSolve._check_square_for_matrix_rhs(_linsolve.A)
+    y isa AbstractMatrix && LinearSolve._check_matrix_rhs_cotangent(_linsolve)
 
     if EnzymeRules.width(config) == 1
         dys = (dys,)
@@ -870,7 +889,7 @@ function EnzymeRules.reverse(
         z = LinearSolve._adjoint_solve(_linsolve, dy)
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
-        _sparse_outer_sub!(dA, z, y)
+        _outer_sub!(dA, z, y)
         db .+= z
         dy .= eltype(dy)(0)
     end

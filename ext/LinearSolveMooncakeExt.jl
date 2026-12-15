@@ -97,7 +97,7 @@ function Mooncake.rrule!!(
         end
 
         u_fwd isa AbstractMatrix && size(u_fwd, 2) > 1 &&
-            LinearSolve._check_square_for_matrix_rhs(A_orig)
+            LinearSolve._check_matrix_rhs_cotangent(cache)
 
         if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved

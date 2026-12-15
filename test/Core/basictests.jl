@@ -1354,6 +1354,7 @@ end
     end
 
     @testset "Solve Function" begin
+        Random.seed!(2)
         A1 = rand(n) |> Diagonal
         b1 = rand(n)
         x1 = zero(b1)

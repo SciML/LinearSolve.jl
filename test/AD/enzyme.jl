@@ -733,38 +733,47 @@ end
         return map(CartesianIndices(p)) do I
             E = zero(p)
             E[I] = 1
-            (f(p + h * E) - f(p - h * E)) / 2h +
-                im * (f(p + im * h * E) - f(p - im * h * E)) / 2h
+            dre = (f(p + h * E) - f(p - h * E)) / 2h
+            eltype(p) <: Real && return dre
+            dre + im * (f(p + im * h * E) - f(p - im * h * E)) / 2h
         end
     end
 
-    # `Symmetric`, `Hermitian` and `Bidiagonal` are covered for lower storage only.
-    @testset "$name" for (name, wrap, params) in (
-            ("Matrix", identity, (A,)),
-            ("Symmetric", p -> Symmetric(p, :L), (A,)),
-            ("Hermitian", p -> Hermitian(p, :L), (A,)),
-            ("UpperTriangular", UpperTriangular, (A,)),
-            ("LowerTriangular", LowerTriangular, (A,)),
-            ("UnitUpperTriangular", UnitUpperTriangular, (A,)),
-            ("UnitLowerTriangular", UnitLowerTriangular, (A,)),
-            ("Diagonal", Diagonal, (d,)),
-            ("Bidiagonal", (d, e) -> Bidiagonal(d, e, :L), (d, dl)),
-            ("Tridiagonal", Tridiagonal, (dl, d, du)),
-            ("SymTridiagonal", SymTridiagonal, (d, dl)),
-        )
-        loss(b, ps...) = real(dot(w, solve(LinearProblem(wrap(ps...), b), LUFactorization()).u))
+    # The wrappers are closures: a bare `Diagonal` makes `loss` type unstable, and Enzyme then
+    # fails on `sol.u` with Julia 1.10 (#1573). `stored` picks the entries a matrix parameter
+    # holds a gradient in; the rest of its shadow can hold uninitialized values.
+    @testset "$name $T" for T in (Float64, ComplexF64),
+            (name, wrap, stored, fullparams) in (
+                ("Matrix", identity, identity, (A,)),
+                ("Symmetric U", p -> Symmetric(p, :U), triu, (A,)),
+                ("Symmetric L", p -> Symmetric(p, :L), tril, (A,)),
+                ("Hermitian U", p -> Hermitian(p, :U), triu, (A,)),
+                ("Hermitian L", p -> Hermitian(p, :L), tril, (A,)),
+                ("UpperTriangular", p -> UpperTriangular(p), triu, (A,)),
+                ("LowerTriangular", p -> LowerTriangular(p), tril, (A,)),
+                ("UnitUpperTriangular", p -> UnitUpperTriangular(p), p -> triu(p, 1), (A,)),
+                ("UnitLowerTriangular", p -> UnitLowerTriangular(p), p -> tril(p, -1), (A,)),
+                ("Diagonal", p -> Diagonal(p), identity, (d,)),
+                ("Bidiagonal U", (d, e) -> Bidiagonal(d, e, :U), identity, (d, du)),
+                ("Bidiagonal L", (d, e) -> Bidiagonal(d, e, :L), identity, (d, dl)),
+                ("Tridiagonal", (l, d, u) -> Tridiagonal(l, d, u), identity, (dl, d, du)),
+                ("SymTridiagonal", (d, e) -> SymTridiagonal(d, e), identity, (d, dl)),
+            )
+
+        totype(v) = T <: Real ? real(v) : v
+        params = map(totype, fullparams)
+        rhs, weights = totype(b), totype(w)
+        loss(b, ps...) = real(dot(weights, solve(LinearProblem(wrap(ps...), b), LUFactorization()).u))
         grads = map(zero, params)
         Enzyme.autodiff(
-            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(b), zero(b)),
+            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(rhs), zero(rhs)),
             map((p, g) -> Duplicated(copy(p), g), params, grads)...
         )
         for k in eachindex(params)
             expected = central_gradient(params[k]) do p
-                loss(b, Base.setindex(params, p, k)...)
+                loss(rhs, Base.setindex(params, p, k)...)
             end
-            # The unused triangle of a `Symmetric` or `Hermitian` shadow holds no gradient.
-            grad = name in ("Symmetric", "Hermitian") ? tril(grads[k]) : grads[k]
-            @test grad ≈ expected rtol = 1.0e-7
+            @test stored(grads[k]) ≈ expected rtol = 1.0e-7
         end
     end
 

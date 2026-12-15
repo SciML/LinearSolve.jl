@@ -332,7 +332,7 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj_c = conj(y[j])
@@ -365,7 +365,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj_c = conj(y[j])
@@ -465,12 +465,12 @@ function _sparse_outer_sub!(
         dA::LinearAlgebra.Bidiagonal, z::AbstractVector, y::AbstractVector
     )
     # Bidiagonal stores a main diagonal (dv) and one off-diagonal (ev).
-    # uplo == :U → superdiagonal (row i, col i+1); uplo == :L → subdiagonal (row i+1, col i).
+    # uplo == 'U' → superdiagonal (row i, col i+1); uplo == 'L' → subdiagonal (row i+1, col i).
     n = length(dA.dv)
     @inbounds for i in 1:n
         dA.dv[i] -= z[i] * conj(y[i])
     end
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for i in 1:(n - 1)
             dA.ev[i] -= z[i] * conj(y[i + 1])
         end

@@ -652,6 +652,30 @@ end
     @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
 end
 
+@testset "in-place broadcast into a sparse W that drops an exactly cancelled entry" begin
+    # What OrdinaryDiffEq's `jacobian2W!` does for a singular mass matrix `M`:
+    # `@. W = muladd(-M, c, J)` rewrites W's arrays in place and drops exact zeros.
+    n = 6
+    J = sparse(Tridiagonal(fill(1.0, n - 1), fill(-2.0, n), fill(1.0, n - 1)))
+    M = sparse(Diagonal([1.0, 1, 1, 1, 0, 0]))
+    b = ones(n)
+    W = copy(J)
+    update_W!(W, c) = (@. W = muladd(-M, c, J); W)
+    update_W!(W, 0.5)
+    cache = init(LinearProblem(W, b), SupernodalLUFactorization())
+    solve!(cache)
+    F = cache.cacheval
+    nnz_before = nnz(W)
+    update_W!(W, -2.0)   # the diagonal entries of the four rows with M[i, i] = 1 cancel exactly
+    @test nnz(W) == nnz_before - 4
+    @test LinearSolve.pattern_changed(F, W)
+    cache.A = W
+    sol = solve!(cache)
+    @test cache.cacheval !== F
+    @test sol.retcode == ReturnCode.Success
+    @test norm(W * sol.u - b) < 1.0e-10 * norm(b)
+end
+
 @testset "pattern check column starts with empty columns" begin
     pattern(colptr) = SparseMatrixCSC(3, 3, colptr, [1, 3], [1.0, 1.0])
     F = SNLU.snlu(pattern([1, 2, 2, 3]); check = false)

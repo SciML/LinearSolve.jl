@@ -169,6 +169,45 @@ end
         @test cache_pad.u === u0
         @test cache_pad.u ≈ [3.0; 3.0;;]
         @test parent_u[3, 1] == -99.0
+
+        n_t = 512
+        k_t = 16
+        A_t = spdiagm(0 => fill(2.0, n_t))
+        B_t = transpose(fill(4.0, k_t, n_t))
+        cache_t = init(
+            LinearProblem(A_t, B_t), KLUFactorization();
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        @test cache_t.b === B_t
+        @test _klu_warm_solve_allocs(cache_t) == 0
+        @test SciMLBase.successful_retcode(solve!(cache_t))
+        @test all(==(2.0), cache_t.u)
+
+        n_g = 512
+        k_g = 8
+        A_g = spdiagm(0 => fill(2.0, n_g))
+        parent_g = reshape(Float64.(1:(n_g * k_g)), n_g, k_g)
+        perm_g = collect(n_g:-1:1)
+        B_g = view(parent_g, perm_g, :)
+        expected_g = Matrix(B_g) ./ 2
+        cache_g = init(
+            LinearProblem(A_g, B_g), KLUFactorization();
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        @test cache_g.b === B_g
+        alloc_g = _klu_warm_solve_allocs(cache_g)
+        @test alloc_g < (n_g * k_g * sizeof(Float64)) ÷ 2
+        @test cache_g.u == expected_g
+
+        parent_v = Float64.(1:n_g)
+        B_v = view(parent_v, perm_g)
+        cache_v = init(
+            LinearProblem(A_g, B_v), KLUFactorization();
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        alloc_v = _klu_warm_solve_allocs(cache_v)
+        @test alloc_v < (n_g * sizeof(Float64)) ÷ 2
+        @test cache_v.u == B_v ./ 2
     end
 
     @testset "KLU solves complex systems with real right-hand sides" begin

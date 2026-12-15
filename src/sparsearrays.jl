@@ -636,12 +636,16 @@ end
     )
 end
 
+_klu_rhs_one_based(b::AbstractArray) = axes(b, 1) == Base.OneTo(size(b, 1)) &&
+    (ndims(b) < 2 || axes(b, 2) == Base.OneTo(size(b, 2)))
+_klu_rhs_one_based(b) = false
+
 function _klu_ldiv!(u, F::KLU.AbstractKLUFactorization{Tv}, b) where {Tv}
     size(b, 1) == size(F, 1) || _klu_rhs_dim_mismatch(size(b, 1), size(F, 1))
     size(u) == size(b) || _klu_output_dim_mismatch(size(u), size(b))
     # KLU uses the row count as the leading dimension.
     if (u isa StridedVecOrMat{Tv} || (Tv <: Real && u isa StridedVecOrMat{ComplexF64})) &&
-            b isa StridedVecOrMat && stride(u, 1) == 1 &&
+            _klu_rhs_one_based(b) && stride(u, 1) == 1 &&
             (u isa AbstractVector || size(u, 2) <= 1 || stride(u, 2) == size(u, 1))
         return ldiv!(u, F, b)
     end

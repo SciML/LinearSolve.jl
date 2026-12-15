@@ -478,6 +478,16 @@ function _sparse_outer_sub!(
     end
     return dA
 end
+# A real `A` holds the real part of the cotangent. For `z` and `y` that is
+# `real(z) * real(y)' + imag(z) * imag(y)'`, which every method above is bilinear in.
+function _outer_sub!(dA, z::AbstractVector, y::AbstractVector)
+    if eltype(dA) <: Real && !(eltype(z) <: Real && eltype(y) <: Real)
+        _sparse_outer_sub!(dA, real(z), real(y))
+        return _sparse_outer_sub!(dA, imag(z), imag(y))
+    end
+    return _sparse_outer_sub!(dA, z, y)
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},
@@ -848,7 +858,7 @@ function EnzymeRules.reverse(
         z = LinearSolve._adjoint_solve(_linsolve, dy)
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
-        _sparse_outer_sub!(dA, z, y)
+        _outer_sub!(dA, z, y)
         db .+= z
         dy .= eltype(dy)(0)
     end

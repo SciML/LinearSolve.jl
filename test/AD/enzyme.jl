@@ -608,7 +608,9 @@ end
     # The wrappers are closures: a bare `Diagonal` makes `loss` type unstable, and Enzyme then
     # fails on `sol.u` with Julia 1.10 (#1573). `stored` picks the entries a matrix parameter
     # holds a gradient in; the rest of its shadow can hold uninitialized values.
-    @testset "$name $T" for T in (Float64, ComplexF64),
+    @testset "$name, $T A and $S b" for (T, S) in (
+                (Float64, Float64), (ComplexF64, ComplexF64), (Float64, ComplexF64),
+            ),
             (name, wrap, stored, fullparams) in (
                 ("Matrix", identity, identity, (A,)),
                 ("Symmetric U", p -> Symmetric(p, :U), triu, (A,)),
@@ -626,21 +628,36 @@ end
                 ("SymTridiagonal", (d, e) -> SymTridiagonal(d, e), identity, (d, dl)),
             )
 
-        totype(v) = T <: Real ? real(v) : v
-        params = map(totype, fullparams)
-        rhs, weights = totype(b), totype(w)
+        totype(::Type{R}, v) where {R} = R <: Real ? real(v) : v
+        params = map(v -> totype(T, v), fullparams)
+        rhs, weights = totype(S, b), totype(S, w)
         loss(b, ps...) = real(dot(weights, solve(LinearProblem(wrap(ps...), b), LUFactorization()).u))
         grads = map(zero, params)
+        grad_rhs = zero(rhs)
         Enzyme.autodiff(
-            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(rhs), zero(rhs)),
+            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(rhs), grad_rhs),
             map((p, g) -> Duplicated(copy(p), g), params, grads)...
         )
+        @test grad_rhs ≈ central_gradient(b -> loss(b, params...), rhs) rtol = 1.0e-7
         for k in eachindex(params)
             expected = central_gradient(params[k]) do p
                 loss(rhs, Base.setindex(params, p, k)...)
             end
             @test stored(grads[k]) ≈ expected rtol = 1.0e-7
         end
+    end
+
+    # A constant real `A` still has a real shadow, which cannot hold the complex cotangent.
+    @testset "constant real A and complex b" begin
+        A_const = [2.0;;]
+        b_const, w_const = ComplexF64[2 + 2im], ComplexF64[2 - 2im]
+        loss(b) = real(dot(w_const, solve(LinearProblem(A_const, b), LUFactorization()).u))
+        grad_b = zero(b_const)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(b_const), grad_b)
+        )
+        @test grad_b ≈ central_gradient(loss, b_const) rtol = 1.0e-7
+        @test grad_b ≈ w_const ./ 2
     end
 
     pattern = sparse(Tridiagonal(A))

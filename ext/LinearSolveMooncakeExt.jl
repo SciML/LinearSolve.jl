@@ -6,7 +6,6 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
 using SciMLBase: SciMLBase
-using LinearAlgebra: ColumnNorm
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
@@ -84,12 +83,6 @@ function Mooncake.rrule!!(
     # after this one used LU, and the pullback must still use this solve's LU.
     fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
         cache.cacheval.fell_back_to_qr && !cache.isfresh
-    # The dense fallback factorizes its backup of `A` in place, so `cache.A` (and `A_orig`
-    # on a solve that reuses the fallback) can hold QR factors rather than the matrix.
-    dense_fallback = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) &&
-        LinearSolve._qr_fallback_pivot(A_orig) isa ColumnNorm
-    A_fwd = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) ?
-        copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
@@ -107,21 +100,7 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        # Dense QR fallback on a rank-deficient or non-square matrix: the cotangent of `A`
-        # has terms beyond `-λ x'`, built from the forward matrix and right-hand side.
-        if sensealg.linsolve === missing && cache.alg isa LinearSolve.DefaultLinearSolver &&
-                dense_fallback
-            pullback = LinearSolve._qr_fallback_pullback(A_fwd, b_orig, u_fwd, ∂u)
-            if pullback !== nothing
-                fdata(_cache.dx).fields.A .+= pullback[1]
-                fdata(_cache.dx).fields.b .+= pullback[2]
-                return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
-            end
-        end
-
-        if sensealg.linsolve === missing && A_fwd !== nothing
-            λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
-        elseif sensealg.linsolve === missing &&
+        if sensealg.linsolve === missing &&
                 LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing

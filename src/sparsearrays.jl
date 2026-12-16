@@ -69,6 +69,20 @@ function LinearSolve.makeempty_SparseMatrixCSC(A::AbstractSparseArray)
     return SparseMatrixCSC(0, 0, [1], Int[], eltype(A)[])
 end
 
+# `convert(AbstractMatrix, ::Symmetric)` is a no-op (`Symmetric <: AbstractMatrix`)
+# and does not expand the stored triangle into CSC. Sparse LU/QR need that
+# materialized pattern, including the default route for complex sparse Symmetric
+# and non-BLAS sparse Symmetric/Hermitian (#1567).
+_sparse_factor_operand(A) = convert(AbstractMatrix, A)
+function _sparse_factor_operand(
+        A::Union{
+            Symmetric{<:Any, <:AbstractSparseMatrixCSC},
+            Hermitian{<:Any, <:AbstractSparseMatrixCSC},
+        }
+    )
+    return SparseMatrixCSC(A)
+end
+
 function LinearSolve.init_cacheval(
         alg::RFLUFactorization,
         A::Union{AbstractSparseArray, AbstractSciMLOperator}, b, u, Pl, Pr,
@@ -89,9 +103,15 @@ function LinearSolve.handle_sparsematrixcsc_lu(A::AbstractSparseMatrixCSC)
     end
 end
 
+# CHOLMOD (and dense Cholesky) require a real symmetric or complex Hermitian
+# matrix. A complex `Symmetric` is not Hermitian, so it must not take this
+# route. Non-BLAS eltypes such as `BigFloat` have no CHOLMOD/Cholesky method
+# at all; those wrappers fall through to the sparse LU default below.
+const _REAL_BLASELTYPES = Union{Float32, Float64}
+
 @static if Base.USE_GPL_LIBS
     function LinearSolve.defaultalg(
-            A::Symmetric{<:BLASELTYPES, <:SparseMatrixCSC}, b, ::OperatorAssumptions{Bool}
+            A::Symmetric{<:_REAL_BLASELTYPES, <:SparseMatrixCSC}, b, ::OperatorAssumptions{Bool}
         )
         LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.CHOLMODFactorization)
     end
@@ -103,7 +123,7 @@ end
     end
 else
     function LinearSolve.defaultalg(
-            A::Symmetric{<:BLASELTYPES, <:SparseMatrixCSC}, b, ::OperatorAssumptions{Bool}
+            A::Symmetric{<:_REAL_BLASELTYPES, <:SparseMatrixCSC}, b, ::OperatorAssumptions{Bool}
         )
         LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.CholeskyFactorization)
     end
@@ -114,6 +134,40 @@ else
         LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.CholeskyFactorization)
     end
 end # @static if Base.USE_GPL_LIBS
+
+# Complex sparse Symmetric, and any sparse Symmetric/Hermitian whose element
+# type the Cholesky routes above do not cover (e.g. BigFloat). Use the same
+# default as the unwrapped sparse matrix — sparse LU, typically PureKLU.
+function LinearSolve.defaultalg(
+        A::Union{
+            Symmetric{<:Number, <:SparseMatrixCSC},
+            Hermitian{<:Number, <:SparseMatrixCSC},
+        },
+        b, assump::OperatorAssumptions{Bool}
+    )
+    return defaultalg(parent(A), b, assump)
+end
+
+# The wrappers are not `AbstractSparseArray`, so without these methods the default
+# solver's sparse LU/QR slots stay `nothing` and the first solve cannot read a
+# typed prototype (`length(cacheval.nzval)`). Delegate to the parent CSC, whose
+# element and index types match the materialized `convert(AbstractMatrix, A)`.
+for algT in (
+        PureKLUFactorization, SupernodalLUFactorization,
+        SparseColumnPivotedQRFactorization,
+    )
+    @eval function LinearSolve.init_cacheval(
+            alg::$algT,
+            A::Union{Symmetric{T, S}, Hermitian{T, S}},
+            b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+            verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+        ) where {T, S <: SparseMatrixCSC}
+        return LinearSolve.init_cacheval(
+            alg, parent(A), b, u, Pl, Pr, maxiters, abstol, reltol, verbose,
+            assumptions
+        )
+    end
+end
 
 function LinearSolve.defaultalg(
         A::AbstractSparseMatrixCSC{Tv, Ti}, b,
@@ -408,7 +462,7 @@ end
         )
         A = cache.A
         A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
-        A = convert(AbstractMatrix, A)
+        A = _sparse_factor_operand(A)
         if cache.isfresh
             cacheval = LinearSolve.@get_cacheval(cache, :UMFPACKFactorization)
             if alg.reuse_symbolic
@@ -603,7 +657,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
     # Drop persistent nonstructural zeros when the assumption requests it; a no-op
     # (returns `A`) for the default solver and when no reduction is active.
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
-    A = convert(AbstractMatrix, A)
+    A = _sparse_factor_operand(A)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :KLUFactorization)
         if alg.reuse_symbolic
@@ -776,7 +830,7 @@ function SciMLBase.solve!(
     )
     A = cache.A
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
-    A = convert(AbstractMatrix, A)
+    A = _sparse_factor_operand(A)
     if cache.isfresh
         # PureKLU occupies the default polyalgorithm's `:KLUFactorization` slot
         # (the default's KLU choice resolves to PureKLU), so it reads that field.
@@ -952,7 +1006,7 @@ function SciMLBase.solve!(
     )
     A = cache.A
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
-    A = convert(AbstractMatrix, A)
+    A = _sparse_factor_operand(A)
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
     if cache.isfresh
@@ -1105,7 +1159,7 @@ function SciMLBase.solve!(
     )
     A = cache.A
     A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
-    A = convert(AbstractMatrix, A)
+    A = _sparse_factor_operand(A)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :SparseColumnPivotedQRFactorization)
         Acsc = convert(SparseMatrixCSC, A)

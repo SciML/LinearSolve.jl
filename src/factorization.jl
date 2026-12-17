@@ -758,7 +758,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
             if issparsematrix(A) && alg.reuse_symbolic
                 # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
                 # If SparseMatrixCSC, check if the pattern has changed
-                if alg.check_pattern && pattern_changed(cacheval, A)
+                if is_shared_placeholder(cacheval) ||
+                        alg.check_pattern && pattern_changed(cacheval, A)
                     fact = lu(A, check = false)
                 else
                     fact = lu!(cacheval, A, check = false)

@@ -958,6 +958,74 @@ end
     end
 end
 
+@testset "transposed sparse matrices reach init (#1333)" begin
+    rng = Random.MersenneTwister(0)
+    n = 20
+    # non-symmetric, so `transpose(A) != A` and the wrapper is actually exercised
+    A = sparse(sprandn(rng, n, n, 0.3) + n * I)
+    Ac = sparse(sprandn(rng, ComplexF64, n, n, 0.3) + n * I)
+    Qs = sprandn(rng, n, n, 0.3)
+    Asym = sparse(Qs * Qs' + n * I)
+    b = randn(rng, n)
+    bc = randn(rng, ComplexF64, n)
+    @test !issymmetric(A)
+    @test Matrix(adjoint(Ac)) != Matrix(transpose(Ac))
+
+    for (W, rhs) in (
+            (transpose(A), b), (adjoint(A), b),
+            (transpose(Ac), bc), (adjoint(Ac), bc),
+            (Symmetric(Asym), b), (Hermitian(Asym), b),
+        )
+        @test_nowarn init(LinearProblem(W, rhs))
+        sol = solve(LinearProblem(W, rhs))
+        @test SciMLBase.successful_retcode(sol)
+        @test norm(Matrix(W) * sol.u - rhs) / norm(rhs) < 1.0e-6
+    end
+
+    # an explicitly named QR used to throw on a wrapped sparse matrix
+    for W in (transpose(A), adjoint(A))
+        sol = solve(LinearProblem(W, b), QRFactorization())
+        @test norm(Matrix(W) * sol.u - b) / norm(b) < 1.0e-10
+    end
+
+    # the eager QR and GenericLU slots only type the cache, they do not factorize
+    cv = init(LinearProblem(transpose(A), b)).cacheval
+    @test size(cv.QRFactorization) == (1, 1)
+    @test cv.GenericLUFactorization.fact.factors == transpose(A)
+
+    # a non-square wrapper takes the sparse QR
+    W = transpose(sprandn(rng, n ÷ 2, n, 0.3) + sparse(1.0I, n ÷ 2, n))
+    sol = solve(LinearProblem(W, b))
+    @test norm(W' * (W * sol.u - b)) / norm(W' * b) < 1.0e-10
+
+    # a wide one gets the minimum-norm solution, not SPQR's basic one
+    P = sparse(reshape([1.0, 1.0], 2, 1))
+    Pc = sparse(reshape([1.0 + 1im, 2.0 - 1im], 2, 1))
+    for alg in (nothing, QRFactorization(ColumnNorm(), false))
+        wide_solve(W, rhs) = alg === nothing ? solve(LinearProblem(W, rhs)) :
+            solve(LinearProblem(W, rhs), alg)
+        @test wide_solve(transpose(P), [1.0]).u ≈ [0.5, 0.5]
+        @test wide_solve(adjoint(P), [1.0]).u ≈ [0.5, 0.5]
+        @test wide_solve(adjoint(Pc), [1.0 + 2im]).u ≈ ComplexF64[-1 + 3im, 4 + 3im] / 7
+    end
+
+    # element types other than Float64 and ComplexF64 keep their own through a dense QR
+    for T in (Float32, ComplexF32, BigFloat), wrap in (transpose, adjoint)
+        W = wrap(sparse(T[4 1; 2 3]))
+        sol = solve(LinearProblem(W, W * T[2, -3]), QRFactorization(false))
+        @test eltype(sol.u) == T
+        @test sol.u ≈ T[2, -3]
+    end
+    W = transpose(sparse(Float32[1 0 1; 0 1 1]))
+    @test solve(LinearProblem(W, Float32[1, 2, 4])).u ≈ Float32[4, 7] / 3
+    @test solve(LinearProblem(W, Float32[1, 2, 4]), QRFactorization()).u ≈ Float32[4, 7] / 3
+
+    # the QR slot of a fixed-pattern matrix is a 1x1 stand-in too
+    Af = SparseArrays.fixed(A)
+    @test size(init(LinearProblem(transpose(Af), b), QRFactorization()).cacheval) == (1, 1)
+    @test solve(LinearProblem(transpose(Af), b), QRFactorization()).u ≈ Matrix(transpose(A)) \ b
+end
+
 @testset "__setfield! only writes fields that can hold the value" begin
     alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
     cacheval = init(LinearProblem([4.0 1.0; 1.0 3.0], [6.0, 7.0]), alg).cacheval

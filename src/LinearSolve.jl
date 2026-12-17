@@ -782,6 +782,7 @@ usemetal(x) = false
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+include("alg_specs.jl")
 
 PrecompileTools.@compile_workload begin
     A = rand(4, 4)

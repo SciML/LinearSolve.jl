@@ -223,7 +223,11 @@ end
     A = [0.0 1.0; 1.0 0.0]
     b = [1.0, 2.0]
     alias = LinearAliasSpecifier(alias_A = true)
-    for alg in (LUFactorization(; pivot = NoPivot()), GenericLUFactorization(NoPivot()))
+    for alg in (
+            LUFactorization(; pivot = NoPivot()), GenericLUFactorization(NoPivot()),
+            RFLUFactorization(; pivot = Val(false)),
+            GenericFactorization(A -> lu(A, NoPivot(); check = false)),
+        )
         @test solve(LinearProblem(copy(A), b), alg; alias).retcode == ReturnCode.Failure
     end
     sol = solve(LinearProblem(copy(A), b), LUFactorization())
@@ -239,6 +243,15 @@ end
     end
     @test sol.retcode == ReturnCode.Success
     @test sol.u ≈ [2.0, 0.0]
+end
+
+@testset "Normal equations can lose rank on full-rank input" begin
+    A = [1.0 1.0; 0.0 2.0^-30; 0.0 0.0]
+    b = [2.0, 2.0^-30, 0.0]
+    @test solve(LinearProblem(copy(A), b), NormalCholeskyFactorization()).retcode == ReturnCode.Failure
+    sol = solve(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [1.0, 1.0]
 end
 
 rankdeficientalgs = (

@@ -636,6 +636,8 @@ end
 
 @inline _failure_retcode(alg, F::LinearAlgebra.LU) =
     F.info > 0 && !_unpivoted_lu(alg) ? ReturnCode.Singular : ReturnCode.Failure
+# A custom factorization can use unpivoted LU without exposing its pivot policy.
+@inline _failure_retcode(::GenericFactorization, ::LinearAlgebra.LU) = ReturnCode.Failure
 @inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
 @inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
 

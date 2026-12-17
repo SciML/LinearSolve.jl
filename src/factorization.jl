@@ -2525,9 +2525,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; 
 
         if hasmethod(LinearAlgebra.issuccess, Tuple{typeof(fact)}) &&
                 !LinearAlgebra.issuccess(fact)
+            # The rounded Gram matrix can lose rank even when A has full column rank.
+            singular = any(col -> all(iszero, col), eachcol(A))
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+                alg, cache.u, nothing, nothing; retcode
             )
         end
 

@@ -424,7 +424,8 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
-            retcode = info_value > 0 ? ReturnCode.Singular : ReturnCode.Failure
+            singular = info_value > 0 && _matrix_allfinite(A_work)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode
             )
@@ -505,7 +506,7 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
-            singular = info_value > 0 && eltype(A) === T32
+            singular = info_value > 0 && eltype(A) === T32 && _matrix_allfinite(A_32)
             retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode

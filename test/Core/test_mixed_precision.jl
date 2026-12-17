@@ -147,6 +147,10 @@ end
         @testset "$(nameof(typeof(alg)))" begin
             @test solve(LinearProblem(copy(A), b), alg).retcode === ReturnCode.Failure
             @test solve(LinearProblem(Float32.(A), Float32.(b)), alg).retcode === ReturnCode.Singular
+            for invalid in (NaN, Inf)
+                prob = LinearProblem(Float32[0 1; 0 invalid], Float32[1, 2])
+                @test solve(prob, alg).retcode === ReturnCode.Failure
+            end
         end
     end
 end

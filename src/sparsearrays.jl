@@ -660,10 +660,14 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
         else
-            # Non-finite output can also come from a non-finite RHS.
+            # KLU can leave the factor status OK for a zero pivot in a larger block.
+            # A zero rcond alone can also come from underflow in a full-rank factor.
+            singular = all(isfinite, nonzeros(A)) && iszero(KLU.rcond(F)) &&
+                F.common.status == KLU.KLU_SINGULAR
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
     else

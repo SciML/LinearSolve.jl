@@ -89,3 +89,18 @@ if Base.get_extension(LinearSolve, :LinearSolveBLISExt) !== nothing
         test_direct_blas_resize(LinearSolve.BLISLUFactorization())
     end
 end
+
+@testset "Direct LU preserves failure for non-finite pivot breakdown" begin
+    for (available, alg) in (
+            (LinearSolve.useopenblas, OpenBLASLUFactorization()),
+            (LinearSolve.usemkl, MKLLUFactorization()),
+            (LinearSolve.__appleaccelerate_isavailable(), AppleAccelerateLUFactorization()),
+            (LinearSolve.useblis(nothing), BLISLUFactorization()),
+        )
+        available || continue
+        for T in (Float32, Float64), invalid in (NaN, Inf)
+            prob = LinearProblem(T[0 1; 0 invalid], T[1, 2])
+            @test solve(prob, alg).retcode === ReturnCode.Failure
+        end
+    end
+end

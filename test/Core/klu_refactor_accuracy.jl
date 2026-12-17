@@ -37,3 +37,26 @@ end
         @test solve!(cache).u ≈ T[4, 3]
     end
 end
+
+@testset "KLU diagnoses a singular multi-row block" begin
+    for T in (Float64, ComplexF64), Ti in unique((Int32, Int))
+        A = SparseMatrixCSC{T, Ti}(sparse(T[2 1; 1 4]))
+        singular = SparseMatrixCSC{T, Ti}(sparse(ones(T, 2, 2)))
+        b = T[3, 5]
+        alg = KLUFactorization()
+        @test solve(LinearProblem(copy(singular), copy(b)), alg).retcode === ReturnCode.Singular
+
+        cache = init(LinearProblem(copy(A), copy(b)), alg)
+        @test solve!(cache).retcode === ReturnCode.Success
+        cache.A = singular
+        @test solve!(cache).retcode === ReturnCode.Singular
+        @test solve!(cache).retcode === ReturnCode.Singular
+
+        cache.A = copy(A)
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ ones(T, 2)
+        cache.b = T[NaN, 5]
+        @test solve!(cache).retcode === ReturnCode.Failure
+    end
+end

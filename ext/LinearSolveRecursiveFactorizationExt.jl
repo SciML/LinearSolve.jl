@@ -27,7 +27,8 @@ function SciMLBase.solve!(
         cache.cacheval = (fact, ipiv)
         if !LinearAlgebra.issuccess(fact)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
-            retcode = P && fact.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
+            singular = P && fact.info > 0 && all(isfinite, fact.factors)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode
             )
@@ -174,7 +175,7 @@ function SciMLBase.solve!(
         cache.cacheval = (fact, ipiv, A_32, b_32, u_32)
 
         if !LinearAlgebra.issuccess(fact)
-            singular = P && fact.info > 0 && eltype(A) === T32
+            singular = P && fact.info > 0 && eltype(A) === T32 && all(isfinite, fact.factors)
             retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode

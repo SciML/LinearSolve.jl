@@ -136,6 +136,7 @@ SciMLBase.alg_spec(::Type{<:QRFactorization}) = SciMLBase.LinearAlgSpec(
     families = (:qr,),
     coverage = :core,
     dense = true,
+    sparse = true,
     rectangular = true,
 )
 
@@ -373,6 +374,43 @@ const _KRYLOVJL_SPECS = (
         gpu = true,
         constructor = () -> KrylovJL_LSMR(),
     ),
+    SciMLBase.LinearAlgSpec(
+        id = :krylov_fgmres,
+        name = "KrylovJL_FGMRES",
+        provider = :krylov,
+        families = (:krylov,),
+        coverage = :comprehensive,
+        dense = true,
+        sparse = true,
+        iterative = true,
+        gpu = true,
+        constructor = () -> KrylovJL_FGMRES(),
+    ),
+    SciMLBase.LinearAlgSpec(
+        id = :krylov_craigmr,
+        name = "KrylovJL_CRAIGMR",
+        provider = :krylov,
+        families = (:krylov, :least_norm),
+        coverage = :comprehensive,
+        dense = true,
+        sparse = true,
+        iterative = true,
+        rectangular = true,
+        gpu = true,
+        constructor = () -> KrylovJL_CRAIGMR(),
+    ),
+    SciMLBase.LinearAlgSpec(
+        id = :krylov_minares,
+        name = "KrylovJL_MINARES",
+        provider = :krylov,
+        families = (:krylov,),
+        coverage = :comprehensive,
+        dense = true,
+        sparse = true,
+        iterative = true,
+        gpu = true,
+        constructor = () -> KrylovJL_MINARES(),
+    ),
 )
 
 SciMLBase.alg_spec(::Type{<:KrylovJL}) = _KRYLOVJL_SPECS
@@ -384,7 +422,10 @@ function SciMLBase.alg_spec(alg::KrylovJL)
     m === Krylov.bicgstab! && return _KRYLOVJL_SPECS[3]
     m === Krylov.minres! && return _KRYLOVJL_SPECS[4]
     m === Krylov.lsmr! && return _KRYLOVJL_SPECS[5]
-    return _KRYLOVJL_SPECS
+    m === Krylov.fgmres! && return _KRYLOVJL_SPECS[6]
+    m === Krylov.craigmr! && return _KRYLOVJL_SPECS[7]
+    m === Krylov.minares! && return _KRYLOVJL_SPECS[8]
+    return nothing
 end
 
 SciMLBase.alg_spec(::Type{<:SimpleGMRES}) = SciMLBase.LinearAlgSpec(

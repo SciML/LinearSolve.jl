@@ -77,12 +77,26 @@ end
         @test sol.u ≈ x_sp_ref atol = 1.0e-10
     end
 
+    # Sparse rectangular QRFactorization (SPQR)
+    @test SciMLBase.alg_spec(QRFactorization).sparse === true
+    A_rect_sp = sparse([4.0 1.0; 1.0 5.0; 0.0 2.0])
+    b_rect = [1.0, 2.0, 3.0]
+    sol_rect = solve(LinearProblem(copy(A_rect_sp), copy(b_rect)), QRFactorization())
+    @test sol_rect.u ≈ Matrix(A_rect_sp) \ b_rect atol = 1.0e-10
+
     # Krylov tuple & instance dispatch
     k_specs = SciMLBase.alg_spec(KrylovJL)
-    @test k_specs isa Tuple && length(k_specs) == 5
+    @test k_specs isa Tuple && length(k_specs) == 8
     @test SciMLBase.alg_spec(KrylovJL_GMRES()).id === :krylov_gmres
     @test SciMLBase.alg_spec(KrylovJL_CG()).spd_only === true
+    @test SciMLBase.alg_spec(KrylovJL_BICGSTAB()).id === :krylov_bicgstab
+    @test SciMLBase.alg_spec(KrylovJL_MINRES()).id === :krylov_minres
     @test SciMLBase.alg_spec(KrylovJL_LSMR()).rectangular === true
+    @test SciMLBase.alg_spec(KrylovJL_FGMRES()).id === :krylov_fgmres
+    @test SciMLBase.alg_spec(KrylovJL_CRAIGMR()).id === :krylov_craigmr
+    @test SciMLBase.alg_spec(KrylovJL_CRAIGMR()).rectangular === true
+    @test SciMLBase.alg_spec(KrylovJL_MINARES()).id === :krylov_minares
+    @test SciMLBase.alg_spec(KrylovJL(; KrylovAlg = LinearSolve.Krylov.lsqr!)) === nothing
     for s in k_specs
         @test s.iterative && s.dense && s.sparse
         sol = solve(LinearProblem(copy(A_sp), copy(b_sp)), s.constructor())

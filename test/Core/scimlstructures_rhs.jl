@@ -59,6 +59,12 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         cos.([0.1i + 0.33j for i in 1:n, j in 1:m])
     )
     p = params()
+    short_params() = Parameters(
+        [SubproblemParameters(0.1i, 0.2i, 0.3i) for i in 1:(n - 1)], zeros(n - 1, m)
+    )
+    long_params() = Parameters(
+        [SubproblemParameters(0.1i, 0.2i, 0.3i) for i in 1:(n + 1)], zeros(n + 1, m)
+    )
     N = length(flatten(p))
     A = rand(N, N) + N * I
     reference = A \ flatten(p)
@@ -111,6 +117,30 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         # Forwarded from the inner flat cache.
         @test cache.maxiters == N
         @test cache.abstol isa Real
+    end
+
+    @testset "one-shot and initialization dimension mismatches" begin
+        for bad in (short_params(), long_params())
+            @test_throws DimensionMismatch solve(LinearProblem(A, bad))
+            @test_throws DimensionMismatch init(LinearProblem(A, bad), LUFactorization())
+        end
+    end
+
+    @testset "staged rectangular updates ($first_field first)" for first_field in (:A, :b)
+        rhs(values) = Parameters([SubproblemParameters(values[1], 0.0, 0.0)], reshape(values[2:end], 1, :))
+        cache = init(LinearProblem([2.0 0.0; 0.0 3.0], rhs([2.0, 6.0])), QRFactorization())
+        @test flatten(solve!(cache).u) ≈ [1.0, 2.0]
+        new_A = [2.0 0.0; 0.0 3.0; 1.0 1.0]
+        new_b = rhs(new_A * [4.0, 5.0])
+        updates = first_field === :A ? (:A => new_A, :b => new_b) : (:b => new_b, :A => new_A)
+
+        setproperty!(cache, first(updates)...)
+        @test_throws DimensionMismatch solve!(cache)
+        @test flatten(cache.u) ≈ [1.0, 2.0]
+        setproperty!(cache, last(updates)...)
+        sol = solve!(cache)
+        @test sol.u isa Parameters
+        @test flatten(sol.u) ≈ [4.0, 5.0]
     end
 
     # Array right-hand sides must not be diverted through this path.

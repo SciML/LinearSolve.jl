@@ -315,7 +315,16 @@ function LinearSolve.init_cacheval(
     return ArrayInterface.lu_instance(A), Ref{BlasInt}()
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::MKLLUFactorization;
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::MKLLUFactorization) = true
+
+function _solve_checked!(
         cache::LinearCache, alg::MKLLUFactorization;
         kwargs...
     )
@@ -449,7 +458,16 @@ function LinearSolve.init_cacheval(
     return (luinst, Ref{BlasInt}(), A_32, b_32, u_32)
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearCache, alg::MKL32MixedLUFactorization;
+        kwargs...
+    )
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::MKL32MixedLUFactorization) = true
+
+function _solve_checked!(
         cache::LinearCache, alg::MKL32MixedLUFactorization;
         kwargs...
     )

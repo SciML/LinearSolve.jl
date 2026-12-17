@@ -286,7 +286,7 @@ end
     solve!(cache)
     cache.b = rand(5, 6)
     @test_throws DimensionMismatch solve!(cache)
-    @test_throws "size(b) = (5, 6), size(x) = (10, 3)" solve!(cache)
+    @test_throws "`cache.b` must have 10 rows for this solve, got 5." solve!(cache)
 end
 
 @testset "GenericLU / default reject bad arguments before factorizing cache.A" begin

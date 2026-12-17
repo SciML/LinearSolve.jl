@@ -89,6 +89,74 @@ function get_julia_system(scale)
     return A, b
 end
 
+@testset "mixed native and replicated inputs" begin
+    native_A, native_b = getAb(2.0)
+    julia_A, julia_b = get_julia_system(1.0)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
+    for (A, b, expected) in (
+            (native_A, julia_b, ilower:iupper),
+            (julia_A, native_b, fill(2.0, local_size)),
+        )
+        @testset "$(typeof(A)) and $(typeof(b))" begin
+            cache = init(LinearProblem{true}(A, b), alg)
+            sol = solve!(cache)
+            @test sol.retcode == SciMLBase.ReturnCode.Success
+            copy!(local_sol, sol.u)
+            @test local_sol ≈ expected
+        end
+    end
+
+    shifted_A = HYPREMatrix(comm, ilower + 1, iupper + 1)
+    shifted_b = HYPREVector(comm, ilower + 1, iupper + 1)
+    @test_throws DimensionMismatch init(LinearProblem{true}(shifted_A, julia_b), alg)
+    @test_throws DimensionMismatch init(LinearProblem{true}(julia_A, shifted_b), alg)
+end
+
+@testset "native HYPRE init accepts replicated RHS updates" begin
+    r_lower, r_upper = rank == 0 ? (1, 2) : (3, 4)
+    A_nat = HYPREMatrix(comm, r_lower, r_upper)
+    b_nat = HYPREVector(comm, r_lower, r_upper)
+    assembler = HYPRE.start_assemble!(A_nat, b_nat)
+    for idx in r_lower:r_upper
+        HYPRE.assemble!(assembler, [idx], fill(2.0, 1, 1), fill(4.0, 1))
+    end
+    HYPRE.finish_assemble!(assembler)
+
+    alg_nat = HYPREAlgorithm(HYPRE.PCG; comm = comm)
+    cache_nat = init(LinearProblem(A_nat, b_nat), alg_nat)
+    sol0 = solve!(cache_nat)
+    @test sol0.retcode == SciMLBase.ReturnCode.Success
+    nat_local = Vector{Float64}(undef, 2)
+    copy!(nat_local, sol0.u)
+    @test nat_local ≈ fill(2.0, 2)
+
+    cache_nat.b = fill(12.0, 4)
+    sol1 = solve!(cache_nat)
+    @test sol1.retcode == SciMLBase.ReturnCode.Success
+    copy!(nat_local, sol1.u)
+    @test nat_local ≈ fill(6.0, 2)
+
+    SciMLBase.reinit!(cache_nat; b = fill(16.0, 4))
+    sol2 = solve!(cache_nat)
+    @test sol2.retcode == SciMLBase.ReturnCode.Success
+    copy!(nat_local, sol2.u)
+    @test nat_local ≈ fill(8.0, 2)
+
+    for bad_b in (fill(12.0, 5), fill(12.0, 2))
+        cache_nat.b = bad_b
+        @test_throws DimensionMismatch solve!(cache_nat)
+        SciMLBase.reinit!(cache_nat; b = bad_b)
+        @test_throws DimensionMismatch solve!(cache_nat)
+    end
+
+    cache_nat.b = fill(16.0, 4)
+    cache_nat.u = zeros(4)
+    sol3 = solve!(cache_nat)
+    @test sol3.retcode == SciMLBase.ReturnCode.Success
+    copy!(nat_local, sol3.u)
+    @test nat_local ≈ fill(8.0, 2)
+end
+
 A_julia, b_julia = get_julia_system(1.0)
 alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
 prob = LinearProblem(A_julia, b_julia)
@@ -116,6 +184,32 @@ sol = solve!(cache)
 copy!(local_sol, sol.u)
 @test local_sol ≈ fill(2.0, local_size)
 
+# Local wrappers can be reassigned without confusing their local ranges with
+# the global problem size tracked by the cache.
+cache.A = cache.A
+cache.b = cache.b
+sol = solve!(cache)
+@test sol.resid < TOL
+copy!(local_sol, sol.u)
+@test local_sol ≈ fill(2.0, local_size)
+
+shifted_A = HYPREMatrix(comm, ilower + 1, iupper + 1)
+shifted_b = HYPREVector(comm, ilower + 1, iupper + 1)
+old_A, old_b = cache.A, cache.b
+for (new_A, new_b) in ((shifted_A, old_b), (old_A, shifted_b))
+    cache.A = new_A
+    cache.b = new_b
+    @test_throws DimensionMismatch solve!(cache)
+    SciMLBase.reinit!(cache; A = new_A, b = new_b, u = cache.u)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
+SciMLBase.reinit!(cache; A = old_A, b = old_b, u = cache.u)
+sol = solve!(cache)
+@test sol.resid < TOL
+copy!(local_sol, sol.u)
+@test local_sol ≈ fill(2.0, local_size)
+
 _, b_julia = get_julia_system(3.0)
 cache.b = b_julia
 sol = solve!(cache)
@@ -123,6 +217,117 @@ sol = solve!(cache)
 @test sol.iters > 0
 copy!(local_sol, sol.u)
 @test local_sol ≈ fill(3.0, local_size)
+
+_, b_julia = get_julia_system(4.0)
+SciMLBase.reinit!(cache; b = b_julia)
+sol = solve!(cache)
+@test sol.resid < TOL
+copy!(local_sol, sol.u)
+@test local_sol ≈ fill(4.0, local_size)
+
+@testset "HYPRE cache updates on a congruent communicator" begin
+    dup = MPI.Comm_dup(comm)
+    A, b = get_julia_system(2.0)
+    _, b_new = get_julia_system(10.0)
+    bdup = HYPREVector(dup, b_new[ilower:iupper], ilower, iupper)
+    Adup = HYPREMatrix(dup, 2 .* A[ilower:iupper, :], ilower, iupper)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm = comm)
+    @testset "$update update" for update in (:rhs, :reinit, :matrix)
+        cache = init(LinearProblem(A, b), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        if update === :rhs
+            cache.b = bdup
+        elseif update === :reinit
+            SciMLBase.reinit!(cache; b = bdup)
+        else
+            cache.A = Adup
+        end
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        copy!(local_sol, sol.u)
+        @test local_sol ≈ fill(update === :matrix ? 1.0 : 10.0, local_size)
+    end
+end
+
+function native_diagonal_system(lower, upper, offset)
+    A = HYPREMatrix(comm, lower, upper)
+    b = HYPREVector(comm, lower, upper)
+    assembler = HYPRE.start_assemble!(A, b)
+    for idx in lower:upper
+        HYPRE.assemble!(assembler, [idx], fill(2.0, 1, 1), [2.0 * (idx + offset)])
+    end
+    HYPRE.finish_assemble!(assembler)
+    return A, b
+end
+
+@testset "complete native HYPRE repartitioning" begin
+    lower, upper = rank == 0 ? (1, 2) : (3, 4)
+    A, b = native_diagonal_system(lower, upper, 0)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm)
+    cache = init(LinearProblem(A, b), alg)
+    @test SciMLBase.successful_retcode(solve!(cache))
+
+    lower, upper = rank == 0 ? (1, 1) : (2, 4)
+    new_A, new_b = native_diagonal_system(lower, upper, 2)
+    reinit!(cache; A = new_A, b = new_b)
+    @test_throws DimensionMismatch solve!(cache)
+
+    reinit!(cache; A = new_A, b = new_b, u = zero(new_b))
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    local_u = Vector{Float64}(undef, upper - lower + 1)
+    copy!(local_u, sol.u)
+    @test local_u ≈ (lower:upper) .+ 2
+end
+
+@testset "native HYPRE reinit in rank-local order" begin
+    alg = HYPREAlgorithm(HYPRE.PCG; comm)
+    systems = map((4, 6)) do n
+        lower, upper = rank == 0 ? (1, n ÷ 2) : (n ÷ 2 + 1, n)
+        cache = init(LinearProblem(native_diagonal_system(lower, upper, 0)...), alg)
+        @test SciMLBase.successful_retcode(solve!(cache))
+        (; cache, n, lower, upper)
+    end
+    for (; cache) in (rank == 0 ? systems : reverse(systems))
+        reinit!(cache; A = cache.A, b = cache.b, u = cache.u)
+    end
+    MPI.Barrier(comm)
+    for (; cache, n, lower, upper) in systems
+        cache.b = [2.0 * (i + 5) for i in 1:n]
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        local_u = Vector{Float64}(undef, upper - lower + 1)
+        copy!(local_u, sol.u)
+        @test local_u ≈ (lower:upper) .+ 5
+    end
+end
+
+@testset "complete HYPRE replacement with replicated $replicated" for replicated in (:u, :A, :b)
+    alg = HYPREAlgorithm(HYPRE.PCG; comm)
+    old_lower, old_upper = rank == 0 ? (1, 2) : (3, 4)
+    cache = init(LinearProblem(native_diagonal_system(old_lower, old_upper, 0)...), alg)
+    @test SciMLBase.successful_retcode(solve!(cache))
+
+    lower, upper = rank == 0 ? (1, 3) : (4, 6)
+    new_A, new_b = native_diagonal_system(lower, upper, 2)
+    reinit!(
+        cache;
+        A = replicated === :A ? spdiagm(fill(2.0, 6)) : new_A,
+        b = replicated === :b ? [2.0 * (i + 2) for i in 1:6] : new_b,
+        u = replicated === :u ? zeros(6) : zero(new_b),
+    )
+    local_u = Vector{Float64}(undef, upper - lower + 1)
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    copy!(local_u, sol.u)
+    @test local_u ≈ (lower:upper) .+ 2
+
+    reinit!(cache; b = [2.0 * (i + 3) for i in 1:6])
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    copy!(local_u, sol.u)
+    @test local_u ≈ (lower:upper) .+ 3
+end
 
 # Automatic distributed construction failure retcode
 n_fail = 200

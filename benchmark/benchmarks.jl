@@ -41,6 +41,10 @@ SUITE["reuse"]["resolve_new_b"] = @benchmarkable begin
     c.b = $b2
     solve!(c)
 end
+SUITE["reuse"]["resolve_new_b_warm"] = @benchmarkable begin
+    c.b = $b2
+    solve!(c)
+end setup = (c = init($prob, LUFactorization()); solve!(c))
 
 # =============================================================================
 # Sparse linear solves

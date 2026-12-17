@@ -168,7 +168,13 @@ function LinearSolve.init_cacheval(
     return iterable
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::IterativeSolversJL; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::IterativeSolversJL; kwargs...)
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::IterativeSolversJL) = true
+
+function LinearSolve._solve_checked!(cache::LinearCache, alg::IterativeSolversJL; kwargs...)
     if cache.precsisfresh && !isnothing(alg.precs)
         Pl, Pr = alg.precs(cache.A, cache.p)
         cache.Pl = Pl

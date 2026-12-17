@@ -12,7 +12,16 @@ using SciMLLogging: @SciMLMessage
 
 LinearSolve.userecursivefactorization(A::Union{Nothing, AbstractMatrix}) = true
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::RFLUFactorization{P, T};
+        kwargs...
+    ) where {P, T}
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::RFLUFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::RFLUFactorization{P, T};
         kwargs...
     ) where {P, T}
@@ -150,7 +159,16 @@ function LinearSolve.init_cacheval(
     return (luinst, ipiv, A_32, b_32, u_32)
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::RF32MixedLUFactorization{P, T};
+        kwargs...
+    ) where {P, T}
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::RF32MixedLUFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::RF32MixedLUFactorization{P, T};
         kwargs...
     ) where {P, T}
@@ -202,7 +220,16 @@ function SciMLBase.solve!(
     )
 end
 
-function SciMLBase.solve!(
+@inline function SciMLBase.solve!(
+        cache::LinearSolve.LinearCache, alg::ButterflyFactorization;
+        kwargs...
+    )
+    LinearSolve._check_solve_problem_sizes(cache, false)
+    return LinearSolve._solve_checked!(cache, alg; kwargs...)
+end
+LinearSolve._checks_solve_problem_sizes(::ButterflyFactorization) = true
+
+function LinearSolve._solve_checked!(
         cache::LinearSolve.LinearCache, alg::ButterflyFactorization;
         kwargs...
     )

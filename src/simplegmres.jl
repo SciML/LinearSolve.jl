@@ -391,7 +391,13 @@ function _gmres_reusable(cv, alg::SimpleGMRES, cache::LinearCache)
         cv.PlisI == _no_preconditioner(cache.Pl) && cv.PrisI == _no_preconditioner(cache.Pr)
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::SimpleGMRES; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::SimpleGMRES; kwargs...)
+    _check_solve_problem_sizes(cache, false)
+    return _solve_checked!(cache, alg; kwargs...)
+end
+_checks_solve_problem_sizes(::SimpleGMRES) = true
+
+function _solve_checked!(cache::LinearCache, alg::SimpleGMRES; kwargs...)
     cv = cache.cacheval
     if cache.isfresh && _gmres_reusable(cv, alg, cache)
         cv.A = cache.A

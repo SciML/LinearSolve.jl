@@ -127,7 +127,14 @@ for Alg in _LOWRANK_ALGS
         )
     end
 
-    @eval function SciMLBase.solve!(
+    @eval @inline function SciMLBase.solve!(
+            cache::LinearCache{<:LowRankUpdatedMatrix}, alg::$Alg; kwargs...
+        )
+        _check_solve_problem_sizes(cache, false)
+        return _lowrank_solve!(cache, alg)
+    end
+
+    @eval @inline function _solve_checked!(
             cache::LinearCache{<:LowRankUpdatedMatrix}, alg::$Alg; kwargs...
         )
         return _lowrank_solve!(cache, alg)

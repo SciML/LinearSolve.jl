@@ -534,7 +534,7 @@ end
     cache = init(LinearProblem(A, randn(size(A, 1), 2)), SupernodalLUFactorization())
     solve!(cache)
     cache.b = randn(size(A, 1) - 20, 2)
-    @test_throws "size(B) = (80, 2), size(X) = (100, 2)" solve!(cache)
+    @test_throws "`cache.b` must have 100 rows for this solve, got 80." solve!(cache)
     @test_throws DimensionMismatch solve!(cache)
 end
 

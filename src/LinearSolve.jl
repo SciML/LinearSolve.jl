@@ -330,6 +330,9 @@ __is_extension_loaded(::Val) = false
 # Check if a sparsity pattern has changed
 pattern_changed(fact, A) = false
 
+# Whether `fact` is a placeholder cacheval shared between caches, which `lu!` must not mutate.
+is_shared_placeholder(fact) = false
+
 function _fast_sym_givens! end
 
 # Code

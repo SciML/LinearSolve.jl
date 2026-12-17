@@ -134,16 +134,17 @@ end
     @test full_precision.retcode === ReturnCode.Success
     @test full_precision.u == [1.0, 2.0]
 
-    for (available, alg) in (
-            (LinearSolve.useopenblas, OpenBLAS32MixedLUFactorization()),
-            (LinearSolve.usemkl, MKL32MixedLUFactorization()),
-            (Sys.isapple(), AppleAccelerate32MixedLUFactorization()),
+    for (available, algorithm) in (
+            (LinearSolve.useopenblas, OpenBLAS32MixedLUFactorization),
+            (LinearSolve.usemkl, MKL32MixedLUFactorization),
+            (LinearSolve.__appleaccelerate_isavailable(), AppleAccelerate32MixedLUFactorization),
             (
                 Base.get_extension(LinearSolve, :LinearSolveRecursiveFactorizationExt) !== nothing,
-                RF32MixedLUFactorization(),
+                RF32MixedLUFactorization,
             ),
         )
         available || continue
+        alg = algorithm()
         @testset "$(nameof(typeof(alg)))" begin
             @test solve(LinearProblem(copy(A), b), alg).retcode === ReturnCode.Failure
             @test solve(LinearProblem(Float32.(A), Float32.(b)), alg).retcode === ReturnCode.Singular

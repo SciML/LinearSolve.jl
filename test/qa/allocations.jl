@@ -52,6 +52,34 @@ function generic_lu_solve_allocations(cache, Awork, A)
     return @allocated solve!(cache)
 end
 
+@testset "Wrapped LU refactorization reuses matrix storage" begin
+    n = 128
+    A = rand(n, n) + n * I
+    A2 = rand(n, n) + n * I
+    b = rand(n)
+    @testset "$factor" for (factor, budget) in ((lu, sizeof(A) + 8192), (lu!, 8192))
+        cache = init(LinearProblem(A, b), GenericFactorization(factor))
+        @test generic_lu_solve_allocations(cache, cache.A, A2) <= budget
+        @test cache.u ≈ A2 \ b
+        @test cache.A == A2
+    end
+end
+
+@testset "Configured in-place LU on an aliased matrix" begin
+    n = 512
+    A = rand(n, n) + n * I
+    W = copy(A)
+    x = rand(n)
+    b = A * x
+    f(A) = lu!(A; check = false)
+    cache = init(
+        LinearProblem(W, b), GenericFactorization(f);
+        alias = LinearAliasSpecifier(alias_A = true)
+    )
+    @test generic_lu_solve_allocations(cache, W, A) < 16 * 1024
+    @test isapprox(cache.u, x; rtol = 1.0e-12)
+end
+
 @testset "GenericLUFactorization solve! is allocation-free" begin
     n = 100
     A = rand(n, n) + n * I

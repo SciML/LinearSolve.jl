@@ -869,16 +869,19 @@ function LinearSolve.init_cacheval(
     return nothing
 end
 
+# Shared by every cache, so `solve!` must never `snlu!` into it. A 0×0 factorization
+# has no dense block caches, so `dense_alg` does not affect it.
+const PREALLOCATED_SNLU = SNLU.snlu(
+    SparseMatrixCSC{Float64, Int64}(0, 0, [Int64(1)], Int64[], Float64[])
+)
+
 function LinearSolve.init_cacheval(
         alg::SupernodalLUFactorization, A::AbstractSparseArray{Float64, Int64}, b, u,
         Pl, Pr,
         maxiters::Int, abstol, reltol,
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
-    return SNLU.snlu(
-        SparseMatrixCSC{Float64, Int64}(0, 0, [Int64(1)], Int64[], Float64[]);
-        dense_alg = alg.dense_alg
-    )
+    return PREALLOCATED_SNLU
 end
 
 # SupernodalLU is pure Julia and factors any `Number` element type.  The empty
@@ -961,8 +964,8 @@ function SciMLBase.solve!(
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-        if alg.reuse_symbolic && size(cacheval) == size(As) &&
-                nnz(cacheval.A) == nnz(As) &&
+        if alg.reuse_symbolic && cacheval !== PREALLOCATED_SNLU &&
+                size(cacheval) == size(As) && nnz(cacheval.A) == nnz(As) &&
                 !(alg.check_pattern && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)
@@ -1208,6 +1211,18 @@ end
             BLASELTYPES,
         }
         cholesky(sparse(reshape([one(T)], 1, 1)))
+    end
+
+    # These `solve!`s replace the slot with a new factorization instead of
+    # refactorizing into it, so it can be shared.
+    for Alg in (:CholeskyFactorization, :NormalCholeskyFactorization)
+        @eval function LinearSolve.init_cacheval(
+                alg::$Alg, A::SparseMatrixCSC{Float64, Int}, b, u, Pl, Pr,
+                maxiters::Int, abstol, reltol,
+                verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+            )
+            return PREALLOCATED_CHOLMOD
+        end
     end
 end # @static if Base.USE_GPL_LIBS
 
@@ -1470,6 +1485,19 @@ function LinearSolve.init_cacheval(
     )
     return ArrayInterface.qr_instance(convert(AbstractMatrix, A), alg.pivot)
 end
+
+@static if Base.USE_GPL_LIBS
+    # SPQR has no in-place refactorization, so one placeholder can be shared.
+    const PREALLOCATED_SPQR = qr(sparse(reshape([1.0], 1, 1)))
+
+    function LinearSolve.init_cacheval(
+            alg::QRFactorization, A::SparseMatrixCSC{Float64, Int}, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        )
+        return PREALLOCATED_SPQR
+    end
+end # @static if Base.USE_GPL_LIBS
 
 function LinearSolve.init_cacheval(
         alg::QRFactorization, A::Symmetric{<:Number, <:SparseMatrixCSC}, b, u, Pl, Pr,

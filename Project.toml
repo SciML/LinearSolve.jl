@@ -1,6 +1,6 @@
 name = "LinearSolve"
 uuid = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
-version = "5.20.0"
+version = "5.20.1"
 authors = ["SciML"]
 
 [deps]
@@ -195,7 +195,7 @@ PrecompileTools = "1.2"
 Preferences = "1.4"
 PureKLU = "1.6"
 PureUMFPACK = "1"
-Reactant = "0.2.230"
+Reactant = "0.2.289"
 Random = "1.10"
 RecursiveArrayTools = "4"
 RecursiveFactorization = "0.2.27"

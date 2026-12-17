@@ -1570,6 +1570,15 @@ end
     sol_sing = solve(LinearProblem(Asing, rand(6)), LUFactorization())
     @test sol_sing.retcode === ReturnCode.Singular
 
+    Aperm = BlockDiagonal([[0.0 1.0; 1.0 0.0], [1.0 0.0; 0.0 1.0]])
+    prob = LinearProblem(Aperm, [1.0, 2.0, 3.0, 4.0])
+    @test solve(
+        prob, LUFactorization(; pivot = NoPivot()); alias = LinearAliasSpecifier(alias_A = false)
+    ).retcode === ReturnCode.Failure
+    sol_perm = solve(prob, LUFactorization())
+    @test sol_perm.retcode === ReturnCode.Success
+    @test sol_perm.u == [2.0, 1.0, 3.0, 4.0]
+
     # Rectangular blocks do not decompose into independent square subsystems,
     # so they keep the generic dense representation.
     Arect = BlockDiagonal([rand(2, 3), rand(3, 2)])

@@ -54,6 +54,11 @@ the same rank truncation LAPACK's `xGELSY` and hence `A \ b` uses),
 `QRFactorization()` reports `ReturnCode.Singular` on an exactly rank-deficient
 matrix rather than falling back.
 
+Use `SciMLBase.successful_retcode(sol)` to decide whether to try another solver.
+Some algorithms now return the more specific `ReturnCode.Singular` for cases
+that previously returned `ReturnCode.Failure`. For example, a failed unpivoted
+QR solve can be retried with `QRFactorization(ColumnNorm())`.
+
 #### Mixed Precision Methods
 
 For large well-conditioned problems where memory bandwidth is the bottleneck, mixed precision 

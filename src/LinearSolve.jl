@@ -634,9 +634,16 @@ end
 @inline _notsuccessful(F) = hasmethod(LinearAlgebra.issuccess, (typeof(F),)) ?
     !LinearAlgebra.issuccess(F) : false
 
-@inline _failure_retcode(alg, ::LinearAlgebra.LU) = ReturnCode.Singular
+@inline _failure_retcode(alg, F::LinearAlgebra.LU) =
+    F.info > 0 && !_unpivoted_lu(alg) ? ReturnCode.Singular : ReturnCode.Failure
 @inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
 @inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
+
+# An unpivoted LU can break down on an invertible matrix. Older LU kernels
+# report the zero pivot with a positive info value even without pivoting.
+@inline _unpivoted_lu(::Any) = false
+@inline _unpivoted_lu(alg::Union{LUFactorization, GenericLUFactorization}) =
+    _normalize_pivot(alg.pivot) isa NoPivot
 
 @inline _alg_failure_retcode(::Any) = ReturnCode.Failure
 @inline _alg_failure_retcode(::Union{LUFactorization, QRFactorization}) = ReturnCode.Singular

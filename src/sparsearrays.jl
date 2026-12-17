@@ -27,7 +27,7 @@ using SciMLLogging: @SciMLMessage
 using SpecializedDeepcopy: specialized_deepcopy
 
 @static if Base.USE_GPL_LIBS
-    using SparseArrays.UMFPACK: UMFPACK_OK, UMFPACK_WARNING_singular_matrix,
+    using SparseArrays.UMFPACK: UMFPACK_OK,
         get_umfpack_control,
         JL_UMFPACK_PRL, JL_UMFPACK_DENSE_ROW, JL_UMFPACK_DENSE_COL,
         JL_UMFPACK_BLOCK_SIZE, JL_UMFPACK_ORDERING,
@@ -35,6 +35,9 @@ using SpecializedDeepcopy: specialized_deepcopy
         JL_UMFPACK_SINGLETONS, JL_UMFPACK_ALLOC_INIT,
         JL_UMFPACK_SYM_PIVOT_TOLERANCE, JL_UMFPACK_SCALE,
         JL_UMFPACK_FRONT_ALLOC_INIT, JL_UMFPACK_DROPTOL, JL_UMFPACK_IRSTEP
+
+    # UMFPACK_WARNING_singular_matrix in the public umfpack.h status codes.
+    const UMFPACK_SINGULAR_STATUS = 1
 end
 using Base: /, \, convert
 using SciMLBase: SciMLBase, LinearProblem, ReturnCode
@@ -447,7 +450,7 @@ end
             SciMLBase.build_linear_solution(
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
-        elseif F.status == UMFPACK_WARNING_singular_matrix
+        elseif F.status == UMFPACK_SINGULAR_STATUS
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
@@ -649,17 +652,10 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
         else
-            # KLU can report `KLU_OK` on a numerically singular matrix (a
-            # tiny-but-nonzero pivot, common when explicit stored zeros mask a
-            # rank deficiency) yet produce non-finite output. Surface that as a
-            # failure instead of a silent NaN `Success`, matching the default
-            # solver's finiteness check.
-            @SciMLMessage(
-                "Solver produced non-finite values; matrix is likely singular",
-                cache.verbose, :solver_failure
-            )
+            # Non-finite output can also come from a non-finite RHS.
+            @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
     else
@@ -832,17 +828,9 @@ function SciMLBase.solve!(
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
         else
-            # PureKLU (like SuiteSparse KLU) can report `KLU_OK` on a numerically
-            # singular matrix (a tiny-but-nonzero pivot, common when explicit
-            # stored zeros mask a rank deficiency) yet produce non-finite output.
-            # Surface that as a failure instead of a silent NaN `Success`,
-            # matching the default solver's finiteness check.
-            @SciMLMessage(
-                "Solver produced non-finite values; matrix is likely singular",
-                cache.verbose, :solver_failure
-            )
+            @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
     else
@@ -1007,11 +995,16 @@ function SciMLBase.solve!(
             y, rejected = _snlu_solve!(cache.u, F, cache.b)
         end
     end
-    # Static pivoting never aborts: a numerically singular system factors with
-    # perturbed pivots and produces a finite but meaningless solution. When
-    # pivots were perturbed (rare), verify the residual so singularity surfaces as `Singular`.
-    ok = all(isfinite, y)
-    if ok && SNLU.nperturbed(F) > 0
+    if !all(isfinite, y)
+        @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
+    # Static pivoting can produce inaccurate solutions for both singular and
+    # ill-conditioned full-rank systems. Check the residual when pivots changed.
+    ok = true
+    if SNLU.nperturbed(F) > 0
         bn = LinearAlgebra.norm(cache.b)
         limit = 1.0e-6 * max(bn, floatmin(real(eltype(F.ir_r))))
         if rejected
@@ -1030,12 +1023,19 @@ function SciMLBase.solve!(
             alg, y, nothing, nothing; retcode = ReturnCode.Success
         )
     else
+        # A zero column proves singularity. For the other rejected solves, the
+        # residual alone only tells us that the computed solution is inaccurate.
+        vals = nonzeros(As)
+        zero_column = any(axes(As, 2)) do j
+            all(k -> iszero(vals[k]), SparseArrays.nzrange(As, j))
+        end
+        retcode = zero_column ? ReturnCode.Singular : ReturnCode.APosterioriSafetyFailure
         @SciMLMessage(
-            "Solver produced a non-finite or inaccurate solution; matrix is likely singular",
+            "Solver failed the residual check after perturbing pivots",
             cache.verbose, :solver_failure
         )
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+            alg, cache.u, nothing, nothing; retcode
         )
     end
 end

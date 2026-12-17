@@ -142,9 +142,10 @@ function _lowrank_solve!(cache::LinearCache{<:LowRankUpdatedMatrix}, alg)
         A = cache.alias_A ? M.A : copy(M.A)
         fact = do_factorization(alg, A, cache.b, cache.u)
         if _notsuccessful(fact)
+            # Woodbury needs an invertible base matrix even if the updated operator is invertible.
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, cache; retcode = _failure_retcode(alg, fact)
+                alg, cache.u, nothing, cache; retcode = ReturnCode.Failure
             )
         end
         AiU = fact \ Matrix(M.U)

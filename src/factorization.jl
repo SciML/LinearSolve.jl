@@ -375,8 +375,8 @@ overhead at those sizes; larger vectors and matrix right-hand sides use `ldiv!`
     against a copy of the original `A` and return `ReturnCode.APosterioriSafetyFailure`
     if its norm exceeds `abstol + reltol * norm(b)`. Defaults to `false`.
 
-Cache-based forward solves report a failed factorization or a non-finite computed solution as
-`ReturnCode.Failure`.
+Cache-based forward solves report detected singular factors as `ReturnCode.Singular`.
+Unpivoted LU breakdown and non-finite computed solutions report `ReturnCode.Failure`.
 """
 Base.@kwdef struct LUFactorization{P} <: AbstractDenseFactorization
     pivot::P = LinearAlgebra.RowMaximum()
@@ -916,7 +916,7 @@ function SciMLBase.solve!(
 
     if !_generic_lu_solve!(cacheval, A, cache.u, cache.b, alg.pivot, cache.isfresh)
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+            alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, cacheval.fact)
         )
     end
     cache.isfresh = false
@@ -1115,9 +1115,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
         cache.cacheval = luf
         if !LinearAlgebra.issuccess(luf)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
-            retcode = luf.info < 0 ? ReturnCode.Failure : ReturnCode.Singular
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode
+                alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, luf)
             )
         end
         cache.isfresh = false

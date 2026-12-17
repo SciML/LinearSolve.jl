@@ -247,7 +247,7 @@ run_qa(
         all_explicit_imports_via_owners = (;
             ignore = (
                 Symbol("@blasfunc"), :AbstractSciMLOperator, :ArrayInterface,
-                :UMFPACK_OK, :UMFPACK_WARNING_singular_matrix, :chkstride1, :init,
+                :UMFPACK_OK, :chkstride1, :init,
                 :inv, :solve, Symbol("solve!"),
             ),
         ),
@@ -263,7 +263,7 @@ run_qa(
             ignore = (
                 Symbol("@blasfunc"), :AbstractSciMLOperator, :AbstractSparseMatrixCSC,
                 :ArrayInterface, :BLASELTYPES, :BlasInt,
-                :StaticArray, :UMFPACK_OK, :UMFPACK_WARNING_singular_matrix,
+                :StaticArray, :UMFPACK_OK,
                 :build_eigenvalue_solution, :chkargsok, :chkfinite, :chkstride1,
                 :getcolptr, :inv, :pattern_changed,
                 :require_one_based_indexing,

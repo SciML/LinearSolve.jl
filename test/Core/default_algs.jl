@@ -122,15 +122,19 @@ let As = sparse([1.0 0.0; 0.0 0.0]), bs = [1.0, 0.0]
     @test all(isfinite, sols.u)
 end
 
-# Singular matrix with an *explicit stored zero* pivot: KLU/PureKLU report
-# `KLU_OK` but produce a non-finite solution. The finiteness guard must surface
-# that as `Singular` rather than a silent `Success` with NaNs.
+# Both KLU backends detect singular factors even with an explicit stored zero.
 let A_ez = sparse([1, 2], [1, 2], [1.0, 0.0], 2, 2), b_ez = ones(2)
     klu_sol = solve(LinearProblem(A_ez, b_ez), KLUFactorization())
     @test klu_sol.retcode == ReturnCode.Singular
     @test !any(isnan, klu_sol.u)  # not a silent NaN Success
     @test solve(LinearProblem(A_ez, b_ez), PureKLUFactorization()).retcode ==
         ReturnCode.Singular
+end
+
+let A = sparse([1.0 0.0; 0.0 2.0]), b = [NaN, 1.0]
+    for alg in (KLUFactorization(), PureKLUFactorization())
+        @test solve(LinearProblem(A, b), alg).retcode == ReturnCode.Failure
+    end
 end
 
 # Generic (non-BLAS) element types such as BigFloat use the pure-Julia PureKLU as

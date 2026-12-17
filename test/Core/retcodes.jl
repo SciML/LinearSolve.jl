@@ -219,6 +219,28 @@ lualgs = (
     end
 end
 
+@testset "Unpivoted direct solver failures" begin
+    A = [0.0 1.0; 1.0 0.0]
+    b = [1.0, 2.0]
+    alias = LinearAliasSpecifier(alias_A = true)
+    for alg in (LUFactorization(; pivot = NoPivot()), GenericLUFactorization(NoPivot()))
+        @test solve(LinearProblem(copy(A), b), alg; alias).retcode == ReturnCode.Failure
+    end
+    sol = solve(LinearProblem(copy(A), b), LUFactorization())
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u == [2.0, 1.0]
+
+    A = [1.0 0.0; 1.0 0.0; 0.0 0.0]
+    b = [2.0, 2.0, 0.0]
+    sol = solve(LinearProblem(copy(A), b), QRFactorization())
+    @test sol.retcode == ReturnCode.Singular
+    if !SciMLBase.successful_retcode(sol)
+        sol = solve(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+    end
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [2.0, 0.0]
+end
+
 rankdeficientalgs = (
     QRFactorization(LinearAlgebra.ColumnNorm()),
     KrylovJL_GMRES(),

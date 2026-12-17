@@ -1285,7 +1285,7 @@ end
 end
 
 """
-    _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+    _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
 
 Adjoint solve for the state where a previous solve fell back to QR
 (`fell_back_to_qr` set, matrix unchanged since). The slot
@@ -1307,10 +1307,10 @@ is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
 and the dense-style fresh pivoted QR for a materialized `QRPivoted` (whose
 forward solve is already the minimum-norm least-squares one).
 """
-function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
     cv = cache.cacheval
     if !_used_sparse_qr_fallback(cache.alg)
-        A = cv.A_backup
+        A = A_backup
         Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
             qr(Aq)
@@ -1347,8 +1347,16 @@ else
     ...
 end
 ```
+
+`fell_back_to_qr` selects the `_qr_fallback_adjoint_eval` route. It defaults to
+the cache's current state; a reverse rule passes the route its own forward solve took,
+because a later solve on the same matrix can fall back to QR after this one used LU.
 """
-@generated function defaultalg_adjoint_eval(cache::LinearCache, dy)
+@generated function defaultalg_adjoint_eval(
+        cache::LinearCache, dy,
+        fell_back_to_qr::Bool = cache.cacheval isa DefaultLinearSolverInit &&
+            cache.cacheval.fell_back_to_qr && !cache.isfresh
+    )
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
         newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
@@ -1418,8 +1426,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
-        if cache.cacheval isa DefaultLinearSolverInit &&
-                cache.cacheval.fell_back_to_qr && !cache.isfresh
+        if fell_back_to_qr
             _qr_fallback_adjoint_eval(cache, dy)
         else
             $alg_dispatch

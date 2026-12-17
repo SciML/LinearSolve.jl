@@ -155,9 +155,8 @@ function SciMLBase.solve!(
         fact = LinearSolve.do_factorization(alg, A_work, cache.b, cache.u)
         cache.cacheval = fact
         if !LinearAlgebra.issuccess(fact)
-            singular = any(fact.facts) do F
-                !_bd_issuccess(F) && LinearSolve._failure_retcode(alg, F) === ReturnCode.Singular
-            end
+            singular = !(_bd_pivot(alg.pivot) isa LinearAlgebra.NoPivot) &&
+                any(F -> F isa LinearAlgebra.LU && F.info > 0, fact.facts)
             retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode

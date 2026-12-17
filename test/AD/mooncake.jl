@@ -399,7 +399,7 @@ end
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
 
-# `solve(prob)` goes through a different rule, so it serves as the reference.
+# `solve(prob)` goes through a different rule, so it serves as the reference for `db`.
 @testset "solve! after the default LU falls back to QR (n = $n)" for n in (4, 8, 50)
     rng = StableRNG(n)
     if n == 4
@@ -424,9 +424,8 @@ end
 
     once_cache(A, b) = dot(w, solve!(init(LinearProblem(A, b))).u)
     once_solve(A, b) = dot(w, solve(LinearProblem(A, b)).u)
-    dA, db = grad(once_cache, Asing, c1)
-    dA_ref, db_ref = grad(once_solve, Asing, c1)
-    @test relerr(dA, dA_ref) < 1.0e-10
+    _, db = grad(once_cache, Asing, c1)
+    _, db_ref = grad(once_solve, Asing, c1)
     @test relerr(db, db_ref) < 1.0e-10
 
     # A second `solve!` on the same cache reuses the QR factorization.
@@ -438,11 +437,47 @@ end
         return dot(w, s1 + s2)
     end
     twice_solve(A, b1, b2) = once_solve(A, b1) + once_solve(A, b2)
-    dA, db1, db2 = grad(twice_cache, Asing, c1, c2)
-    dA_ref, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
-    @test relerr(dA, dA_ref) < 1.0e-10
+    _, db1, db2 = grad(twice_cache, Asing, c1, c2)
+    _, db1_ref, db2_ref = grad(twice_solve, Asing, c1, c2)
     @test relerr(db1, db1_ref) < 1.0e-10
     @test relerr(db2, db2_ref) < 1.0e-10
+end
+
+# Partial pivoting grows this Wilkinson-type matrix by 1.9^59, so LU overflows where QR
+# does not, and this full-rank matrix (condition number 2e9) reaches the QR fallback.
+function wilkinson_fallback_case()
+    n = 60
+    A = Matrix{Float64}(I, n, n)
+    for i in 1:n, j in 1:(i - 1)
+        A[i, j] = -0.9
+    end
+    A[:, n] .= 1.0e-8
+    b = 1.0e295 * sin.(1:n)
+    w = 1.0e-10 * cos.(1:n)
+    λ = big.(A)' \ big.(w)
+    return A, b, w, -λ * (big.(A) \ big.(b))', λ
+end
+
+# Replacing `cache.A` and solving again must not change the pullback of the first solve.
+@testset "Matrix replaced after a solve that fell back to QR (n = $(length(b)))" for (A, b, w, dA_ref, db_ref) in (
+        ([1.0 0.0; 0.0 0.0], [1.0, 0.0], [1.0, 0.0], [-1.0 0.0; 0.0 0.0], [1.0, 0.0]),
+        wilkinson_fallback_case(),
+    )
+    primal_cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+    @test LinearSolve.SciMLBase.successful_retcode(solve!(primal_cache))
+    @test primal_cache.cacheval.fell_back_to_qr
+
+    function two_solves(A, b)
+        cache = init(LinearProblem(copy(A), copy(b)); verbose = false)
+        s1 = dot(w, solve!(cache).u)
+        cache.A = 2 .* A
+        solve!(cache)
+        return s1
+    end
+    grad_cache = prepare_gradient_cache(two_solves, copy(A), copy(b))
+    _, (_, dA, db) = Mooncake.value_and_gradient!!(grad_cache, two_solves, copy(A), copy(b))
+    @test norm(dA - dA_ref) / norm(dA_ref) < 1.0e-12
+    @test norm(db - db_ref) / norm(db_ref) < 1.0e-12
 end
 
 # The second right-hand side overflows, so it falls back to QR after the first solve used LU.

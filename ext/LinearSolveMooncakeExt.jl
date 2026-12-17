@@ -83,6 +83,10 @@ function Mooncake.rrule!!(
     # after this one used LU, and the pullback must still use this solve's LU.
     fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
         cache.cacheval.fell_back_to_qr && !cache.isfresh
+    # The matrix a dense QR fallback solved: a later solve overwrites the cache's backup of
+    # it, and `cache.A` can hold QR factors.
+    A_fwd = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) ?
+        copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
@@ -100,7 +104,9 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        if sensealg.linsolve === missing &&
+        if sensealg.linsolve === missing && A_fwd !== nothing
+            λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
+        elseif sensealg.linsolve === missing &&
                 LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing

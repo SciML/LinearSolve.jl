@@ -80,16 +80,16 @@ end
     end
 end
 
-@testset "singular refactorization reports Failure without throwing" begin
+@testset "singular refactorization reports an unsuccessful status" begin
     n = 8
     Agood = rand(rng, n, n) + n * I
     Asing = copy(Agood)
     Asing[:, 1] .= 0 # exactly rank-deficient, singular under any pivoting
     b = rand(rng, n)
 
-    @testset "$(name)" for (name, alg) in (
-            ("RowMaximum", LUFactorization()),
-            ("NoPivot", LUFactorization(pivot = NoPivot())),
+    @testset "$(name)" for (name, alg, retcode) in (
+            ("RowMaximum", LUFactorization(), ReturnCode.Singular),
+            ("NoPivot", LUFactorization(pivot = NoPivot()), ReturnCode.Failure),
         )
         cache = init(
             LinearProblem(copy(Agood), copy(b)), alg;
@@ -100,7 +100,7 @@ end
 
         # warm cycle so the singular refactorization exercises the reuse path
         refactor_solve!(cache, Awork, Agood)
-        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Singular
+        @test refactor_solve!(cache, Awork, Asing).retcode == retcode
 
         # the cache recovers on the next nonsingular refactorization
         sol = refactor_solve!(cache, Awork, Agood)

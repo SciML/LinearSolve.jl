@@ -188,6 +188,22 @@ function _csc_to_csr_0based(A::AbstractSparseMatrixCSC)
     return rowptr, colind, outvals
 end
 
+# `b` and `u` are caller-owned. Assigning `cache.b` does not resize `cache.u`, and
+# `STRUMPACK_matsolve` writes one column per right-hand side with no destination count.
+function _strumpack_rhs_counts(A, b, u)
+    n, m = size(A)
+    brows, bcols = size(b, 1), size(b, 2)
+    urows, ucols = size(u, 1), size(u, 2)
+    if brows != n || urows != m || bcols != ucols
+        throw(
+            DimensionMismatch(
+                "STRUMPACKFactorization expected `b` with $n rows and `u` with $m rows and the same number of columns, got size(b) = $(size(b)) and size(u) = $(size(u))"
+            )
+        )
+    end
+    return bcols, brows, urows
+end
+
 function _retcode_from_strumpack(info::Cint)
     return if info == STRUMPACK_SUCCESS
         ReturnCode.Success
@@ -244,7 +260,9 @@ function SciMLBase.solve!(
 
     _ensure_initialized!(scache, alg)
 
-    if size(cache.b, 2) > 1 && _strumpack_option(scache, :STRUMPACK_Krylov_solver) > STRUMPACK_REFINE
+    nrhs, ldb, ldx = _strumpack_rhs_counts(A, cache.b, cache.u)
+
+    if nrhs > 1 && _strumpack_option(scache, :STRUMPACK_Krylov_solver) > STRUMPACK_REFINE
         throw(
             ArgumentError(
                 "STRUMPACK's Krylov solvers take a single right-hand side. For a batched " *
@@ -297,11 +315,11 @@ function SciMLBase.solve!(
         Cint,
         (STRUMPACKSparseSolver, Cint, Ref{Cdouble}, Cint, Ref{Cdouble}, Cint, Cint),
         scache.solver[],
-        size(bvec, 2),
+        nrhs,
         bvec,
-        size(bvec, 1),
+        ldb,
         xvec,
-        size(xvec, 1),
+        ldx,
         Cint(alg.use_initial_guess)
     )
 

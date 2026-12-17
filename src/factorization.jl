@@ -2691,6 +2691,15 @@ This wrapper targets the single-node (`MT`) sparse interface and currently suppo
 square real sparse matrices (`AbstractSparseMatrixCSC{<:AbstractFloat}`), solving in
 `Float64` precision.
 
+`b` and `u` must have the same number of columns, with `size(b, 1) == size(A, 1)` and
+`size(u, 1) == size(A, 2)`. Replacing `cache.b` does not resize `cache.u`; a wider
+right-hand side, or a `u0` that does not match it, throws `DimensionMismatch`.
+
+A vector or one-column matrix right-hand side works with every solver mode. A matrix
+right-hand side with more than one column is accepted for `auto`, `direct`, and
+`refinement`. The Krylov modes `gmres`, `pgmres`, `bicgstab`, and `pbicgstab` take one
+right-hand side; solve those one column at a time.
+
 ## Keyword Arguments
 
   - `use_initial_guess`: passed as the `use_initial_guess` flag of `STRUMPACK_matsolve`,

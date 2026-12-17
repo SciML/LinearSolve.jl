@@ -174,5 +174,33 @@ using Test
             @test A * solve(LinearProblem(A, B[:, 1:1]), alg_krylov).u ≈ B[:, 1:1] rtol = 1.0e-5
             @test_throws ArgumentError solve(LinearProblem(A, B), alg_krylov)
         end
+
+        cache_cols = init(LinearProblem(A, B), STRUMPACKFactorization())
+        sol_cols = solve!(cache_cols)
+        @test sol_cols.retcode == ReturnCode.Success
+        @test A * sol_cols.u ≈ B atol = 1.0e-10 rtol = 1.0e-10
+
+        B_same = [0.5 -1.0; 1.0 2.0; -1.5 0.5]
+        cache_cols.b = B_same
+        sol_same = solve!(cache_cols)
+        @test sol_same.retcode == ReturnCode.Success
+        @test size(sol_same.u) == size(B_same)
+        @test A * sol_same.u ≈ B_same atol = 1.0e-10 rtol = 1.0e-10
+
+        cache_cols.b = [B_same B_same]
+        @test_throws DimensionMismatch solve!(cache_cols)
+
+        @test_throws DimensionMismatch solve(
+            LinearProblem(A, B; u0 = zeros(3, 1)),
+            STRUMPACKFactorization()
+        )
+        @test_throws DimensionMismatch solve(
+            LinearProblem(A, b; u0 = zeros(2)),
+            STRUMPACKFactorization()
+        )
+        @test_throws DimensionMismatch solve(
+            LinearProblem(A, zeros(2); u0 = zeros(3)),
+            STRUMPACKFactorization()
+        )
     end
 end

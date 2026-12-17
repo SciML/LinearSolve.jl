@@ -85,8 +85,8 @@ function Mooncake.rrule!!(
         cache.cacheval.fell_back_to_qr && !cache.isfresh
     # The matrix a dense QR fallback solved: a later solve overwrites the cache's backup of
     # it, and `cache.A` can hold QR factors.
-    A_fwd = fell_back && !LinearSolve._used_sparse_qr_fallback(cache.alg) ?
-        copy(cache.cacheval.A_backup) : nothing
+    A_fwd = sensealg.linsolve === missing && fell_back &&
+        !LinearSolve._used_sparse_qr_fallback(cache.alg) ? copy(cache.cacheval.A_backup) : nothing
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)

@@ -99,6 +99,10 @@ EnumX.@enumx NonstructuralZeros begin
     mode and switching to per-solve `dropzeros` if the zeros prove non-persistent
     (more than `LinearSolve.NONPERSISTENT_ZERO_FRACTION` of the starting zeros
     activate).
+
+    If the starting matrix has stored values and they are all zero or all one (an
+    unfilled sparsity prototype), detection waits for the first solve whose matrix
+    has stored values that are neither all zero nor all one.
     """
     Auto
     """
@@ -170,6 +174,8 @@ sol = solve!(cache)
 
       + `NonstructuralZeros.Auto` (default): detect from the starting matrix and
         adapt (cached union, falling back to per-solve dropzeros if non-persistent).
+        An all-zero or all-one starting matrix defers detection to the first solve
+        with other stored values.
       + `NonstructuralZeros.None`: none worth dropping; never reduce (bit-identical).
       + `NonstructuralZeros.Persistent`: present at stable positions; cached-union
         reduction.
@@ -228,8 +234,9 @@ const NONPERSISTENT_ZERO_FRACTION = 0.5
 # `init_sparse_reduction(A, assumptions)` returns either `nothing` (no reduction
 # for this A) or a concrete reduction-state object; `reduce_operand!(red, A)`
 # returns the matrix to factor (the reduced operand when active, else `A`).
+# `isfresh` is the cache's `isfresh`: whether `A` changed since the last solve.
 init_sparse_reduction(A, assumptions) = nothing
-reduce_operand!(::Nothing, A) = A
+reduce_operand!(::Nothing, A, isfresh::Bool = true) = A
 
 """
     LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, issq, S}

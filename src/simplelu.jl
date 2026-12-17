@@ -71,6 +71,7 @@ end
 
 function simplelu_factorize!(lu::LUSolver{T}, pivot = true) where {T}
     A = lu.A
+    lu.info = 0
 
     return begin
         @inbounds for i in eachindex(lu.perms)
@@ -210,6 +211,11 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs
         cache.cacheval.A .= cache.A
         simplelu_factorize!(cache.cacheval, alg.pivot)
         cache.isfresh = false
+    end
+    if cache.cacheval.info != 0
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
     end
     cache.cacheval.b .= cache.b
     cache.cacheval.x .= cache.u

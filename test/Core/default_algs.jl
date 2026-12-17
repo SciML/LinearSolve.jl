@@ -199,13 +199,14 @@ if Sys.WORD_SIZE == 64
     solve(prob)
 end
 
-# Test inference
-A = rand(4, 4)
-b = rand(4)
-prob = LinearProblem(A, b)
-prob = LinearProblem(sparse(A), b)
-@inferred solve(prob)
-@inferred init(prob, nothing)
+@testset "One-shot default solve inference" begin
+    A = [3.0 1.0; 2.0 4.0]
+    b = [1.0, 2.0]
+    @test (@inferred solve(LinearProblem(A, b))).u ≈ A \ b
+    prob = LinearProblem(sparse(A), b)
+    @test (@inferred solve(prob)).u ≈ A \ b
+    @inferred init(prob, nothing)
+end
 
 prob = LinearProblem(big.(rand(10, 10)), big.(zeros(10)))
 solve(prob)

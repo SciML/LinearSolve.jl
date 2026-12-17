@@ -628,8 +628,12 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
             else
                 fact = KLU.klu!(cacheval, nonzeros(A), check = false)
                 # Refactorization fixes the old pivots, which can become unstable as A changes.
+                # Pivot growth can miss a column of stored zeros, so also check the pivot magnitudes.
                 if fact.common.status == KLU.KLU_SINGULAR ||
-                        (fact.common.status == KLU.KLU_OK && KLU.rgrowth(fact) < sqrt(eps(Float64)))
+                        (
+                        fact.common.status == KLU.KLU_OK &&
+                            (KLU.rgrowth(fact) < sqrt(eps(Float64)) || iszero(KLU.rcond(fact)))
+                    )
                     KLU.klu_factor!(fact; check = false)
                 end
             end

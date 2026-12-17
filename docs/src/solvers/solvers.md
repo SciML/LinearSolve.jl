@@ -77,6 +77,10 @@ Available mixed precision solvers:
 These methods automatically handle the precision conversion, making them easy drop-in replacements
 when reduced precision is acceptable for the factorization step.
 
+The CPU mixed-precision LU solvers return `ReturnCode.Failure` if the factorization
+breaks down after conversion to a different precision. With pivoting and an input
+already at the factorization precision, a zero pivot returns `ReturnCode.Singular`.
+
 !!! note
     
     Performance details for dense LU-factorizations can be highly dependent on the hardware configuration.
@@ -237,7 +241,7 @@ with matching `Float32` or `Float64` elements. Materialize transposes and views
 with `copy` inside the compiled function, then wrap the matrix there. This route
 supports the one-shot call with the default solve options and no initial guess.
 
-With Reactant 0.2.230 on Julia 1.12, return the solution array `.u` from the
+With Reactant 0.2.289 on Julia 1.12, return the solution array `.u` from the
 compiled function. Use Reactant 0.2.309 to return the full `LinearSolution` or to
 differentiate in forward mode with respect to the right-hand side. The implicit
 unit diagonal makes the matrix nonsingular, so the full solution reports

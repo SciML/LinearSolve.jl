@@ -18,3 +18,22 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test
         end
     end
 end
+
+@testset "KLU refactorization detects a zero pivot with a stored zero" begin
+    for T in (Float64, ComplexF64), Ti in unique((Int32, Int))
+        A = SparseMatrixCSC{T, Ti}(spdiagm(0 => T[1, 2]))
+        b = T[4, 6]
+        cache = init(LinearProblem(A, b), KLUFactorization())
+        @test solve!(cache).retcode === ReturnCode.Success
+
+        singular = copy(A)
+        nonzeros(singular)[2] = zero(T)
+        cache.A = singular
+        @test solve!(cache).retcode === ReturnCode.Singular
+        @test solve!(cache).retcode === ReturnCode.Singular
+
+        cache.A = copy(A)
+        @test solve!(cache).retcode === ReturnCode.Success
+        @test solve!(cache).u ≈ T[4, 3]
+    end
+end

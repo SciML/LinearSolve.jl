@@ -234,6 +234,12 @@ end
     @test sol.retcode == ReturnCode.Success
     @test sol.u == [2.0, 1.0]
 
+    prob32 = LinearProblem(Float32.(A), Float32.(b))
+    @test solve(prob32, RF32MixedLUFactorization(; pivot = Val(false))).retcode === ReturnCode.Failure
+    sol32 = solve(prob32, RF32MixedLUFactorization(; pivot = Val(true)))
+    @test sol32.retcode === ReturnCode.Success
+    @test sol32.u == Float32[2.0, 1.0]
+
     A = [1.0 0.0; 1.0 0.0; 0.0 0.0]
     b = [2.0, 2.0, 0.0]
     sol = solve(LinearProblem(copy(A), b), QRFactorization())

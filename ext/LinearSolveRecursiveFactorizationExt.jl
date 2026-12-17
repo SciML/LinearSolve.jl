@@ -174,7 +174,8 @@ function SciMLBase.solve!(
         cache.cacheval = (fact, ipiv, A_32, b_32, u_32)
 
         if !LinearAlgebra.issuccess(fact)
-            retcode = fact.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
+            singular = P && fact.info > 0 && eltype(A) === T32
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode
             )

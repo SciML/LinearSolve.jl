@@ -1,6 +1,7 @@
 using Enzyme, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
+using SparseArrays: SparseArrays, sparse
 
 @testset "One-shot default solve reverse gradients" begin
     A = [3.0 1.0; 2.0 4.0]
@@ -584,6 +585,108 @@ end
     )
     @test all(isfinite, db_en)
     @test !iszero(db_en)
+end
+
+# https://github.com/SciML/LinearSolve.jl/issues/1535
+@testset "complex gradient of A (#1535)" begin
+    A = ComplexF64[4 + 1im 1 - 2im 0 + 0.5im; 2 + 0im 5 - 1im 1 + 1im; 1 - 1im 0 + 2im 6 + 2im]
+    b = ComplexF64[1 + 2im, 3 - 1im, -2 + 1im]
+    w = ComplexF64[1 - 1im, 2 + 1im, 1 + 3im]
+    d, dl, du = diag(A), diag(A, -1), diag(A, 1)
+
+    # Central differences, as ∂L/∂Re(p[I]) + im * ∂L/∂Im(p[I])
+    function central_gradient(f, p; h = 1.0e-6)
+        return map(CartesianIndices(p)) do I
+            E = zero(p)
+            E[I] = 1
+            dre = (f(p + h * E) - f(p - h * E)) / 2h
+            eltype(p) <: Real && return dre
+            dre + im * (f(p + im * h * E) - f(p - im * h * E)) / 2h
+        end
+    end
+
+    # The wrappers are closures: a bare `Diagonal` makes `loss` type unstable, and Enzyme then
+    # fails on `sol.u` with Julia 1.10 (#1573). `stored` picks the entries a matrix parameter
+    # holds a gradient in; the rest of its shadow can hold uninitialized values.
+    @testset "$name, $T A and $S b" for (T, S) in (
+                (Float64, Float64), (ComplexF64, ComplexF64), (Float64, ComplexF64),
+            ),
+            (name, wrap, stored, fullparams) in (
+                ("Matrix", identity, identity, (A,)),
+                ("Symmetric U", p -> Symmetric(p, :U), triu, (A,)),
+                ("Symmetric L", p -> Symmetric(p, :L), tril, (A,)),
+                ("Hermitian U", p -> Hermitian(p, :U), triu, (A,)),
+                ("Hermitian L", p -> Hermitian(p, :L), tril, (A,)),
+                ("UpperTriangular", p -> UpperTriangular(p), triu, (A,)),
+                ("LowerTriangular", p -> LowerTriangular(p), tril, (A,)),
+                ("UnitUpperTriangular", p -> UnitUpperTriangular(p), p -> triu(p, 1), (A,)),
+                ("UnitLowerTriangular", p -> UnitLowerTriangular(p), p -> tril(p, -1), (A,)),
+                ("Diagonal", p -> Diagonal(p), identity, (d,)),
+                ("Bidiagonal U", (d, e) -> Bidiagonal(d, e, :U), identity, (d, du)),
+                ("Bidiagonal L", (d, e) -> Bidiagonal(d, e, :L), identity, (d, dl)),
+                ("Tridiagonal", (l, d, u) -> Tridiagonal(l, d, u), identity, (dl, d, du)),
+                ("SymTridiagonal", (d, e) -> SymTridiagonal(d, e), identity, (d, dl)),
+            )
+
+        totype(::Type{R}, v) where {R} = R <: Real ? real(v) : v
+        params = map(v -> totype(T, v), fullparams)
+        rhs, weights = totype(S, b), totype(S, w)
+        loss(b, ps...) = real(dot(weights, solve(LinearProblem(wrap(ps...), b), LUFactorization()).u))
+        grads = map(zero, params)
+        grad_rhs = zero(rhs)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(rhs), grad_rhs),
+            map((p, g) -> Duplicated(copy(p), g), params, grads)...
+        )
+        @test grad_rhs ≈ central_gradient(b -> loss(b, params...), rhs) rtol = 1.0e-7
+        for k in eachindex(params)
+            expected = central_gradient(params[k]) do p
+                loss(rhs, Base.setindex(params, p, k)...)
+            end
+            @test stored(grads[k]) ≈ expected rtol = 1.0e-7
+        end
+    end
+
+    # A constant real `A` still has a real shadow, which cannot hold the complex cotangent.
+    @testset "constant real A and complex b" begin
+        A_const = [2.0;;]
+        b_const, w_const = ComplexF64[2 + 2im], ComplexF64[2 - 2im]
+        loss(b) = real(dot(w_const, solve(LinearProblem(A_const, b), LUFactorization()).u))
+        grad_b = zero(b_const)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active, Duplicated(copy(b_const), grad_b)
+        )
+        @test grad_b ≈ central_gradient(loss, b_const) rtol = 1.0e-7
+        @test grad_b ≈ w_const ./ 2
+    end
+
+    pattern = sparse(Tridiagonal(A))
+    x = Matrix(pattern) \ b
+    λ = Matrix(pattern)' \ w
+    expected = -λ * x' .* (Matrix(pattern) .!= 0)
+
+    @testset "sparse" begin
+        loss(A, b) = real(dot(w, solve(LinearProblem(A, b), KLUFactorization()).u))
+        dA = Enzyme.make_zero(pattern)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active,
+            Duplicated(copy(pattern), dA), Duplicated(copy(b), zero(b))
+        )
+        @test dA ≈ expected
+    end
+
+    # The method for non-CPU sparse matrices, which a `SparseMatrixCSC` does not reach.
+    @testset "generic sparse CSC" begin
+        outer_sub! = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)._sparse_outer_sub!
+        dA = copy(pattern)
+        fill!(SparseArrays.nonzeros(dA), 0)
+        invoke(
+            outer_sub!,
+            Tuple{SparseArrays.AbstractSparseMatrixCSC, AbstractVector, AbstractVector},
+            dA, λ, x
+        )
+        @test dA ≈ expected
+    end
 end
 
 @testset "Cache mutation between solves rewinds in reverse (#380)" begin

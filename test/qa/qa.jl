@@ -249,7 +249,8 @@ run_qa(
         all_explicit_imports_via_owners = (;
             ignore = (
                 Symbol("@blasfunc"), :AbstractSciMLOperator, :ArrayInterface,
-                :UMFPACK_OK, :chkstride1, :init, :inv, :solve, Symbol("solve!"),
+                :UMFPACK_OK, :chkstride1, :init,
+                :inv, :solve, Symbol("solve!"),
             ),
         ),
         # CUDACore and cuSPARSE are reached through cuSOLVER / CUDSS, which are the

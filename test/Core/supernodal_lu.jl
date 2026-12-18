@@ -441,6 +441,56 @@ end
     @test norm(A * X - B) <= 1.0e-11 * norm(B)
 end
 
+@testset "in-place matrix ldiv!" begin
+    A = poisson2d(12)
+    F = SNLU.snlu(A)
+    for nrhs in (0, 1, 5)
+        B = randn(size(A, 1), nrhs)
+        X = copy(B)
+        @test ldiv!(F, X) === X
+        @test X ≈ Matrix(A) \ B
+    end
+    empty = zeros(Float32, size(A, 1), 0)
+    @test ldiv!(F, empty) === empty
+    @test_throws DimensionMismatch ldiv!(F, ones(size(A, 1) + 1, 2))
+end
+
+@testset "refinement with the output aliasing the right-hand side" begin
+    A = spdiagm(0 => [1.0, 0.001])
+    F = SNLU.snlu(A; matching = false, eps_pivot = 0.01)
+    @test SNLU.nperturbed(F) > 0
+    b = [0.0, 0.001]
+    x = SNLU.solve(F, b)
+    for inplace! in (c -> SNLU.solve!(c, F, c), c -> ldiv!(c, F, c), c -> ldiv!(F, c))
+        @test inplace!(copy(b)) == x
+        @test inplace!([b 2b]) == [x SNLU.solve(F, 2b)]
+    end
+    # Overlapping views: an output column is a different right-hand side column.
+    for (out, rhs) in ((2:3, 1:2), (1:2, 2:3)), refine in (0, :auto)
+        C = [b 2b 3b]
+        expected = SNLU.solve(F, C[:, rhs]; refine)
+        @test SNLU.solve!(view(C, :, out), F, view(C, :, rhs); refine) == expected
+    end
+end
+
+@testset "alternating RHS widths reuse the solve workspace" begin
+    A = poisson2d(12)
+    F = SNLU.snlu(A)
+    B3, B5 = randn(size(A, 1), 3), randn(size(A, 1), 5)
+    X3, X5 = similar(B3), similar(B5)
+    function alternating_allocations(X3, X5, F, B3, B5)
+        SNLU.solve!(X5, F, B5)
+        SNLU.solve!(X3, F, B3)
+        return @allocated begin
+            SNLU.solve!(X5, F, B5)
+            SNLU.solve!(X3, F, B3)
+        end
+    end
+    @test alternating_allocations(X3, X5, F, B3, B5) == 0
+    @test A * X3 ≈ B3
+    @test A * X5 ≈ B5
+end
+
 @testset "multi-RHS panel solve tiers" begin
     for np in (8, SNLU.PANEL_BLAS_MIN_NP, SNLU.PANEL_BLAS_MIN_NP + 256), nrhs in (1, 4)
         W = Matrix{Float64}(I, np, np)
@@ -528,6 +578,14 @@ end
             @test all(==(7.0), G.btmp)
         end
         @test_throws DimensionMismatch ldiv!(G, zeros(n - 5, 0))
+    end
+
+    # Refinement copies an aliased right-hand side; the copy must not skip the checks.
+    @testset "aliased right-hand side, nperturbed = $(G.nperturbed)" for G in (F, Fp)
+        v = ones(n)
+        @test_throws DimensionMismatch SNLU.solve!(v, G, view(v, 1:(n - 3)); refine = 1)
+        @test_throws ArgumentError SNLU.solve!(v, G, OffsetArray(v, 0:(n - 1)); refine = 1)
+        @test all(isone, v)
     end
 
     A = poisson2d(10)

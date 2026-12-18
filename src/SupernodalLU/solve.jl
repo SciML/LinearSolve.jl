@@ -343,15 +343,21 @@ function _solve_panels!(Y::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}) where 
     return Y
 end
 
-# x .= A \ b through the factorization (no refinement).  With matching the
-# factorized matrix is M = (Dr·A·Dc)[σ,:], so gather picks up σ and Dr, and
-# the scatter applies Dc.  Safe when x aliases b (b is fully read first).
-function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector) where {Tv}
+@inline function _check_solve_args(x::AbstractVector, F::SupernodalLUFactor, b::AbstractVector)
     require_one_based_indexing(x, b)
     n = F.sym.n
     if length(x) != n || length(b) != n
         throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(n)×$(n)"))
     end
+    return nothing
+end
+
+# x .= A \ b through the factorization (no refinement).  With matching the
+# factorized matrix is M = (Dr·A·Dc)[σ,:], so gather picks up σ and Dr, and
+# the scatter applies Dc.  Safe when x aliases b (b is fully read first).
+function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector) where {Tv}
+    _check_solve_args(x, F, b)
+    n = F.sym.n
     y = F.work
     p = F.p
     qf = F.sym.qf
@@ -371,14 +377,15 @@ function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::Abstr
     return x
 end
 
-# Grow-on-demand multi-RHS workspace (reallocates only when nrhs changes).
+# Grow-on-demand multi-RHS workspace (reallocates only when nrhs exceeds every
+# earlier solve).
 function _scratch_mat!(F::SupernodalLUFactor{Tv}, nrhs::Int) where {Tv}
     S = F.solve_scratch
-    if size(S, 2) != nrhs
+    if size(S, 2) < nrhs
         S = Matrix{Tv}(undef, F.sym.n, nrhs)
         F.solve_scratch = S
     end
-    return S
+    return view(S, :, 1:nrhs)
 end
 
 @inline function _check_solve_args(X::AbstractMatrix, F::SupernodalLUFactor, B::AbstractMatrix)
@@ -454,6 +461,11 @@ end
 function _refine_solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
     ) where {Tv}
+    # The residuals need the right-hand side after `x` has been written.
+    if nref > 0 && Base.mightalias(x, b)
+        _check_solve_args(x, F, b)                   # the copy would hide a bad `b`
+        b = copyto!(F.btmp, b)
+    end
     _solve_once!(x, F, b)
     rejected = false
     if nref > 0
@@ -491,6 +503,11 @@ function solve!(
     if nref == 0
         return _solve_once!(X, F, B)
     end
+    # Writing one column of `X` must not change a later column of `B`. When `X === B`
+    # the columns only alias themselves, which the vector solve handles.
+    if X !== B && Base.mightalias(X, B)
+        B = copy(B)
+    end
     for r in 1:size(B, 2)                            # refined: column-by-column
         solve!(view(X, :, r), F, view(B, :, r); refine = nref)
     end
@@ -522,12 +539,12 @@ function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where
     n = F.sym.n
     size(B, 1) == n ||
         throw(DimensionMismatch("size(B) = $(size(B)), but the factorization is $(n)×$(n)"))
-    for r in 1:size(B, 2)
-        br = view(B, :, r)
-        copyto!(F.btmp, br)
-        solve!(br, F, F.btmp)
+    size(B, 2) == 0 && return B                      # whatever its element type
+    if size(B, 2) == 1                               # the vector sweeps are faster
+        ldiv!(F, view(B, :, 1))
+        return B
     end
-    return B
+    return solve!(B, F, B)
 end
 
 Base.:\(F::SupernodalLUFactor, b::AbstractVecOrMat) = solve(F, b)

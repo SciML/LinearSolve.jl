@@ -697,3 +697,16 @@ end
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
 end
+
+@testset "dense cotangent update does not materialize the outer product ($T)" for T in (
+        Float64, ComplexF64,
+    )
+    outer_sub! = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)._sparse_outer_sub!
+    m = 256
+    z, y, dA = rand(T, m), rand(T, m), rand(T, m, m)
+    expected = dA - z * transpose(y)
+    outer_sub!(copy(dA), z, y)
+    @test outer_sub!(dA, z, y) == expected
+    # The temporary would take `sizeof(dA)` bytes.
+    @test (@allocated outer_sub!(dA, z, y)) < 1024
+end

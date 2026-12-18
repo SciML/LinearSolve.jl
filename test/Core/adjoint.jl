@@ -42,6 +42,17 @@ n = 4
 A = rand(n, n);
 b1 = rand(n);
 
+@testset "Default diagonal solve pullback" begin
+    for matrix in (Diagonal([2.0, 4.0]), Diagonal(ComplexF64[2 + im, 4 - 2im]))
+        rhs = eltype(matrix)[1, 2]
+        seed = ones(eltype(matrix), 2)
+        _, pullback = Zygote.pullback(rhs) do b
+            return solve(LinearProblem(matrix, b), nothing).u
+        end
+        @test only(pullback(seed)) ≈ matrix' \ seed
+    end
+end
+
 @testset "Adjoint setup failure and recovery" begin
     for (alg, bad) in (
             (GenericFactorization(lu), ones(2, 2)),

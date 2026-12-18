@@ -303,6 +303,39 @@ also uses the return code from the same solve.
 """
 _adjoint_solve(cache::LinearCache, b, A = cache.A) = first(_adjoint_solve_result(cache, b, A))
 
+# The reverse rules form the cotangent of `A` as `-λ * u'`, which is all of it only for a
+# square `A`: otherwise there is also a term in the least-squares residual.
+function _check_square_for_matrix_rhs(A)
+    size(A, 1) == size(A, 2) && return nothing
+    throw(
+        ArgumentError(
+            "reverse-mode rules do not support a matrix right-hand side with a \
+            non-square A (size $(size(A))): the least-squares residual term of the \
+            gradient of A is not implemented."
+        )
+    )
+end
+
+# `SVDFactorization` and a pivoted `QRFactorization` solve a singular system with a
+# pseudoinverse, whose derivative has more terms than `-λ * u'`.
+_stored_singular_values(F::LinearAlgebra.SVD) = F.S
+_stored_singular_values(F::LinearAlgebra.QRPivoted) = abs.(LinearAlgebra.diag(F.R))
+_stored_singular_values(_) = nothing
+
+function _check_matrix_rhs_cotangent(cache::LinearCache)
+    _check_square_for_matrix_rhs(cache.A)
+    s = _stored_singular_values(_standard_cache_factorization(cache.cacheval))
+    (s === nothing || isempty(s)) && return nothing
+    tol = maximum(s) * maximum(size(cache.A)) * eps(real(float(eltype(cache.A))))
+    minimum(s) > tol && return nothing
+    throw(
+        ArgumentError(
+            "reverse-mode rules do not support a matrix right-hand side with a \
+            rank-deficient A: the derivative of the pseudoinverse is not implemented."
+        )
+    )
+end
+
 _default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
 function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
     return alg.alg ∉ (

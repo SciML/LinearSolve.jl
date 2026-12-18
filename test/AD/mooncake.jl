@@ -329,6 +329,114 @@ rule = Mooncake.build_rrule(f_4, copy(A), copy(b1), copy(b2))
 # @test grad[3] ≈ db12
 # @test grad[4] ≈ db22
 
+# https://github.com/SciML/LinearSolve.jl/issues/1533
+function matrix_rhs_solve(A, B, W, alg)
+    return real(sum(conj.(W) .* solve(LinearProblem(A, B), alg).u))
+end
+function matrix_rhs_solve!(A, B, W, alg)
+    cache = init(LinearProblem(A, B), alg)
+    return real(sum(conj.(W) .* solve!(cache).u))
+end
+
+@testset "matrix right-hand side gradients, $T with $k columns" for T in (
+            Float64, ComplexF64,
+        ), k in (1, 2, 4)
+    rng = StableRNG(1533)
+    M = rand(rng, T, 4, 4) + 4I
+    B = rand(rng, T, 4, k)
+    W = rand(rng, T, 4, k)
+    @testset "$(nameof(typeof(alg)))" for (alg, A) in (
+            (LUFactorization(), M), (QRFactorization(), M),
+            (CholeskyFactorization(), Matrix(Hermitian(M' * M))), (nothing, M),
+        )
+        dB = A' \ W
+        dA = -dB * (A \ B)'
+        # Mooncake cannot compile `init` with `CholeskyFactorization` under
+        # `--check-bounds=yes`, for a vector right-hand side too.
+        fs = alg isa CholeskyFactorization ? (matrix_rhs_solve,) :
+            (matrix_rhs_solve, matrix_rhs_solve!)
+        @testset "$f" for f in fs
+            rule = prepare_gradient_cache(f, copy(A), copy(B), W, alg)
+            _, grad = Mooncake.value_and_gradient!!(rule, f, copy(A), copy(B), W, alg)
+            @test grad[2] ≈ dA
+            @test grad[3] ≈ dB
+        end
+    end
+end
+
+@testset "matrix right-hand side gradients, real A and complex B" begin
+    rng = StableRNG(1533)
+    M = rand(rng, 4, 4) + 4I
+    B = rand(rng, ComplexF64, 4, 2)
+    W = rand(rng, ComplexF64, 4, 2)
+    @testset "$(nameof(typeof(alg))), $f" for alg in (LUFactorization(), nothing),
+            f in (matrix_rhs_solve, matrix_rhs_solve!)
+        dB = M' \ W
+        rule = prepare_gradient_cache(f, copy(M), copy(B), W, alg)
+        _, grad = Mooncake.value_and_gradient!!(rule, f, copy(M), copy(B), W, alg)
+        @test grad[2] ≈ real(-dB * (M \ B)')
+        @test grad[3] ≈ dB
+    end
+
+    _, pullback = CRC.rrule(solve, LinearProblem(copy(M), copy(B)), LUFactorization())
+    ∂A = pullback((u = W,))[2].A
+    @test eltype(∂A) <: Real
+    @test ∂A ≈ real(-(M' \ W) * (M \ B)')
+end
+
+# The gradient of a non-square `A` needs a residual term that the rules do not have. A
+# single column keeps the gradient of the vector right-hand side.
+@testset "matrix right-hand side with a non-square A $(size_A)" for size_A in (
+        (5, 3), (3, 5),
+    )
+    rng = StableRNG(1533)
+    A = rand(rng, size_A...)
+    B = rand(rng, size_A[1], 2)
+    W = rand(rng, size_A[2], 2)
+    alg = SVDFactorization()
+    gradient(f, args...) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(f, map(copy, args[1:(end - 1)])..., args[end]), f,
+        map(copy, args[1:(end - 1)])..., args[end]
+    )[2]
+    @test_throws ArgumentError gradient(matrix_rhs_solve, A, B, W, alg)
+
+    one_column = gradient(matrix_rhs_solve, A, B[:, 1:1], W[:, 1:1], alg)
+    vector = gradient(matrix_rhs_solve, A, B[:, 1], W[:, 1], alg)
+    @test one_column[2] ≈ vector[2]
+    @test vec(one_column[3]) ≈ vector[3]
+
+end
+
+# `SVDFactorization` and a pivoted `QRFactorization` solve a singular system with a
+# pseudoinverse, whose derivative has more terms than the rule has.
+@testset "matrix right-hand side with a rank-deficient A, $(nameof(typeof(alg)))" for alg in (
+        SVDFactorization(), QRFactorization(ColumnNorm()),
+    )
+    A = [1.0 0.0; 0.0 0.0]
+    B = [0.0 0.0 0.0; 1.0 0.0 0.0]
+    W = [1.0 0.0 0.0; 0.0 0.0 0.0]
+    # Preparing the cache already runs the pullback once.
+    @test_throws ArgumentError begin
+        rule = prepare_gradient_cache(matrix_rhs_solve, copy(A), copy(B), W, alg)
+        Mooncake.value_and_gradient!!(rule, matrix_rhs_solve, copy(A), copy(B), W, alg)
+    end
+end
+
+# A complex cotangent does not fit a real `A`, and its real part would be an incomplete
+# gradient. `NormalCholeskyFactorization` is used because `QRFactorization` and
+# `SVDFactorization` do not solve a real non-square system for a complex right-hand side.
+@testset "non-square real A with a single complex column" begin
+    rng = StableRNG(1533)
+    A = rand(rng, 5, 3)
+    B = rand(rng, ComplexF64, 5, 1)
+    W = rand(rng, 3, 1)
+    alg = NormalCholeskyFactorization()
+    rule = prepare_gradient_cache(matrix_rhs_solve, copy(A), copy(B), W, alg)
+    @test_throws InexactError Mooncake.value_and_gradient!!(
+        rule, matrix_rhs_solve, copy(A), copy(B), W, alg
+    )
+end
+
 @testset "solve! with a zero cotangent" begin
     f_5(A, b) = copy(solve!(init(LinearProblem(A, b), LUFactorization())).u)
     rule = Mooncake.build_rrule(f_5, copy(A), copy(b1))

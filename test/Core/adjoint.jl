@@ -337,6 +337,75 @@ for alg in adjoint_algs
     @test zyg_jac ≈ fd_jac rtol = 5.0e-4
 end
 
+# https://github.com/SciML/LinearSolve.jl/issues/1533
+@testset "matrix right-hand side gradients, $T with $k columns" for T in (
+            Float64, ComplexF64,
+        ), k in (1, 2, 4)
+    rng = MersenneTwister(1533)
+    M = rand(rng, T, 4, 4) + 4I
+    B = rand(rng, T, 4, k)
+    W = rand(rng, T, 4, k)
+    @testset "$(nameof(typeof(alg)))" for (alg, A) in (
+            (LUFactorization(), M), (QRFactorization(), M),
+            (CholeskyFactorization(), Matrix(Hermitian(M' * M))), (nothing, M),
+            (KLUFactorization(), sparse(Tridiagonal(M))),
+        )
+        dB = Matrix(A)' \ W
+        dA = -dB * (Matrix(A) \ B)'
+        # Zygote projects the cotangent of a sparse `A` onto its sparsity pattern.
+        issparse(A) && (dA = dA .* (Matrix(A) .!= 0))
+        gA, gB = Zygote.gradient(
+            (A, B) -> real(dot(W, solve(LinearProblem(A, B), alg).u)), A, B
+        )
+        @test gA ≈ dA
+        @test gB ≈ dB
+    end
+end
+
+# The gradient of a non-square `A` needs a residual term that the rules do not have. A
+# single column keeps the gradient of the vector right-hand side.
+@testset "matrix right-hand side with a non-square A $(size_A)" for size_A in (
+        (5, 3), (3, 5), (1, 3), (3, 1),
+    )
+    rng = MersenneTwister(1533)
+    A = rand(rng, size_A...)
+    B = rand(rng, size_A[1], 2)
+    W = rand(rng, size_A[2], 2)
+    loss(A, B, W, alg) = real(dot(W, solve(LinearProblem(A, B), alg).u))
+    gradient(B, W, alg) = Zygote.gradient((A, B) -> loss(A, B, W, alg), A, B)
+    @test_throws ArgumentError gradient(B, W, SVDFactorization())
+
+    one_column = gradient(B[:, 1:1], W[:, 1:1], SVDFactorization())
+    vector = gradient(B[:, 1], W[:, 1], SVDFactorization())
+    @test one_column[1] ≈ vector[1]
+    @test vec(one_column[2]) ≈ vector[2]
+end
+
+# `SVDFactorization` and a pivoted `QRFactorization` solve a singular system with a
+# pseudoinverse, whose derivative has more terms than the rule has.
+@testset "matrix right-hand side with a rank-deficient A, $(nameof(typeof(alg)))" for alg in (
+        SVDFactorization(), QRFactorization(ColumnNorm()),
+    )
+    A = [1.0 0.0; 0.0 0.0]
+    B = [0.0 0.0 0.0; 1.0 0.0 0.0]
+    W = [1.0 0.0 0.0; 0.0 0.0 0.0]
+    @test_throws ArgumentError Zygote.gradient(
+        (A, B) -> dot(W, solve(LinearProblem(A, B), alg).u), A, B
+    )
+end
+
+# The one case where the elementwise formula still gave the right gradient of `B`.
+@testset "gradient of B for a single-column A and matching right-hand sides" begin
+    rng = MersenneTwister(1533)
+    A = rand(rng, 3, 1)
+    B = rand(rng, 3, 3)
+    W = rand(rng, 1, 3)
+    gB = Zygote.gradient(
+        B -> real(dot(W, solve(LinearProblem(A, B), QRFactorization()).u)), B
+    )[1]
+    @test gB ≈ pinv(A)' * W
+end
+
 @testset "Direct solution indexing without .u" begin
     N = 2
     Random.seed!(1234)

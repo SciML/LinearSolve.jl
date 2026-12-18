@@ -16,7 +16,8 @@ jobs:
       matrix:
         package:
           - {user: SciML, repo: OrdinaryDiffEq.jl, group: InterfaceII}
-          - {user: SciML, repo: ModelingToolkit.jl, group: All}
+          # Pyomo's cart-pole solve can time out on the self-hosted pool.
+          - {user: SciML, repo: ModelingToolkit.jl, group: All, os: ubuntu-24.04}
           - {user: SciML, repo: SciMLSensitivity.jl, group: Core1}
           - {user: SciML, repo: BoundaryValueDiffEq.jl, group: All}
           - {user: SciML, repo: NonlinearSolve.jl, group: Core}
@@ -26,4 +27,5 @@ jobs:
       repo: "${{ matrix.package.repo }}"
       group: "${{ matrix.package.group }}"
       julia-version: "1"
+      os: "${{ matrix.package.os || 'ubuntu-latest' }}"
     secrets: "inherit"

@@ -330,6 +330,9 @@ __is_extension_loaded(::Val) = false
 # Check if a sparsity pattern has changed
 pattern_changed(fact, A) = false
 
+# Whether `fact` is a placeholder cacheval shared between caches, which `lu!` must not mutate.
+is_shared_placeholder(fact) = false
+
 function _fast_sym_givens! end
 
 # Code
@@ -633,6 +636,22 @@ end
 end
 @inline _notsuccessful(F) = hasmethod(LinearAlgebra.issuccess, (typeof(F),)) ?
     !LinearAlgebra.issuccess(F) : false
+
+@inline _failure_retcode(alg, F::LinearAlgebra.LU) =
+    F.info > 0 && !_unpivoted_lu(alg) ? ReturnCode.Singular : ReturnCode.Failure
+# A custom factorization can use unpivoted LU without exposing its pivot policy.
+@inline _failure_retcode(::GenericFactorization, ::LinearAlgebra.LU) = ReturnCode.Failure
+@inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
+@inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
+
+# An unpivoted LU can break down on an invertible matrix. Older LU kernels
+# report the zero pivot with a positive info value even without pivoting.
+@inline _unpivoted_lu(::Any) = false
+@inline _unpivoted_lu(alg::Union{LUFactorization, GenericLUFactorization}) =
+    _normalize_pivot(alg.pivot) isa NoPivot
+
+@inline _alg_failure_retcode(::Any) = ReturnCode.Failure
+@inline _alg_failure_retcode(::Union{LUFactorization, QRFactorization}) = ReturnCode.Singular
 
 """
     _qr_rank_deficient(F)

@@ -950,7 +950,8 @@ function SciMLBase.reinit!(
     )
     (; alg, cacheval, abstol, reltol, maxiters, verbose, assumptions, sensealg) = cache
 
-    isfresh = !isnothing(A)
+    A_changed = !isnothing(A)
+    isfresh = A_changed
     precsisfresh = !reuse_precs && (isfresh || !isnothing(p))
     isfresh |= cache.isfresh
     precsisfresh |= cache.precsisfresh
@@ -963,7 +964,9 @@ function SciMLBase.reinit!(
     Pl = cache.Pl
     Pr = cache.Pr
 
-    cache.A = A
+    # Assigning `A` discards the factorization state (including the default
+    # solver's QR fallback), so only do it for a new `A`.
+    A_changed && (cache.A = A)
     cache.generic_factorization_invalid = invalid
     cache.b = b
     cache.u = u
@@ -1146,11 +1149,11 @@ function SciMLBase.solve(
     elseif alg isa LUFactorization
         F = lu(prob.A, check = false)
         if !LinearAlgebra.issuccess(F)
-            # Match dense `LUFactorization` on singular input: report Failure
+            # Match dense `LUFactorization` on singular input: report Singular
             # with the (zero-)initialized `u` instead of throwing.
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
             return SciMLBase.build_linear_solution(
-                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
         u = F \ prob.b
@@ -1165,7 +1168,7 @@ function SciMLBase.solve(
         if !gesv_ok
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
             return SciMLBase.build_linear_solution(
-                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
     elseif alg isa QRFactorization

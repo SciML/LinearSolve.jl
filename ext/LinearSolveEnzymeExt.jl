@@ -663,7 +663,7 @@ _lp_shadow_kwargs(kwargs) =
     NamedTuple{keys(kwargs)}(map(_shadow_of_constant, values(values(kwargs))))
 
 function EnzymeRules.augmented_primal(
-        config, func::Const{Type{LinearSolve.LinearProblem}}, ::Type{RT},
+        config, func::Const{<:Type{LinearSolve.LinearProblem}}, ::Type{RT},
         A::EnzymeCore.Annotation{<:_LP_RULE_MATRIX}, b::EnzymeCore.Annotation,
         args::EnzymeCore.Annotation...; kwargs...
     ) where {RT}
@@ -690,7 +690,7 @@ function EnzymeRules.augmented_primal(
 end
 
 function EnzymeRules.reverse(
-        config, func::Const{Type{LinearSolve.LinearProblem}}, ::Type{RT}, tape,
+        config, func::Const{<:Type{LinearSolve.LinearProblem}}, ::Type{RT}, tape,
         A::EnzymeCore.Annotation{<:_LP_RULE_MATRIX}, b::EnzymeCore.Annotation,
         args::EnzymeCore.Annotation...; kwargs...
     ) where {RT}

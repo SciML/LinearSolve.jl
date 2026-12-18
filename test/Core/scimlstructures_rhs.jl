@@ -104,6 +104,23 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         @test flatten(solve!(cache).u) ≈ A2 \ flatten(p2) rtol = 1.0e-5
     end
 
+    # `u0` seeds the flat cache, as it does for an array `b`, so a solve that starts
+    # from `cache.u` (here GMRES with `WarmStart.Previous`) starts from it. It can be
+    # given as the flat vector the solve runs on or in the caller's container type.
+    @testset "u0 is the initial guess" begin
+        q = params()
+        x = A \ flatten(q)
+        alg = KrylovJL_GMRES(warm_start = WarmStart.Previous)
+        for u0 in (copy(x), SS.replace(SS.Tunable(), params(), copy(x)))
+            cache = init(LinearProblem(A, q; u0), alg)
+            @test cache.cache.u == x
+            # Started from the solution, there is nothing left to iterate.
+            sol = solve!(cache)
+            @test sol.iters == 0
+            @test flatten(sol.u) ≈ x
+        end
+    end
+
     @testset "the cache exposes the flat problem it solves" begin
         cache = init(LinearProblem(A, params()), LUFactorization())
         @test cache.b isa Parameters

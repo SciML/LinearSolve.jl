@@ -131,6 +131,15 @@ for ALG in (:LUFactorization, :QRFactorization)
     end
 end
 
+# The default solver's QR fallback for a singular LU stores this in the pivoted QR
+# slot, as `default.jl` does for a bare `QRPivoted`.
+function LinearSolve.__setfield!(
+        cache::LinearSolve.DefaultLinearSolverInit, alg::LinearSolve.DefaultLinearSolver,
+        v::BlockDiagonalFactorization{<:LinearAlgebra.QRPivoted}
+    )
+    return setfield!(cache, :QRFactorizationPivoted, v)
+end
+
 # `LUFactorization` has its own `solve!` that calls `lu!`/`lu` directly rather
 # than going through `do_factorization`, so the blockwise path needs its own
 # method. It dispatches on `A` rather than on the cacheval so that it also covers

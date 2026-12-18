@@ -700,5 +700,5 @@ end
     cache = init(LinearProblem(sparse([1, 2], [1, 2], [1.0, 1.0e-10]), [1.0, 0.0]), alg)
     solve!(cache)
     cache.A = sparse([2, 2], [1, 2], [1.0, 1.0e-10], 2, 2)
-    @test solve!(cache).retcode == ReturnCode.Infeasible
+    @test solve!(cache).retcode == ReturnCode.APosterioriSafetyFailure
 end

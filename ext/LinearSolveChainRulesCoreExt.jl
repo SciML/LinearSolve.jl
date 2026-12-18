@@ -2,6 +2,7 @@ module LinearSolveChainRulesCoreExt
 
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization,
     AbstractKrylovSubspaceMethod, DefaultLinearSolver, OperatorAssumptions,
+    NormalBunchKaufmanFactorization, NormalCholeskyFactorization,
     defaultalg, default_alias_A, LinearSolveAdjoint
 using SciMLBase: SciMLBase, LinearProblem, init, solve, solve!
 using SciMLOperators: issquare
@@ -48,29 +49,48 @@ function CRC.rrule(
         A_ = deepcopy(A)
     end
 
+    # The correction for a non-square `A` reads `A` and `b`, which the solve may overwrite.
+    nonsquare = !LinearSolve.issquare(A) && A isa AbstractMatrix
+    A_ns = if !nonsquare || alg isa Union{
+            AbstractKrylovSubspaceMethod, NormalCholeskyFactorization,
+            NormalBunchKaufmanFactorization,
+        }
+        A  # never written to
+    elseif A_ !== nothing
+        A_
+    elseif A isa Matrix && A !== prob.A
+        prob.A  # `init` made `A` a private copy
+    else
+        deepcopy(A)
+    end
+    b_ = nonsquare ? copy(cache.b) : nothing
+
     sol = solve!(cache)
 
     function ∇linear_solve(∂sol)
         ∂∅ = NoTangent()
 
         ∂u = hasproperty(∂sol, :u) ? ∂sol.u : ∂sol
-        if sensealg.linsolve === missing
+        adjoint_solve = if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
+            y -> LinearSolve._adjoint_solve(cache, y, A_ === nothing ? cache.A : A_)
         else
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr
             )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
+            y -> solve(
+                LinearProblem(adjoint(A_), y), sensealg.linsolve; # We cached `A`
+                cache.abstol, cache.reltol, cache.verbose, Pl = adj_Pl, Pr = adj_Pr
             ).u
         end
+        λ = adjoint_solve(∂u)
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
+        ∂A = LinearSolve._add_nonsquare_pullback!(
+            ∂A, cache, A_ns, b_, sol.u, λ, ∂u, adjoint_solve
+        )
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

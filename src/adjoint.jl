@@ -12,6 +12,10 @@ A' \\lambda &= \\partial x   \\\\
 \\end{align}
 ```
 
+These are for a nonsingular square ``A``. For a non-square ``A`` the solve returns
+``x = A^+ b`` and ``\\partial A`` has two more terms, one from the residual ``b - A x`` and
+one from the null space of ``A``, which hold where the rank of ``A`` is locally constant.
+
 For more details, check [these notes](https://math.mit.edu/~stevenj/18.336/adjoint.pdf).
 
 ## Usage

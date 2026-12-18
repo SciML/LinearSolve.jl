@@ -175,7 +175,15 @@ function _adjoint_factorization_solve(
         alg, cacheval, A, b
     )
     factorization = _cache_factorization(alg, cacheval)
-    return factorization === nothing ? nothing : factorization' \ b
+    return factorization === nothing ? nothing : _adjoint_ldiv(factorization, b)
+end
+
+# `factorization' \ b`
+_adjoint_ldiv(factorization, b) = factorization' \ b
+function _adjoint_ldiv(factorization::LinearAlgebra.BunchKaufman{<:Complex}, b)
+    LinearAlgebra.issymmetric(factorization) || return factorization' \ b
+    # `Aᴴ = conj(A)` for a complex symmetric `A`, for which LinearAlgebra has no adjoint.
+    return conj!(factorization \ conj.(b))
 end
 
 function _adjoint_factorization_solve(

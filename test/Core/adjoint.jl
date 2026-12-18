@@ -659,3 +659,27 @@ end
         @test sol.u ≈ pinv(Matrix(A))' * dy
     end
 end
+
+@testset "adjoint of the default solve for structured matrices (#1550)" begin
+    A0 = [4 0.1 0.2; 0.3 5 0.4; 0.5 0.6 6]
+    A1 = [0.5 1.0 0.3; 0.2 -0.7 0.9; 0.8 0.4 0.6]
+    b0 = [1.0, 2.0, 3.0]
+    b1 = [2.0, -1.0, 1.0]
+    wrappers = (
+        Symmetric, UpperTriangular, LowerTriangular, UnitUpperTriangular,
+        UnitLowerTriangular, Diagonal,
+    )
+
+    @testset for T in (Float64, ComplexF64), wrapper in wrappers
+        A = wrapper(T <: Complex ? complex.(A0, A1) : copy(A0))
+        b = T <: Complex ? complex.(b0, b1) : copy(b0)
+        dy = reverse(b)
+        algs = wrapper === Symmetric ? (nothing, BunchKaufmanFactorization()) : (nothing,)
+        for alg in algs
+            cache = init(LinearProblem(A, copy(b)), alg)
+            @test solve!(cache).u ≈ Matrix(A) \ b
+            cache.b = copy(dy)
+            @test solve!(cache; adjoint = true).u ≈ Matrix(A)' \ dy
+        end
+    end
+end

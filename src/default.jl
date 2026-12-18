@@ -1360,7 +1360,12 @@ because a later solve on the same matrix can fall back to QR after this one used
     )
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
-        newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
+        newex = if alg in Symbol.(
+                (
+                    DefaultAlgorithmChoice.RFLUFactorization,
+                    DefaultAlgorithmChoice.CHOLMODFactorization,
+                )
+            )
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg)))[1]' \ dy
             end
@@ -1388,7 +1393,6 @@ because a later solve on the same matrix can fall back to QR after this one used
                     DefaultAlgorithmChoice.LDLtFactorization,
                     DefaultAlgorithmChoice.SparspakFactorization,
                     DefaultAlgorithmChoice.BunchKaufmanFactorization,
-                    DefaultAlgorithmChoice.CHOLMODFactorization,
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,

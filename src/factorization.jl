@@ -1258,6 +1258,20 @@ function init_cacheval(
     return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
+# `qr` makes a `Diagonal` dense and factorizes it, and the default solver builds both QR
+# slots at `init`, so hand the generic method an empty one to type them from.
+function init_cacheval(
+        alg::QRFactorization, A::Diagonal{T, Vector{T}}, b, u,
+        Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    ) where {T <: Union{BLASELTYPES, BigFloat}}
+    return @invoke init_cacheval(
+        alg::QRFactorization, Diagonal(T[])::Any, b::Any, u::Any, Pl::Any, Pr::Any,
+        maxiters::Int, abstol::Any, reltol::Any,
+        verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+    )
+end
+
 const PREALLOCATED_QR_ColumnNorm = ArrayInterface.qr_instance(rand(1, 1), ColumnNorm())
 
 function init_cacheval(
@@ -1383,6 +1397,33 @@ function init_cacheval(
     else
         ArrayInterface.cholesky_instance(convert(AbstractMatrix, A), _normalize_pivot(alg.pivot))
     end
+end
+
+# 1x1 rather than empty, on which `cholesky(::SymTridiagonal)` throws on Julia 1.10.
+# The factor type can depend on `ishermitian(A)` (`Tridiagonal` from Julia 1.13, complex
+# `SymTridiagonal`), so the stand-in has to agree with `A` on it. `cholesky` rejects a
+# non-Hermitian `SymTridiagonal` in O(n), so that one is its own stand-in.
+function _banded_standin(A::SymTridiagonal{T}) where {T}
+    return LinearAlgebra.ishermitian(A) ? SymTridiagonal(ones(T, 1), T[]) : A
+end
+function _banded_standin(A::Tridiagonal{T}) where {T}
+    return LinearAlgebra.ishermitian(A) ? Tridiagonal(T[], ones(T, 1), T[]) :
+        Tridiagonal(ones(T, 1), ones(T, 2), zeros(T, 1))
+end
+_banded_standin(::Bidiagonal{T}) where {T} = Bidiagonal(ones(T, 1), T[], :U)
+
+# `cholesky` on these is O(n³) (`SymTridiagonal`) or makes them dense, so type the slot
+# from a tiny one.
+function init_cacheval(
+        alg::CholeskyFactorization,
+        A::Union{
+            SymTridiagonal{T, Vector{T}}, Tridiagonal{T, Vector{T}},
+            Bidiagonal{T, Vector{T}},
+        }, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    ) where {T <: BLASELTYPES}
+    return ArrayInterface.cholesky_instance(_banded_standin(A), _normalize_pivot(alg.pivot))
 end
 
 const PREALLOCATED_CHOLESKY = ArrayInterface.cholesky_instance(rand(1, 1), NoPivot())

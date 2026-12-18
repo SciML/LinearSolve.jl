@@ -868,6 +868,66 @@ end
     end
 end
 
+@testset "default init does not factorize a structured A" begin
+    n = 1000
+    @testset "Diagonal $T" for T in (Float64, Float32, ComplexF64, BigFloat)
+        A = Diagonal(T.(1:n))
+        b = ones(T, n)
+        cache = init(LinearProblem(A, b))
+        # a dense slot would hold n^2 entries
+        @test Base.summarysize(cache.cacheval.QRFactorization) < 1000
+        @test Base.summarysize(cache.cacheval.QRFactorizationPivoted) < 1000
+        @test solve!(cache).u ≈ A.diag .\ b
+    end
+
+    prob = LinearProblem(Diagonal(fill(2.0, n)), ones(n))
+    init(prob)
+    # a dense QR slot alone is over 8 MB
+    @test (@allocated init(prob)) < 1_000_000
+
+    # `Tridiagonal` and `Bidiagonal` reach the polyalgorithm before Julia 1.11
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
+    @testset "$(nameof(typeof(A))) $T" for T in (Float64, Float32, ComplexF64),
+            A in (
+                SymTridiagonal(fill(T(4), n), fill(T(-1), n - 1)),
+                Tridiagonal(fill(T(-1), n - 1), fill(T(4), n), fill(T(-1), n - 1)),
+                Tridiagonal(fill(T(-1), n - 1), fill(T(4), n), fill(T(-2), n - 1)),
+                Bidiagonal(fill(T(4), n), fill(T(-1), n - 1), :U),
+            )
+
+        b = ones(T, n)
+        cache = init(LinearProblem(A, b), alg)
+        @test Base.summarysize(cache.cacheval.CholeskyFactorization) < 1000
+        @test A * solve!(cache).u ≈ b
+    end
+
+    # the factor type can depend on `ishermitian(A)`, and the slot has to hold it
+    @testset "Cholesky slot type $(nameof(typeof(A))) $(eltype(A))" for A in (
+            SymTridiagonal([4.0, 4.0], [1.0]),
+            SymTridiagonal(ComplexF64[4, 4], ComplexF64[0]),
+            SymTridiagonal(ComplexF64[4, 4], ComplexF64[im]),
+            Tridiagonal([1.0], [4.0, 4.0], [1.0]), Tridiagonal([2.0], [4.0, 4.0], [1.0]),
+            Tridiagonal(ComplexF64[-im], ComplexF64[4, 4], ComplexF64[im]),
+            Tridiagonal(ComplexF64[im], ComplexF64[4, 4], ComplexF64[im]),
+            Bidiagonal([4.0, 4.0], [0.0], :U), Bidiagonal([4.0, 4.0], [1.0], :L),
+            Bidiagonal(ComplexF64[4, 4], ComplexF64[im], :U),
+        )
+        expected = typeof(cholesky(A; check = false))
+        prob = LinearProblem(A, ones(eltype(A), 2))
+        @test init(prob, alg).cacheval.CholeskyFactorization isa expected
+        @test init(prob, CholeskyFactorization()).cacheval isa expected
+    end
+
+    # a failed factorization of a non-Hermitian `A` has to fit the slot
+    failing = Any[SymTridiagonal(ComplexF64[4, 4], ComplexF64[im])]
+    # before Julia 1.13 the solve throws on a `Tridiagonal`
+    VERSION >= v"1.13.0-" && push!(failing, Tridiagonal([2.0], [4.0, 4.0], [1.0]))
+    @testset "$(nameof(typeof(A)))" for A in failing
+        sol = solve(LinearProblem(A, ones(eltype(A), 2)), CholeskyFactorization())
+        @test sol.retcode == ReturnCode.Failure
+    end
+end
+
 @testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin
     b = [1.0, 2.0, 3.0]
     mats = (

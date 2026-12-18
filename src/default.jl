@@ -1379,6 +1379,10 @@ because a later solve on the same matrix can fall back to QR after this one used
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
                 aa_getrs!('C', A.factors, A.ipiv, copy(dy), A.info)
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.DiagonalFactorization)
+            quote
+                adjoint(convert(AbstractMatrix, cache.A)).diag .\ dy
+            end
         elseif alg in Symbol.(
                 (
                     DefaultAlgorithmChoice.LUFactorization,

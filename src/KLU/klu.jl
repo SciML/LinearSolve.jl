@@ -755,9 +755,9 @@ function klu!(
 end
 
 function klu!(
-        K::KLUFactorization{U}, S::SparseMatrixCSC{U};
+        K::KLUFactorization, S::SparseMatrixCSC;
         check = true, allowsingular = false
-    ) where {U}
+    )
     size(K) == size(S) || throw(ArgumentError("Sizes of K and S must match."))
     increment!(K.colptr)
     increment!(K.rowval)
@@ -798,6 +798,20 @@ This function overwrites `B` with the solution `X`, for a new solution vector `X
     This status should be checked by the user before solve calls if singularity checks were disabled on factorization using `check=false` or `allowsingular=true`.
 """
 solve!
+
+# libklu's leading dimension is the column stride of `B`, which exceeds `size(B, 1)`
+# when `B` is a view of the leading rows of a larger matrix.
+function _leading_dim(::Type{Ti}, B::StridedVecOrMat) where {Ti}
+    stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+    size(B, 2) > 1 || return size(B, 1)
+    ldim = stride(B, 2)
+    ldim >= size(B, 1) || throw(ArgumentError("B must have a positive column stride"))
+    # libklu computes `4 * ldim` in the index type to step over its chunks of four columns
+    ldim <= typemax(Ti) ÷ 4 ||
+        throw(ArgumentError("the column stride of B is too large for $Ti indices"))
+    return ldim
+end
+
 for Tv in KLUValueTypes, Ti in KLUIndexTypes
 
     solve = _klu_name("solve", Tv, Ti)
@@ -806,11 +820,11 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 klu::AbstractKLUFactorization{$Tv, $Ti},
                 B::StridedVecOrMat{$Tv}; check = true
             )
-            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $solve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, ldim, size(B, 2), B, klu.commonref
             )
             isok == 0 && check && kluerror(klu.common)
             return B
@@ -824,13 +838,13 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
     if Tv === :ComplexF64
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, conj, klu.commonref
+                klu._symbolic, klu._numeric, ldim, size(B, 2), B, conj, klu.commonref
             )
         )
     else
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, ldim, size(B, 2), B, klu.commonref
             )
         )
     end
@@ -841,7 +855,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 1
             klu = parent(klu)
-            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call
@@ -854,7 +868,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 0
             klu = parent(klu)
-            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call
@@ -884,8 +898,9 @@ end
 function LinearAlgebra.ldiv!(
         klu::AbstractKLUFactorization{<:AbstractFloat}, B::StridedVecOrMat{<:Complex}
     )
-    imagX = solve(klu, imag(B))
-    realX = solve(klu, real(B))
+    T = promote_type(Float64, real(eltype(B)))
+    imagX = solve!(klu, T.(imag.(B)))
+    realX = solve!(klu, T.(real.(B)))
     return map!(complex, B, realX, imagX)
 end
 
@@ -895,8 +910,9 @@ function LinearAlgebra.ldiv!(
     ) where {
         Tv <: AbstractFloat, Ti, K <: AbstractKLUFactorization{Tv, Ti},
     }
-    imagX = solve(klu, imag(B))
-    realX = solve(klu, real(B))
+    T = promote_type(Float64, real(eltype(B)))
+    imagX = solve!(klu, T.(imag.(B)))
+    realX = solve!(klu, T.(real.(B)))
     return map!(complex, B, realX, imagX)
 end
 

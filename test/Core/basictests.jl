@@ -204,6 +204,65 @@ end
         @test_throws ArgumentError KLU.KLUFactorization(sparse(A / 1)).lnz
     end
 
+    @testset "KLU multi-RHS solve into a padded view" begin
+        KLU = LinearSolve.KLU
+        Ad = [4.0 1 0; 0 3 0; 2 0 5]
+        # more than four right-hand sides, since KLU solves them in chunks of four
+        X = reshape(1.0:18.0, 3, 6)
+        @testset "$T, $Ti" for T in (Float64, ComplexF64), Ti in (Int32, Int)
+            At = T <: Complex ? Ad + im * Ad' : Ad
+            K = KLU.klu(SparseMatrixCSC{T, Ti}(sparse(At)))
+            for op in (identity, transpose, adjoint)
+                storage = fill(T(-99), 5, 6)
+                B = view(storage, 1:3, :)
+                B .= op(At) * X
+                @test ldiv!(op(K), B) === B
+                @test B ≈ X
+                @test all(==(-99), view(storage, 4:5, :))
+            end
+        end
+
+        K = KLU.klu(sparse(Ad))
+        @test_throws ArgumentError ldiv!(K, view(rand(3, 2), :, 2:-1:1))
+
+        # a large column stride, using zero-size elements so that nothing is allocated
+        wide(rows) = view(Matrix{Nothing}(undef, rows, 2), 1:1, :)
+        @test KLU._leading_dim(Int32, wide(2^29 - 1)) == 2^29 - 1
+        @test_throws ArgumentError KLU._leading_dim(Int32, wide(2^29))
+        @test KLU._leading_dim(Int64, wide(2^29)) == 2^29
+        @test KLU._leading_dim(Int32, view(wide(2^29), :, 1:1)) == 1
+
+        storage = fill(-99.0, 5, 6)
+        u0 = view(storage, 1:3, :)
+        sol = solve(LinearProblem(sparse(Ad), Ad * X; u0), KLUFactorization())
+        @test sol.u ≈ X
+        @test all(==(-99), view(storage, 4:5, :))
+    end
+
+    @testset "KLU ComplexF32 right-hand side with a real factor" begin
+        Ad = [4.0 1 0; 0 3 0; 2 0 5]
+        K = LinearSolve.KLU.klu(sparse(Ad))
+        X = ComplexF32[1 + 2im 2; 3 - 1im im; 2 + 4im 1 - im]
+        for op in (identity, transpose, adjoint), x in (X, X[:, 1])
+            B = ComplexF32.(op(Ad) * x)
+            @test ldiv!(op(K), B) === B
+            @test B ≈ x
+        end
+    end
+
+    @testset "KLU refactor with a lower precision matrix" begin
+        KLU = LinearSolve.KLU
+        @testset "$T" for T in (Float32, ComplexF32)
+            At = sparse(T[4 1 0; 0 3 0; 2 0 5])
+            K = KLU.klu(At)
+            nonzeros(At) .*= 2
+            @test KLU.klu!(K, At) === K
+            x = T[1, 2, 3]
+            @test K \ widen.(At * x) ≈ x
+            @test_throws ArgumentError KLU.klu!(K, sparse(T(1) * I, 3, 3))
+        end
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

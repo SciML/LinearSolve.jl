@@ -3,8 +3,7 @@ module LinearSolveParUExt
 using LinearSolve
 using LinearSolve: LinearVerbosity, OperatorAssumptions
 using SparseArrays
-using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC, nonzeros, rowvals, getcolptr
-import SparseArrays.CHOLMOD as CHOLMOD
+using SparseArrays: AbstractSparseMatrixCSC, nonzeros, rowvals, getcolptr
 import LinearAlgebra
 import SciMLBase
 import SciMLBase: ReturnCode
@@ -12,6 +11,7 @@ using SciMLLogging: @SciMLMessage
 import ParU_jll
 
 const libparu = ParU_jll.libparu
+const KLU = LinearSolve.KLU
 
 # ParU return codes  (ParU_Info enum, see ParU.h)
 const PARU_SUCCESS = Int32(0)
@@ -21,8 +21,78 @@ const PARU_SINGULAR = Int32(-3)
 const PARU_TOO_LARGE = Int32(-4)
 
 #-------------------------------------------------------------------------------
+# ParU's memory stays off Julia's GC accounting.
+#
+# ParU allocates through SuiteSparse's process-wide allocator, from its OpenMP worker
+# threads as well as the calling thread. SparseArrays points that allocator at Julia's
+# counted `jl_malloc`/`jl_free` on its first UMFPACK or CHOLMOD call. Julia versions without
+# JuliaLang/julia#64856 do not count a `jl_malloc` made on a thread Julia does not know, but
+# do count the `jl_free` that later releases the block on a Julia thread. Each factorization
+# then lowers the collector's heap size by the memory ParU's workers allocated. Once it falls
+# below zero it wraps around, and every allocation in the process runs a full collection
+# (SciML/LinearSolve.jl#1142).
+#
+# So every ParU call that can allocate or free runs with SuiteSparse on plain libc
+# `malloc`/`free`, including the frees in the finalizer, and no ParU memory is ever counted.
+# The bodies of these regions make ccalls only: a Julia allocation inside one could run a
+# collection, and its finalizers would release other libraries' counted SuiteSparse memory
+# through the uncounted `free`. The allocator is process-wide: a UMFPACK, KLU or CHOLMOD
+# call on another Julia thread during a ParU call also allocates through plain `malloc`, and
+# the counted `jl_free` that later releases that block lowers the heap size in the same way.
+# Running ParU concurrently with another SuiteSparse solver can therefore still drift it.
+#-------------------------------------------------------------------------------
+
+# Concurrent ParU calls share one switch: the first to enter saves the allocator and the
+# last to leave restores it. `SpinLock` also keeps finalizers from running while it is held.
+const ALLOCATOR_LOCK = Threads.SpinLock()
+const UNCOUNTED_DEPTH = Ref(0)
+const SAVED_ALLOCATOR = Ref((C_NULL, C_NULL, C_NULL, C_NULL))
+
+function _enter_uncounted_allocator()
+    lock(ALLOCATOR_LOCK)
+    if UNCOUNTED_DEPTH[] == 0
+        SAVED_ALLOCATOR[] = (
+            KLU.SuiteSparse_config_malloc_func_get(),
+            KLU.SuiteSparse_config_calloc_func_get(),
+            KLU.SuiteSparse_config_realloc_func_get(),
+            KLU.SuiteSparse_config_free_func_get(),
+        )
+        KLU.SuiteSparse_config_malloc_func_set(cglobal(:malloc))
+        KLU.SuiteSparse_config_calloc_func_set(cglobal(:calloc))
+        KLU.SuiteSparse_config_realloc_func_set(cglobal(:realloc))
+        KLU.SuiteSparse_config_free_func_set(cglobal(:free))
+    end
+    UNCOUNTED_DEPTH[] += 1
+    unlock(ALLOCATOR_LOCK)
+    return nothing
+end
+
+function _leave_uncounted_allocator()
+    lock(ALLOCATOR_LOCK)
+    UNCOUNTED_DEPTH[] -= 1
+    if UNCOUNTED_DEPTH[] == 0
+        malloc_func, calloc_func, realloc_func, free_func = SAVED_ALLOCATOR[]
+        KLU.SuiteSparse_config_malloc_func_set(malloc_func)
+        KLU.SuiteSparse_config_calloc_func_set(calloc_func)
+        KLU.SuiteSparse_config_realloc_func_set(realloc_func)
+        KLU.SuiteSparse_config_free_func_set(free_func)
+    end
+    unlock(ALLOCATOR_LOCK)
+    return nothing
+end
+
+function _with_uncounted_suitesparse_allocator(f)
+    _enter_uncounted_allocator()
+    return try
+        f()
+    finally
+        _leave_uncounted_allocator()
+    end
+end
+
+#-------------------------------------------------------------------------------
 # ParUCache — holds the symbolic and numeric factorization objects plus the
-# ParU control struct.  A finalizer ensures the ParU/CHOLMOD memory is freed.
+# ParU control struct.  A finalizer ensures the ParU memory is freed.
 #-------------------------------------------------------------------------------
 
 mutable struct ParUCache
@@ -46,11 +116,9 @@ mutable struct ParUCache
             )
         end
         ctrl_ref = Ref{Ptr{Cvoid}}(C_NULL)
-        info = ccall(
-            (:ParU_C_InitControl, libparu), Int32,
-            (Ref{Ptr{Cvoid}},),
-            ctrl_ref
-        )
+        info = _with_uncounted_suitesparse_allocator() do
+            ccall((:ParU_C_InitControl, libparu), Int32, (Ref{Ptr{Cvoid}},), ctrl_ref)
+        end
         if info != PARU_SUCCESS
             error("ParU_C_InitControl failed with code $info")
         end
@@ -61,57 +129,91 @@ mutable struct ParUCache
 end
 
 function _paru_free_cache!(cache::ParUCache)
-    ctrl = cache.control
-    ctrl == C_NULL && return
-
-    if cache.num != C_NULL
-        num_ref = Ref(cache.num)
-        ccall(
-            (:ParU_C_FreeNumeric, libparu), Int32,
-            (Ref{Ptr{Cvoid}}, Ptr{Cvoid}), num_ref, ctrl
-        )
-        cache.num = C_NULL
+    cache.control == C_NULL && return
+    num_ref = Ref(cache.num)
+    sym_ref = Ref(cache.sym)
+    ctrl_ref = Ref(cache.control)
+    _with_uncounted_suitesparse_allocator() do
+        _paru_free_numeric!(num_ref, ctrl_ref[])
+        _paru_free_symbolic!(sym_ref, ctrl_ref[])
+        ccall((:ParU_C_FreeControl, libparu), Int32, (Ref{Ptr{Cvoid}},), ctrl_ref)
     end
-    if cache.sym != C_NULL
-        sym_ref = Ref(cache.sym)
-        ccall(
-            (:ParU_C_FreeSymbolic, libparu), Int32,
-            (Ref{Ptr{Cvoid}}, Ptr{Cvoid}), sym_ref, ctrl
-        )
-        cache.sym = C_NULL
-    end
-    ctrl_ref = Ref(ctrl)
-    ccall(
-        (:ParU_C_FreeControl, libparu), Int32,
-        (Ref{Ptr{Cvoid}},), ctrl_ref
-    )
+    cache.num = C_NULL
+    cache.sym = C_NULL
     cache.control = C_NULL
     return
 end
 
-#-------------------------------------------------------------------------------
-# _to_cholmod: convert to a CHOLMOD.Sparse{Float64, Int64} with stype=0
-# (fully unsymmetric storage — required by ParU).  stype=0 suppresses the
-# automatic symmetry detection that CHOLMOD would otherwise apply.
-# The returned object must be GC.@preserve'd while its C pointer is used.
-#-------------------------------------------------------------------------------
-
-function _to_cholmod(A::AbstractSparseMatrixCSC)
-    csc = SparseMatrixCSC{Float64, Int64}(
-        size(A, 1), size(A, 2),
-        Int64.(getcolptr(A)),
-        Int64.(rowvals(A)),
-        Float64.(nonzeros(A))
+function _paru_free_numeric!(num_ref, ctrl)
+    num_ref[] == C_NULL && return
+    ccall(
+        (:ParU_C_FreeNumeric, libparu), Int32,
+        (Ref{Ptr{Cvoid}}, Ptr{Cvoid}), num_ref, ctrl
     )
-    # stype=0: store both upper & lower triangles (general unsymmetric).
-    # Using Sparse{Tv,Ti}(A, stype) avoids the automatic stype=-1 that
-    # CHOLMOD.Sparse(csc) would set for symmetric matrices.
-    return CHOLMOD.Sparse{Float64, Int64}(csc, 0)
+    num_ref[] = C_NULL
+    return
 end
 
-# Return the raw cholmod_sparse pointer via the public Base.pointer API
-# (includes a C_NULL guard) cast to Ptr{Cvoid} for ccall.
-_paru_ptr(s::CHOLMOD.Sparse) = Ptr{Cvoid}(Base.pointer(s))
+function _paru_free_symbolic!(sym_ref, ctrl)
+    sym_ref[] == C_NULL && return
+    ccall(
+        (:ParU_C_FreeSymbolic, libparu), Int32,
+        (Ref{Ptr{Cvoid}}, Ptr{Cvoid}), sym_ref, ctrl
+    )
+    sym_ref[] = C_NULL
+    return
+end
+
+#-------------------------------------------------------------------------------
+# The matrix ParU reads, as a `cholmod_sparse` header over Julia-owned arrays, so
+# that handing ParU a matrix allocates nothing inside SuiteSparse.
+#-------------------------------------------------------------------------------
+
+# C layout of CHOLMOD's `cholmod_sparse` (CHOLMOD 5, SuiteSparse 7).
+struct CholmodSparse
+    nrow::Csize_t
+    ncol::Csize_t
+    nzmax::Csize_t
+    p::Ptr{Int64}
+    i::Ptr{Int64}
+    nz::Ptr{Cvoid}
+    x::Ptr{Float64}
+    z::Ptr{Cvoid}
+    stype::Cint
+    itype::Cint
+    xtype::Cint
+    dtype::Cint
+    sorted::Cint
+    packed::Cint
+end
+
+const CHOLMOD_LONG = Cint(2)
+const CHOLMOD_REAL = Cint(1)
+const CHOLMOD_DOUBLE = Cint(0)
+
+# 0-based column pointers and row indices with the values, plus a header pointing at
+# them. Keep the whole struct alive (`GC.@preserve`) while ParU reads the header.
+struct ParUMatrix
+    colptr::Vector{Int64}
+    rowval::Vector{Int64}
+    nzval::Vector{Float64}
+    header::Base.RefValue{CholmodSparse}
+end
+
+function ParUMatrix(A::AbstractSparseMatrixCSC)
+    colptr = Int64[p - 1 for p in getcolptr(A)]
+    rowval = Int64[i - 1 for i in rowvals(A)]
+    nzval = Vector{Float64}(nonzeros(A))
+    # stype = 0: ParU takes the general unsymmetric matrix, both triangles stored.
+    header = Ref(
+        CholmodSparse(
+            size(A, 1), size(A, 2), length(nzval),
+            pointer(colptr), pointer(rowval), C_NULL, pointer(nzval), C_NULL,
+            Cint(0), CHOLMOD_LONG, CHOLMOD_REAL, CHOLMOD_DOUBLE, Cint(1), Cint(1)
+        )
+    )
+    return ParUMatrix(colptr, rowval, nzval, header)
+end
 
 #-------------------------------------------------------------------------------
 # Helpers for symbolic reuse: store and compare sparsity patterns
@@ -162,44 +264,28 @@ end
 # SciMLBase.solve!
 #-------------------------------------------------------------------------------
 
-function SciMLBase.solve!(
-        cache::LinearSolve.LinearCache, alg::LinearSolve.ParUFactorization;
-        kwargs...
+# Free the stale numeric factorization, redo the symbolic analysis if asked, and factorize.
+# Returns the ParU status and whether it came from the symbolic analysis.
+function _paru_factorize!(M::ParUMatrix, sym_ref, num_ref, ctrl, do_symbolic::Bool)
+    _paru_free_numeric!(num_ref, ctrl)
+    if do_symbolic
+        _paru_free_symbolic!(sym_ref, ctrl)
+        info = ccall(
+            (:ParU_C_Analyze, libparu), Int32,
+            (Ref{CholmodSparse}, Ref{Ptr{Cvoid}}, Ptr{Cvoid}),
+            M.header, sym_ref, ctrl
+        )
+        info == PARU_SUCCESS || return (info, true)
+    end
+    info = ccall(
+        (:ParU_C_Factorize, libparu), Int32,
+        (Ref{CholmodSparse}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ptr{Cvoid}),
+        M.header, sym_ref[], num_ref, ctrl
     )
-    # METIS allocates heavily inside ParU's symbolic analysis. SuiteSparse routes those
-    # allocations through Julia's counted allocator, which charges them to the GC
-    # heuristic even though the collector can never free them: they belong to METIS. Once
-    # enough of that memory is outstanding, every further allocation trips `maybe_collect`
-    # and the analysis stops making progress, turning a 0.5 s solve into hours.
-    #
-    # Handing SuiteSparse the plain libc allocator for the duration keeps that memory off
-    # Julia's books, which is what the accounting should have said in the first place. The
-    # collector stays on throughout. See SciML/LinearSolve.jl#1142.
-    return _with_uncounted_suitesparse_allocator() do
-        _paru_solve!(cache, alg; kwargs...)
-    end
+    return (info, false)
 end
 
-function _with_uncounted_suitesparse_allocator(f)
-    prev_malloc = LinearSolve.KLU.SuiteSparse_config_malloc_func_get()
-    prev_calloc = LinearSolve.KLU.SuiteSparse_config_calloc_func_get()
-    prev_realloc = LinearSolve.KLU.SuiteSparse_config_realloc_func_get()
-    prev_free = LinearSolve.KLU.SuiteSparse_config_free_func_get()
-    LinearSolve.KLU.SuiteSparse_config_malloc_func_set(cglobal(:malloc))
-    LinearSolve.KLU.SuiteSparse_config_calloc_func_set(cglobal(:calloc))
-    LinearSolve.KLU.SuiteSparse_config_realloc_func_set(cglobal(:realloc))
-    LinearSolve.KLU.SuiteSparse_config_free_func_set(cglobal(:free))
-    return try
-        f()
-    finally
-        LinearSolve.KLU.SuiteSparse_config_malloc_func_set(prev_malloc)
-        LinearSolve.KLU.SuiteSparse_config_calloc_func_set(prev_calloc)
-        LinearSolve.KLU.SuiteSparse_config_realloc_func_set(prev_realloc)
-        LinearSolve.KLU.SuiteSparse_config_free_func_set(prev_free)
-    end
-end
-
-function _paru_solve!(
+function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::LinearSolve.ParUFactorization;
         kwargs...
     )
@@ -226,57 +312,28 @@ function _paru_solve!(
                 _pattern_changed(paru_cache, A)
         )
 
-        # Always free the stale numeric factorization first
-        if paru_cache.num != C_NULL
-            num_ref = Ref(paru_cache.num)
-            ccall(
-                (:ParU_C_FreeNumeric, libparu), Int32,
-                (Ref{Ptr{Cvoid}}, Ptr{Cvoid}), num_ref, ctrl
-            )
-            paru_cache.num = C_NULL
+        M = ParUMatrix(A)
+        sym_ref = Ref(paru_cache.sym)
+        num_ref = Ref(paru_cache.num)
+        info, in_analysis = GC.@preserve M _with_uncounted_suitesparse_allocator() do
+            _paru_factorize!(M, sym_ref, num_ref, ctrl, do_symbolic)
         end
+        paru_cache.sym = sym_ref[]
+        paru_cache.num = num_ref[]
 
-        # --- Symbolic analysis (only when needed) ---
-        if do_symbolic
-            if paru_cache.sym != C_NULL
-                sym_ref = Ref(paru_cache.sym)
-                ccall(
-                    (:ParU_C_FreeSymbolic, libparu), Int32,
-                    (Ref{Ptr{Cvoid}}, Ptr{Cvoid}), sym_ref, ctrl
-                )
-                paru_cache.sym = C_NULL
-            end
-
-            chol_A = _to_cholmod(A)
-            sym_ref = Ref{Ptr{Cvoid}}(C_NULL)
-            info = GC.@preserve chol_A ccall(
-                (:ParU_C_Analyze, libparu), Int32,
-                (Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ptr{Cvoid}),
-                _paru_ptr(chol_A), sym_ref, ctrl
+        if in_analysis
+            @SciMLMessage(
+                "ParU symbolic analysis failed (code $info)",
+                cache.verbose, :solver_failure
             )
-            if info != PARU_SUCCESS
-                @SciMLMessage(
-                    "ParU symbolic analysis failed (code $info)",
-                    cache.verbose, :solver_failure
-                )
-                paru_cache.last_factorize_info = info
-                cache.isfresh = false
-                return SciMLBase.build_linear_solution(
-                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
-                )
-            end
-            paru_cache.sym = sym_ref[]
-            _store_pattern!(paru_cache, A)
+            paru_cache.last_factorize_info = info
+            cache.isfresh = false
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            )
         end
+        do_symbolic && _store_pattern!(paru_cache, A)
 
-        # --- Numeric factorization ---
-        chol_A_num = _to_cholmod(A)
-        num_ref = Ref{Ptr{Cvoid}}(C_NULL)
-        info = GC.@preserve chol_A_num ccall(
-            (:ParU_C_Factorize, libparu), Int32,
-            (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ptr{Cvoid}),
-            _paru_ptr(chol_A_num), paru_cache.sym, num_ref, ctrl
-        )
         if info == PARU_SINGULAR
             @SciMLMessage(
                 "ParU factorization: matrix is numerically singular",
@@ -298,7 +355,6 @@ function _paru_solve!(
                 alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
-        paru_cache.num = num_ref[]
         paru_cache.last_factorize_info = PARU_SUCCESS
         cache.isfresh = false
     end
@@ -326,11 +382,15 @@ function _paru_solve!(
     # ParU_C_Solve_Axb(Sym, Num, b, x, Control) — separate input/output buffers
     b_vec = Vector{Float64}(cache.b)
     x_vec = similar(b_vec)
-    info = ccall(
-        (:ParU_C_Solve_Axb, libparu), Int32,
-        (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
-        paru_cache.sym, paru_cache.num, b_vec, x_vec, ctrl
-    )
+    sym = paru_cache.sym
+    num = paru_cache.num
+    info = _with_uncounted_suitesparse_allocator() do
+        ccall(
+            (:ParU_C_Solve_Axb, libparu), Int32,
+            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
+            sym, num, b_vec, x_vec, ctrl
+        )
+    end
     if info != PARU_SUCCESS
         @SciMLMessage("ParU solve failed (code $info)", cache.verbose, :solver_failure)
         return SciMLBase.build_linear_solution(

@@ -2,8 +2,7 @@ module LinearSolveForwardDiffExt
 
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, __init, LinearVerbosity,
     DefaultLinearSolver, GenericLUFactorization, LinearSolveAdjoint,
-    OperatorAssumptions, PureKLUFactorization, SparspakFactorization, defaultalg,
-    default_alias_A
+    OperatorAssumptions, PureKLUFactorization, SparspakFactorization, defaultalg
 using ConcreteStructs: @concrete
 using LinearAlgebra: LinearAlgebra, ColumnNorm, Hermitian, QRPivoted, Symmetric, lmul!, mul!, qr
 using SparseArrays: SparseArrays, SparseMatrixCSC, nonzeros
@@ -676,9 +675,10 @@ function _solve_direct_dual!(
     dual_cache = getfield(cache, :dual_linear_cache)
 
     # Update A (and trigger re-factorisation) when the outer primal cache signals
-    # that A has changed via its isfresh flag, which is set by setA!.
+    # that A has changed via its isfresh flag, which is set by setA!. The assignment
+    # copies `dual_A` unless the dual cache was built with `alias_A = true`.
     if linear_cache.isfresh
-        dual_cache.A = default_alias_A(alg, dual_A, dual_b) ? dual_A : copy(dual_A)
+        dual_cache.A = dual_A
     end
     dual_cache.b .= dual_b
 

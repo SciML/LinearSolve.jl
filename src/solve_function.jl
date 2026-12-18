@@ -101,6 +101,12 @@ alg = DirectLdiv!(Val(false))  # never copy (ldiv! may mutate A)
 - Best used for small to medium problems or when `A` has special structure
 - For `Tridiagonal` and `SymTridiagonal`, `ldiv!` performs in-place LU factorization
   which mutates the matrix. Keep the default `Val(true)` to preserve `cache.A`.
+- A singular `A` (a zero pivot or a zero on the diagonal) returns `ReturnCode.Failure`.
+  With `Val(false)` and a `Tridiagonal` matrix, assign a fresh matrix to `cache.A`
+  before retrying, including after `ReturnCode.Failure`. A failed factorization can
+  leave the matrix partially overwritten.
+- `solve!(cache; adjoint = true)` solves with `adjoint(cache.A)` directly, as there is
+  no factorization to reuse, and also returns `ReturnCode.Failure` when it is singular.
 - Only the `Val(...)` positional argument selects the mode; there is no `cache`
   keyword argument.
 """
@@ -110,25 +116,90 @@ struct DirectLdiv!{cache} <: AbstractSolveFunction
     end
 end
 
+# `ldiv!` reports a singular `A` (e.g. a zero pivot of the `Tridiagonal` LU or the
+# `SymTridiagonal` LDLt) by throwing. `_ldiv_status!(u, A, b)` solves `A u = b` and
+# returns `nothing`, or the exception's `info` when `A` is singular, so `DirectLdiv!`
+# can return `ReturnCode.Failure` as the LU factorizations do. The `info` can be `0`
+# (UMFPACK reports no pivot index), so success is `nothing` rather than `0`. A negative
+# LAPACK status is an illegal argument, not a singular matrix, and propagates like any
+# other exception.
+function _ldiv_status!(u, A, b)
+    try
+        ldiv!(u, A, b)
+    catch e
+        # One test per type, so that `e.info` is read from a concrete type: the caught
+        # value is untyped, and reading it through the combined test is a runtime dispatch.
+        e isa LinearAlgebra.SingularException && return Int(e.info)
+        e isa LinearAlgebra.ZeroPivotException && return Int(e.info)
+        e isa LinearAlgebra.LAPACKException && e.info > 0 && return Int(e.info)
+        rethrow()
+    end
+    return nothing
+end
+
+# Built-in bidiagonal and triangular storage skips the handler, which costs about as
+# much as a small solve, when the diagonal has no exact zero. A zero still goes through
+# the handler, so the status and any `DimensionMismatch` are `ldiv!`'s own.
+const _DiagCheckedLdiv{T} = Union{
+    Bidiagonal{T, Vector{T}},
+    UpperTriangular{T, Matrix{T}}, LowerTriangular{T, Matrix{T}},
+    UnitUpperTriangular{T, Matrix{T}}, UnitLowerTriangular{T, Matrix{T}},
+}
+function _ldiv_status!(
+        u::VecOrMat{T}, A::_DiagCheckedLdiv{T}, b::VecOrMat{T}
+    ) where {T <: LinearAlgebra.BlasFloat}
+    # From Julia 1.10 on, LinearAlgebra's `ldiv!` here throws only on a zero diagonal entry.
+    _has_zero_diagonal(A) && return @invoke _ldiv_status!(u::Any, A::Any, b::Any)
+    ldiv!(u, A, b)
+    return nothing
+end
+
+_has_zero_diagonal(A::Bidiagonal) = any(iszero, A.dv)
+_has_zero_diagonal(::Union{UnitUpperTriangular, UnitLowerTriangular}) = false
+function _has_zero_diagonal(A::Union{UpperTriangular, LowerTriangular})
+    P = parent(A)
+    @inbounds for i in axes(P, 1)
+        iszero(P[i, i]) && return true
+    end
+    return false
+end
+
+function _direct_ldiv!(cache::LinearCache, alg::DirectLdiv!, u, A, b)
+    if _ldiv_status!(u, A, b) === nothing
+        return SciMLBase.build_linear_solution(
+            alg, u, nothing, nothing; retcode = ReturnCode.Success
+        )
+    end
+    @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+    return SciMLBase.build_linear_solution(
+        alg, u, nothing, nothing; retcode = ReturnCode.Failure
+    )
+end
+
+# `DirectLdiv!`, chosen directly or through the default solver, solves with `adjoint(A)`.
+_is_direct_ldiv(::Any) = false
+_is_direct_ldiv(::DirectLdiv!) = true
+_is_direct_ldiv(alg::DefaultLinearSolver) = alg.alg === DefaultAlgorithmChoice.DirectLdiv!
+
+# Solve `adjoint(A) u = b` into `u`, returning the `_ldiv_status!` status.
+_direct_adjoint_ldiv!(u, A, b) = _ldiv_status!(u, _direct_adjoint_operand(A), b)
+_direct_adjoint_operand(A) = adjoint(A)
+# The `Tridiagonal` solve overwrites its matrix, and the adjoint of a real one shares
+# `A`'s vectors, so it gets a fresh copy.
+_direct_adjoint_operand(A::Tridiagonal{<:Number}) =
+    Tridiagonal(conj.(A.du), conj.(A.d), conj.(A.dl))
+
 # Default solve! for non-caching or matrix types that don't need caching
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)
     (; A, b, u) = cache
-    ldiv!(u, A, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, A, b)
 end
 
 # For caching DirectLdiv! with general matrices, just use regular ldiv!
 # (caching is only needed for specific matrix types like Tridiagonal)
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{true}, args...; kwargs...)
     (; A, b, u) = cache
-    ldiv!(u, A, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, A, b)
 end
 
 # Specialized handling for Tridiagonal matrices to avoid mutating cache.A
@@ -164,11 +235,7 @@ function SciMLBase.solve!(
     copyto!(cacheval.d, A.d)
     copyto!(cacheval.du, A.du)
     # Perform ldiv! on the copy, preserving the original A
-    ldiv!(u, cacheval, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, cacheval, b)
 end
 
 function SciMLBase.solve!(
@@ -180,9 +247,5 @@ function SciMLBase.solve!(
     copyto!(cacheval.dv, A.dv)
     copyto!(cacheval.ev, A.ev)
     # Perform ldiv! on the copy, preserving the original A
-    ldiv!(u, cacheval, b)
-    return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing;
-        retcode = ReturnCode.Success
-    )
+    return _direct_ldiv!(cache, alg, u, cacheval, b)
 end

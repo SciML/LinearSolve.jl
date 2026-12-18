@@ -24,10 +24,11 @@ end
 end
 
 @check_allocs function allocation_checked_direct_lu_refactor_solve!(
-        cache, Awork, A, alg
+        cache, A, alg
     )
-    copyto!(Awork, A)
-    cache.A = Awork
+    copyto!(cache.A, A)
+    cache.A = cache.A
+    Awork = cache.A
     info = LinearSolve._direct_lu_factorize!(cache.cacheval, Awork, alg)
     iszero(info) || return info
     LinearSolve._direct_lu_solve!(cache.cacheval, cache.u, cache.b, alg)
@@ -108,7 +109,7 @@ function test_allocation_free_refactorization(alg, ::Type{T}) where {T}
     Awork = cache.A
 
     @test solve!(cache).u ≈ A1 \ b
-    info = allocation_checked_direct_lu_refactor_solve!(cache, Awork, A2, alg)
+    info = allocation_checked_direct_lu_refactor_solve!(cache, A2, alg)
     @test iszero(info)
     @test cache.u ≈ A2 \ b
 

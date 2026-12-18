@@ -331,6 +331,9 @@ end
         x isa FT || (x = convert(FT, x))
     end
     if name === :A
+        if !cache.alias_A && x !== cache.A
+            x = _copy_updated_coefficient_matrix(cache, x)
+        end
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
         setfield!(cache, :generic_factorization_invalid, false)
@@ -352,6 +355,12 @@ end
     end
     return setfield!(cache, name, x)
 end
+
+_copy_coefficient_matrix(A) = copy(A)
+_copy_coefficient_matrix(A::SMatrix) = A
+_copy_coefficient_matrix(A::Adjoint) = adjoint(copy(parent(A)))
+_copy_coefficient_matrix(A::Transpose) = transpose(copy(parent(A)))
+_copy_updated_coefficient_matrix(cache, A) = _copy_coefficient_matrix(A)
 
 function Base.resize!(cache::LinearCache, i::Int)
     resize_cacheval!(cache, cache.cacheval, i)
@@ -821,18 +830,12 @@ function __init(
         alias_b = aliases.alias_b
     end
 
-    A = if alias_A || A isa SMatrix
+    A = if alias_A
         A
-    elseif A isa Array
-        copy(A)
     elseif issparsematrixcsc(A)
-        make_SparseMatrixCSC(A)
-    elseif A isa Adjoint
-        adjoint(copy(parent(A)))
-    elseif A isa Transpose
-        transpose(copy(parent(A)))
+        _copy_coefficient_matrix(make_SparseMatrixCSC(A))
     else
-        copy(A)
+        _copy_coefficient_matrix(A)
     end
 
     verbose_spec, init_cache_verb = _process_verbose_param(verbose)

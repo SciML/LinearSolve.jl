@@ -314,16 +314,29 @@ with `A` go through the cache's own solver, reusing its factorization when there
 `adjoint_solve` solves with `Aᴴ` the same way `lambda` was solved.
 
 Returns `nothing` for anything that is not an `AbstractMatrix`, since the correction needs
-to solve with `A` itself, and for a damped Krylov solve, which does not return `A⁺b`. See
-SciML/LinearSolve.jl#1309.
+to solve with `A` itself, and for Krylov solves with damping, a trust-region bound, or a
+nonidentity weight in the least-squares objective. See SciML/LinearSolve.jl#1309.
 """
 _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve) = nothing
 
 function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx, adjoint_solve)
     size(A, 1) == size(A, 2) && return nothing
     alg = cache.alg
-    if alg isa KrylovJL && (get(alg.kwargs, :sqd, false) || !iszero(get(alg.kwargs, :λ, 0)))
-        return nothing
+    if alg isa DefaultLinearSolver && alg.alg === DefaultAlgorithmChoice.KrylovJL_LSMR
+        alg = KrylovJL_LSMR()
+    end
+    if alg isa KrylovJL
+        opts = alg.kwargs
+        if get(opts, :sqd, false) || !iszero(get(opts, :λ, 0)) || get(opts, :radius, 0) > 0
+            return nothing
+        end
+        method = alg.KrylovAlg
+        uses_right_weight = method in (Krylov.lsmr!, Krylov.lsqr!, Krylov.lslq!)
+        uses_left_weight = uses_right_weight || method in (Krylov.cgls!, Krylov.crls!)
+        if (uses_left_weight && _drop_identity(get(opts, :M, cache.Pl)) !== nothing) ||
+                (uses_right_weight && _drop_identity(get(opts, :N, cache.Pr)) !== nothing)
+            return nothing
+        end
     end
     return (
         (b - A * x, _pinv_solve(cache, A, lambda)),
@@ -377,6 +390,11 @@ function _original_A(cache)
         alg, cacheval = algchoice_to_alg(choice), getproperty(cacheval, choice)
     end
     F = alg isa AbstractFactorization ? _cache_factorization(alg, cacheval) : nothing
+    if F isa LinearAlgebra.SVD
+        # A full rectangular SVD also stores singular vectors with no singular value.
+        k = length(F.S)
+        return @views F.U[:, 1:k] * Diagonal(F.S) * F.Vt[1:k, :]
+    end
     return F === nothing ? copy(cache.A) : Matrix(F)
 end
 

@@ -358,8 +358,8 @@ end
     for (rows, cols) in ((9, 4), (4, 9))
         A, b, b2 = randn(rows, cols), randn(rows), randn(rows)
         grad_A = ForwardDiff.gradient(X -> sum(X \ b) + sum(X \ b2), A)
-        algs = rows > cols ? (QRFactorization(), SVDFactorization(), nothing) :
-            (SVDFactorization(),)
+        svd_algs = (SVDFactorization(), SVDFactorization(true, nothing))
+        algs = rows > cols ? (QRFactorization(), svd_algs..., nothing) : svd_algs
         for alg in algs
             dA = zeros(rows, cols)
             Enzyme.autodiff(

@@ -610,6 +610,20 @@ end
             @test dA[1, 3] ≈ -2 / 5
         end
 
+        # The trust-region solution is locally constant at 1 as A[2, 1] varies.
+        A_bounded = reshape([2.0, 0.0], 2, 1)
+        bounded_loss(A) = sum(solve(LinearProblem(A, [6.0, 2.0]), KrylovJL_LSMR(; radius = 1.0)).u)
+        @test Zygote.gradient(bounded_loss, A_bounded)[1][2, 1] ≈ 0.0 atol = 1.0e-8
+
+        # Scaling the weighted problem's A by 1 + t gives x(t) = 0.8 / (1 + t).
+        A_weighted = ones(2, 1)
+        weighted_loss(A) = sum(
+            solve(
+                LinearProblem(A, [1.0, 0.0]), KrylovJL_LSMR(); Pl = Diagonal([1.0, 4.0])
+            ).u
+        )
+        @test sum(Zygote.gradient(weighted_loss, A_weighted)[1]) ≈ -0.8
+
         # rank one along a direction that keeps it so: x[2] = t / (1 + t^2) for the tall
         # [1 t; 0 0; 0 0] and x[1] = t / (1 + t^2) for the wide [1 0 0; t 0 0], both with
         # derivative 1 at t = 0

@@ -395,3 +395,93 @@ end
         end
     end
 end
+
+# Rectangular diagonal operator, so the default picks GMRES, LSMR or CRAIGMR by shape.
+function matrix_free_diagonal(d, m, n)
+    k = min(m, n)
+    mul(w, v, u, p, t) = (fill!(w, 0); @views w[1:k] .= d .* v[1:k]; w)
+    return FunctionOperator(mul, zeros(n), zeros(m); op_adjoint = mul, isinplace = true, islinear = true)
+end
+
+@testset "Default Krylov choice reuses its workspace on A update" begin
+    for (slot, alg, m, n) in (
+            (:KrylovJL_GMRES, KrylovJL_GMRES(), 200, 200),
+            (:KrylovJL_LSMR, KrylovJL_LSMR(), 200, 150),
+            (:KrylovJL_CRAIGMR, KrylovJL_CRAIGMR(), 150, 200),
+        )
+        @testset "$slot" begin
+            op(shift, m, n) = matrix_free_diagonal(collect(range(1.0, 2.0; length = min(m, n))) .+ shift, m, n)
+            # In the range of `A`, so the least-squares system is consistent too.
+            rhs(m, n) = [i <= n ? 1.0 : 0.0 for i in 1:m]
+
+            cache = init(LinearProblem(op(0.0, m, n), rhs(m, n)))
+            explicit = init(LinearProblem(op(0.0, m, n), rhs(m, n)), alg)
+            @test cache.alg.alg === getproperty(LinearSolve.DefaultAlgorithmChoice, slot)
+            solve!(cache)
+            solve!(explicit)
+            workspace = getfield(cache.cacheval, slot)
+            explicit_workspace = explicit.cacheval
+
+            for shift in (0.5, 1.0, 1.5)
+                A = op(shift, m, n)
+                cache.A = A
+                explicit.A = A
+                sol, bytes = krylov_solve_with_allocations(cache)
+                sol_explicit, explicit_bytes = krylov_solve_with_allocations(explicit)
+                @test getfield(cache.cacheval, slot) === workspace
+                @test explicit.cacheval === explicit_workspace
+                @test bytes <= explicit_bytes + 256
+                @test sol.retcode == sol_explicit.retcode == ReturnCode.Success
+                @test sol.iters == sol_explicit.iters
+                @test sol.u == sol_explicit.u
+            end
+
+            # A size change must rebuild the workspace, and the new one is then reused.
+            m2, n2 = m + 30, n + 30
+            for c in (cache, explicit)
+                c.A = op(0.0, m2, n2)
+                c.b = rhs(m2, n2)
+                c.u = zeros(n2)
+            end
+            sol, sol_explicit = solve!(cache), solve!(explicit)
+            resized = getfield(cache.cacheval, slot)
+            @test resized !== workspace
+            @test (resized.m, resized.n) == (m2, n2)
+            @test sol.retcode == sol_explicit.retcode == ReturnCode.Success
+            @test sol.iters == sol_explicit.iters
+            @test sol.u == sol_explicit.u
+            cache.A = op(0.5, m2, n2)
+            solve!(cache)
+            @test getfield(cache.cacheval, slot) === resized
+        end
+    end
+end
+
+@testset "Default Krylov workspaces after the algorithm choice changes" begin
+    n = 100
+    b = ones(n)
+    op(shift) = matrix_free_diagonal(collect(range(1.0, 2.0; length = n)) .+ shift, n, n)
+    cache = init(LinearProblem(op(0.0), b))
+    solve!(cache)
+    gmres_workspace = cache.cacheval.KrylovJL_GMRES
+
+    for (choice, alg) in (
+            (:KrylovJL_LSMR, KrylovJL_LSMR()), (:KrylovJL_CRAIGMR, KrylovJL_CRAIGMR()),
+            (:KrylovJL_GMRES, KrylovJL_GMRES()),
+        )
+        cache.alg = LinearSolve.DefaultLinearSolver(getproperty(LinearSolve.DefaultAlgorithmChoice, choice))
+        workspace = nothing
+        for shift in (0.5, 1.0)
+            cache.A = op(shift)
+            cache.u = zeros(n)
+            sol = solve!(cache)
+            expected = solve(LinearProblem(op(shift), b), alg)
+            @test sol.retcode == expected.retcode == ReturnCode.Success
+            @test sol.iters == expected.iters
+            @test sol.u == expected.u
+            isnothing(workspace) || @test getfield(cache.cacheval, choice) === workspace
+            workspace = getfield(cache.cacheval, choice)
+        end
+    end
+    @test cache.cacheval.KrylovJL_GMRES === gmres_workspace
+end

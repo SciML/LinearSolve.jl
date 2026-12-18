@@ -1187,3 +1187,10 @@ LinearSolvePyAMG.PyAMG
 LinearSolvePyAMG.PyAMG_RugeStuben
 LinearSolvePyAMG.PyAMG_SmoothedAggregation
 ```
+
+## Solver Metadata
+
+With a SciMLBase version that provides `alg_spec` and `LinearAlgSpec`, use
+`SciMLBase.alg_spec(LUFactorization)` for the LU descriptor. `SciMLBase.alg_spec(KrylovJL)`
+returns a tuple of registered variants. Querying a Krylov instance returns its descriptor,
+or `nothing` for an unregistered method.

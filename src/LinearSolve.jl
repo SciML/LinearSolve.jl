@@ -801,6 +801,9 @@ usemetal(x) = false
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
+    include("alg_specs.jl")
+end
 
 PrecompileTools.@compile_workload begin
     A = rand(4, 4)

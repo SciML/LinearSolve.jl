@@ -810,7 +810,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $solve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, stride(B, 2), size(B, 2), B, klu.commonref
             )
             isok == 0 && check && kluerror(klu.common)
             return B
@@ -824,13 +824,13 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
     if Tv === :ComplexF64
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, conj, klu.commonref
+                klu._symbolic, klu._numeric, stride(B, 2), size(B, 2), B, conj, klu.commonref
             )
         )
     else
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, size(B, 1), size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, stride(B, 2), size(B, 2), B, klu.commonref
             )
         )
     end

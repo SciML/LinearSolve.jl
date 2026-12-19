@@ -494,9 +494,9 @@ end
     end
 end
 
-@testset "A failed inner solve is reported as Failure" begin
-    # A singular matrix fails the inner factorization. A NaN entry passes it, as LAPACK
-    # does not check for NaN, and is caught by the residual.
+@testset "A failed inner solve is reported" begin
+    # A singular or NaN matrix fails the inner factorization. `Singular` is passed on only
+    # when the inner solver works in the precision of `A`
     b = [1.0, 1.0]
     alg = IterativeRefinement(LUFactorization(); inner_precision = Float32)
     for A in ([1.0 0.0; 0.0 0.0], [NaN 0.0; 0.0 1.0])
@@ -504,6 +504,14 @@ end
         @test sol.retcode == ReturnCode.Failure
         @test sol.iters == 0
     end
+    prob = LinearProblem([1.0 0.0; 0.0 0.0], b)
+    sol = solve(prob, IterativeRefinement(LUFactorization()))
+    @test sol.retcode == ReturnCode.Singular
+    @test sol.iters == 0
+
+    # Invertible, but singular once rounded to Float32
+    A = [1.0 1.0; 1.0 1.0 + 2.0^(-25)]
+    @test solve(LinearProblem(A, b), alg).retcode == ReturnCode.Failure
 
     # The same cache solves again once the matrix is fixed
     cache = init(LinearProblem([1.0 0.0; 0.0 0.0], b), alg)

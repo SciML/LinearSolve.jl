@@ -49,8 +49,11 @@ is called with `NullParameters()` in place of the problem's `p`.
 Refinement stops at `‖r‖ ≤ abstol + reltol*‖b‖` (both default to `√eps`; lower both for
 full accuracy), after `maxiters` steps, or when the residual stops decreasing. A step
 that does not lower the residual is rejected. The return code is `Success`, `MaxIters`,
-`Stalled`, or `Failure` if the first inner solve fails or the residual is not finite. The
-inner solver's `max_iters` messages are silenced; the wrapper reports its own.
+`Stalled`, or `Failure` if the first inner solve fails or the residual is not finite. An
+inner solver that reports `Singular` gives `Singular` when it works in the precision of
+`A`, and `Failure` otherwise, as the mixed precision LUs do: a matrix rounded to a lower
+precision can be singular when `A` is not. The inner solver's `max_iters` messages are
+silenced; the wrapper reports its own.
 
 A Float32 inner LU can be expected to converge for `cond(A)` up to about `1e7`, as for the
 mixed precision LUs. `:linesearch` helps when the corrections do not already minimize the
@@ -238,11 +241,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs..
     copyto!(inner.u, cache.u)
     inner_sol = solve!(inner)
     copyto!(cache.u, inner_sol.u)
-    if inner_sol.retcode == ReturnCode.Failure
+    if inner_sol.retcode == ReturnCode.Failure || inner_sol.retcode == ReturnCode.Singular
         ir.iter = 0
         ir.resnorm = _residual!(ir.buffers[1], A, cache.b, cache.u)
+        retcode = eltype(inner.A) == eltype(A) ? inner_sol.retcode : ReturnCode.Failure
         return SciMLBase.build_linear_solution(
-            alg, cache.u, ir.resnorm, nothing; retcode = ReturnCode.Failure, iters = 0
+            alg, cache.u, ir.resnorm, nothing; retcode, iters = 0
         )
     end
 

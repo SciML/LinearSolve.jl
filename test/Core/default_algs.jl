@@ -917,6 +917,8 @@ end
     @test norm(Hermitian(Hc) * solH.u - bH) / norm(bH) < 1.0e-12
 
     # Non-BLAS sparse Symmetric/Hermitian (e.g. BigFloat) had no default route.
+    # The default solver still initializes the QR cache slot; that slot must not
+    # call SPQR on the wrapper (SPQR only supports Float64/ComplexF64 CSC).
     B = sparse(BigFloat[4 1 0; 1 4 1; 0 1 4])
     bB = ones(BigFloat, 3)
     @test LinearSolve.defaultalg(Symmetric(B), bB).alg ===
@@ -925,8 +927,12 @@ end
         LinearSolve.DefaultAlgorithmChoice.KLUFactorization
     @test LinearSolve.defaultalg(B, bB).alg ===
         LinearSolve.DefaultAlgorithmChoice.KLUFactorization
-    for W in (Symmetric(B), Hermitian(B))
-        solB = solve(LinearProblem(W, bB))
+    for W in (Symmetric(B), Hermitian(B),
+            Symmetric(SparseMatrixCSC{BigFloat, Int32}(B)),
+            Hermitian(SparseMatrixCSC{BigFloat, Int32}(B)))
+        cacheB = init(LinearProblem(W, bB))
+        @test cacheB.cacheval.QRFactorization === nothing
+        solB = solve!(cacheB)
         @test solB.retcode == ReturnCode.Success
         @test eltype(solB.u) === BigFloat
         @test norm(W * solB.u - bB) / norm(bB) < 1.0e-30

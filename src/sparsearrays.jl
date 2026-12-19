@@ -1520,8 +1520,17 @@ function LinearSolve.init_cacheval(
     return ArrayInterface.qr_instance(convert(AbstractMatrix, A), alg.pivot)
 end
 
+# Symmetric/Hermitian wrappers are not `AbstractSparseArray`, so they miss the
+# sparse QR `init_cacheval` that returns `nothing` for non-SPQR eltypes.
+# The default solver still initializes the QR slot for every `A`; without this
+# method, `Hermitian{BigFloat, SparseMatrixCSC}` falls through to
+# `ArrayInterface.qr_instance` and SPQR throws (#1567).
 function LinearSolve.init_cacheval(
-        alg::QRFactorization, A::Symmetric{<:Number, <:SparseMatrixCSC}, b, u, Pl, Pr,
+        alg::QRFactorization,
+        A::Union{
+            Symmetric{<:Number, <:SparseMatrixCSC},
+            Hermitian{<:Number, <:SparseMatrixCSC},
+        }, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )

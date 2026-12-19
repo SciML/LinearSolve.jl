@@ -233,15 +233,28 @@ end
 # Solves `A*d = r` with the inner solver: converts `r` to the inner precision, solves
 # from a zero initial guess, and converts the result back. The result is read from the
 # returned solution, since not every solver writes it into `cache.u`.
+#
+# `r` shrinks at every step, towards the bottom of the inner precision's range, so it is
+# scaled to about unit norm first. Otherwise a stopping test on the absolute residual
+# (an `abstol`, or `SimpleGMRES` stopping once `‖r‖ + 1 == 1`) ends the solve early. The
+# scale is a power of two, which is exact, so a direct solver gives the same correction.
 struct InnerCorrection{C}
     inner_cache::C
 end
 
 function (c::InnerCorrection)(d, r)
-    copyto!(c.inner_cache.b, r)
-    fill!(c.inner_cache.u, 0)
-    copyto!(d, solve!(c.inner_cache).u)
+    inner = c.inner_cache
+    s = _residual_scale(r)
+    inner.b .= r ./ s
+    fill!(inner.u, 0)
+    d .= solve!(inner).u .* s
     return d
+end
+
+# A power of two near `‖r‖`, or 1 for a zero or non-finite `‖r‖`
+function _residual_scale(r)
+    rn = norm(r)
+    return iszero(rn) || !isfinite(rn) ? one(rn) : exp2(oftype(rn, exponent(rn)))
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs...)

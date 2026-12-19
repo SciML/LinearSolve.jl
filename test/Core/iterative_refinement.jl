@@ -288,8 +288,8 @@ end
 end
 
 @testset "update_tolerances! reaches the inner solver" begin
-    # A GMRES inner solver keeps the `abstol` of `init` unless it is updated. Once the
-    # residual is below it, each correction solve would return zero and refinement stall.
+    # A GMRES inner solver keeps the tolerances of `init` unless they are updated, and then
+    # stops each correction solve at the old, looser ones.
     Random.seed!(17)
     n = 60
     A = spdiagm(0 => 4 * ones(n), 1 => -ones(n - 1), -1 => -ones(n - 1))
@@ -588,23 +588,27 @@ end
     n = 30
     A = randn(n, n) + 8I
     b = randn(n)
-    for update in (:standard, :linesearch, :multidirection)
+    # The inner solver sees the residual scaled to about unit norm, so the residual after
+    # `k` steps is measured by solving again with `maxiters = k` and the same random draws
+    function refine(update, k)
         rng = Random.Xoshiro(23)
-        norms = Float64[]
-        inner = correction_solver(r -> (push!(norms, norm(r)); randn(rng, n)))
-        alg = IterativeRefinement(inner; update, maxiters = 40)
-        prob = LinearProblem(A, b)
-        sol = solve(prob, alg; abstol = 0.0, reltol = 1.0e-12, verbose = false)
-        residuals = norms[2:end] # the first call solves for `b` itself
+        inner = correction_solver(r -> randn(rng, n))
+        alg = IterativeRefinement(inner; update, maxiters = k)
+        return solve(
+            LinearProblem(A, b), alg; abstol = 0.0, reltol = 1.0e-12, verbose = false
+        )
+    end
+    for update in (:standard, :linesearch, :multidirection)
+        sols = [refine(update, k) for k in 0:40]
+        residuals = [norm(b - A * sol.u) for sol in sols]
         @test all(diff(residuals) .<= 0)
-        @test norm(b - A * sol.u) <= (1 + 1.0e-12) * residuals[1]
         if update === :standard
             # Random steps raise the residual, so they are rejected at once
-            @test sol.iters == 0
+            @test sols[end].iters == 0
         else
             # The minimizing steps are always accepted and make slow progress
-            @test sol.iters > 10
-            @test norm(b - A * sol.u) < residuals[1]
+            @test sols[end].iters > 10
+            @test residuals[end] < residuals[1]
         end
     end
 end
@@ -631,6 +635,34 @@ end
         @test sol.retcode == ReturnCode.Success
         @test norm(sol.u - A \ b) < 1.0e-11 * norm(A \ b)
     end
+end
+
+@testset "The residual is scaled for the correction solves" begin
+    # SimpleGMRES stops once its residual estimate is below `eps` in absolute terms. On
+    # an unscaled residual, which is already small after the first solve, the Float32
+    # correction solves ended after one iteration and refinement needed 50 steps.
+    k = 12
+    T1 = spdiagm(-1 => -ones(k - 1), 0 => 2 * ones(k), 1 => -ones(k - 1))
+    A = kron(T1, sparse(I, k, k)) + kron(sparse(I, k, k), T1)
+    b = randn(Random.Xoshiro(31), k^2)
+    alg = IterativeRefinement(
+        SimpleGMRES(memory = 20); inner_precision = Float32, maxiters = 50
+    )
+    sol = solve(LinearProblem(A, b), alg; abstol = 0.0, reltol = 1.0e-12)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.iters <= 5
+    @test norm(A * sol.u - b) <= 1.0e-12 * norm(b)
+
+    # The scale is a power of two, so with a direct inner solver the result scales
+    # exactly with `b`
+    Random.seed!(32)
+    Ad = randn(30, 30) + 10I
+    bd = randn(30)
+    alg = IterativeRefinement(LUFactorization(); inner_precision = Float32)
+    s1 = solve(LinearProblem(Ad, bd), alg; abstol = 0.0, reltol = 1.0e-14)
+    s2 = solve(LinearProblem(Ad, 2.0^-40 * bd), alg; abstol = 0.0, reltol = 1.0e-14)
+    @test s2.u == 2.0^-40 * s1.u
+    @test s2.iters == s1.iters
 end
 
 @testset "Multiple directions: the least-squares step" begin

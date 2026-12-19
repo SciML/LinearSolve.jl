@@ -42,7 +42,7 @@ rng = StableRNG(7)
     # failure-path solutions are lightweight too
     Asing = zeros(n, n)
     sol = solve!(init(LinearProblem(Asing, copy(b)), LUFactorization(); verbose = false))
-    @test sol.retcode == ReturnCode.Failure
+    @test sol.retcode == ReturnCode.Singular
     @test sol.cache === nothing
 
     # the default algorithm's singular -> column-pivoted QR safety fallback
@@ -54,7 +54,7 @@ rng = StableRNG(7)
     bstatic = @SVector [1.0, 1.0]
     for alg in (LUFactorization(), GESVFactorization())
         sol = solve(LinearProblem(Astatic, bstatic), alg)
-        @test sol.retcode == ReturnCode.Failure
+        @test sol.retcode == ReturnCode.Singular
         @test sol.cache === nothing
     end
 end

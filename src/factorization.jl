@@ -375,8 +375,8 @@ overhead at those sizes; larger vectors and matrix right-hand sides use `ldiv!`
     against a copy of the original `A` and return `ReturnCode.APosterioriSafetyFailure`
     if its norm exceeds `abstol + reltol * norm(b)`. Defaults to `false`.
 
-Cache-based forward solves report a failed factorization or a non-finite computed solution as
-`ReturnCode.Failure`.
+Cache-based forward solves report detected singular factors as `ReturnCode.Singular`.
+Unpivoted LU breakdown and non-finite computed solutions report `ReturnCode.Failure`.
 """
 Base.@kwdef struct LUFactorization{P} <: AbstractDenseFactorization
     pivot::P = LinearAlgebra.RowMaximum()
@@ -460,6 +460,8 @@ end
 
 function _generic_lu_solve!(cacheval, A, u, b, pivot, isfresh::Bool)
     if isfresh
+        # `A` is factorized in place, so reject bad arguments before it is overwritten.
+        _check_generic_lu_ldiv_args(u, b, size(A)...)
         fact = _generic_lufact!(
             A, pivot, cacheval.ipiv, cacheval.workspace; check = false
         )
@@ -637,10 +639,30 @@ end
     return B
 end
 
+@noinline function _throw_generic_lu_dim_mismatch(x, b, m::Int, n::Int)
+    m == n || throw(DimensionMismatch("matrix is not square: dimensions are ($m, $n)"))
+    if x isa AbstractVector && b isa AbstractVector
+        throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(m)×$(n)"))
+    else
+        throw(DimensionMismatch("size(b) = $(size(b)), size(x) = $(size(x)), but the factorization is $(m)×$(n)"))
+    end
+end
+
+function _check_generic_lu_ldiv_args(x, b, m::Int, n::Int)
+    require_one_based_indexing(x)
+    compatible_sizes = size(x) == size(b) ||
+        (length(x) == n && length(b) == n && size(x, 2) == 1 && size(b, 2) == 1)
+    if m != n || !compatible_sizes || size(b, 1) != n
+        _throw_generic_lu_dim_mismatch(x, b, m, n)
+    end
+    return nothing
+end
+
 # 3-arg form matching `ldiv!(x, F, b)`: copy when `x !== b`, then in-place solve.
 # No size cutoff here, ever: choosing `GenericLUFactorization` is choosing the
 # generic back-solve; the size-aware path is `_smart_lu_ldiv!` below.
 function _generic_lu_ldiv!(x, F::LU, b)
+    _check_generic_lu_ldiv_args(x, b, size(F)...)
     if x !== b
         copyto!(x, b)
     end
@@ -736,7 +758,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
             if issparsematrix(A) && alg.reuse_symbolic
                 # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
                 # If SparseMatrixCSC, check if the pattern has changed
-                if alg.check_pattern && pattern_changed(cacheval, A)
+                if is_shared_placeholder(cacheval) ||
+                        alg.check_pattern && pattern_changed(cacheval, A)
                     fact = lu(A, check = false)
                 else
                     fact = lu!(cacheval, A, check = false)
@@ -781,9 +804,14 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         catch e
             # Some matrix types (e.g. BandedMatrix) throw LAPACKException on singular
             # matrices even with check=false, because their LAPACK wrappers don't
-            # respect the check flag. Catch these and return Failure.
-            if e isa LinearAlgebra.LAPACKException ||
-                    e isa LinearAlgebra.SingularException
+            # respect the check flag. Catch these and return Singular/Failure.
+            if e isa LinearAlgebra.SingularException ||
+                    (e isa LinearAlgebra.LAPACKException && e.info > 0)
+                @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+                return SciMLBase.build_linear_solution(
+                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+                )
+            elseif e isa LinearAlgebra.LAPACKException
                 @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
                 return SciMLBase.build_linear_solution(
                     alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
@@ -798,7 +826,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 !LinearAlgebra.issuccess(fact)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, fact)
             )
         end
 
@@ -889,7 +917,7 @@ function SciMLBase.solve!(
 
     if !_generic_lu_solve!(cacheval, A, cache.u, cache.b, alg.pivot, cache.isfresh)
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, cacheval.fact)
         )
     end
     cache.isfresh = false
@@ -1033,7 +1061,7 @@ Only dense strided BLAS floating-point matrices
 supported through the caching interface; other operator types throw an
 informative error at `init`. Square StaticArrays problems have a dedicated
 direct dispatch with the same semantics (one-shot solve, singular input
-reported as `ReturnCode.Failure`, no factorization retained) — see the
+reported as `ReturnCode.Singular`, no factorization retained) — see the
 StaticArrays tutorial page.
 """
 struct GESVFactorization <: AbstractDenseFactorization end
@@ -1089,7 +1117,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
         if !LinearAlgebra.issuccess(luf)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, luf)
             )
         end
         cache.isfresh = false
@@ -1140,7 +1168,7 @@ The struct also carries a `blocksize` field (set to `16` by both constructors) t
 not read by any solver path; it is kept for structural compatibility only.
 
 With the default `NoPivot()` this is not rank-revealing, so it cannot solve a
-rank-deficient (least-squares) system: it reports `ReturnCode.Failure` when a
+rank-deficient (least-squares) system: it reports `ReturnCode.Singular` when a
 diagonal entry of `R` is exactly zero, and can return an overflowing solution
 when one is merely negligible. Pass `ColumnNorm()` for a rank-revealing
 factorization that truncates the rank the way `A \\ b` does. The default
@@ -2498,9 +2526,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; 
 
         if hasmethod(LinearAlgebra.issuccess, Tuple{typeof(fact)}) &&
                 !LinearAlgebra.issuccess(fact)
+            # The rounded Gram matrix can lose rank even when A has full column rank.
+            singular = any(col -> all(iszero, col), eachcol(A))
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
 
@@ -2956,7 +2987,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
                     :solver_failure
                 )
                 return SciMLBase.build_linear_solution(
-                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                    alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, fact)
                 )
             end
 

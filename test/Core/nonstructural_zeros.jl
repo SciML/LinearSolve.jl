@@ -485,6 +485,8 @@ reduction(cache) = cache.cacheval.sparse_reduction
         cache.b = fill(Inf, n)
         solve!(cache)
         @test cache.cacheval.fell_back_to_qr
+        @test reduction(cache).reduced == Diagonal(fill(4.0, n))
+        @test nnz(reduction(cache).reduced) == n
         @test cache.A === A
         cache.b = ones(n)
         @test solve!(cache).u ≈ fill(0.25, n)

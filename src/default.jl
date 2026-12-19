@@ -927,20 +927,21 @@ end
     _default_sparse_lu_solve_with_fallback(cache::LinearCache, alg::DefaultLinearSolver, sol)
 
 Post-process a sparse-LU solve result: if the inner solver reported failure
-(`ReturnCode.Failure` from Sparspak, `ReturnCode.Infeasible` from KLU/UMFPACK)
+(`ReturnCode.Singular`, `ReturnCode.Failure` from Sparspak, or `ReturnCode.Infeasible`)
 or produced non-finite values, fall back to SPQR. Otherwise return the original
 solution.
 
 This is the sparse-LU analogue of `_default_lu_solve_with_fallback`. The sparse
-LU algorithms in LinearSolve return `ReturnCode.Infeasible` on `UMFPACK_OK`/
-`KLU_OK` mismatch, whereas the dense LU path returns `ReturnCode.Failure`; we
-accept both here so the wiring works uniformly.
+LU algorithms in LinearSolve return `ReturnCode.Singular` on singular systems
+(or `ReturnCode.Failure`/`ReturnCode.Infeasible` on other inner failures); we
+accept all of them here so the wiring works uniformly.
 """
 function _default_sparse_lu_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
     if alg.safetyfallback
-        if sol.retcode === ReturnCode.Failure || sol.retcode === ReturnCode.Infeasible
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure ||
+                sol.retcode === ReturnCode.Infeasible
             return _do_sparse_qr_fallback(cache, alg, sol, :lu_failure)
         end
         if sol.retcode === ReturnCode.Success && any(!isfinite, sol.u)
@@ -975,7 +976,7 @@ function _default_lu_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
     if alg.safetyfallback
-        if sol.retcode === ReturnCode.Failure
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :lu_failure)
         end
         if sol.retcode === ReturnCode.Success && any(!isfinite, sol.u)
@@ -1007,7 +1008,7 @@ Unpivoted QR is the default for non-square (and for ill-conditioned square)
 dense problems because it is up to ~3x cheaper than `geqp3`, but it cannot solve
 a rank-deficient least-squares problem: the triangular solve divides by a zero
 (or negligible) diagonal entry and returns garbage — all-zeros with
-`ReturnCode.Failure` for an exact zero, an overflowing solution with
+`ReturnCode.Singular` for an exact zero, an overflowing solution with
 `ReturnCode.Success` for a nearly-zero one (issue #531). Column-pivoted QR
 truncates the rank the same way LAPACK's `xGELSY` does, so the fallback
 reproduces `A \\ b`.
@@ -1023,7 +1024,7 @@ function _default_qr_solve_with_fallback(
     # decided by the cache's type, so the branch folds away at compile time.
     if alg.safetyfallback && cache.cacheval isa DefaultLinearSolverInit &&
             cache.A isa DenseMatrix && _qr_fallback_pivot(cache.A) isa ColumnNorm
-        if sol.retcode === ReturnCode.Failure
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :qr_rank_deficient)
         end
         if sol.retcode === ReturnCode.Success &&
@@ -1288,7 +1289,7 @@ end
 end
 
 """
-    _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+    _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
 
 Adjoint solve for the state where a previous solve fell back to QR
 (`fell_back_to_qr` set, matrix unchanged since). The slot
@@ -1310,10 +1311,10 @@ is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
 and the dense-style fresh pivoted QR for a materialized `QRPivoted` (whose
 forward solve is already the minimum-norm least-squares one).
 """
-function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
     cv = cache.cacheval
     if !_used_sparse_qr_fallback(cache.alg)
-        A = cv.A_backup
+        A = A_backup
         Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
             qr(Aq)
@@ -1350,8 +1351,16 @@ else
     ...
 end
 ```
+
+`fell_back_to_qr` selects the `_qr_fallback_adjoint_eval` route. It defaults to
+the cache's current state; a reverse rule passes the route its own forward solve took,
+because a later solve on the same matrix can fall back to QR after this one used LU.
 """
-@generated function defaultalg_adjoint_eval(cache::LinearCache, dy)
+@generated function defaultalg_adjoint_eval(
+        cache::LinearCache, dy,
+        fell_back_to_qr::Bool = cache.cacheval isa DefaultLinearSolverInit &&
+            cache.cacheval.fell_back_to_qr && !cache.isfresh
+    )
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
         newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
@@ -1421,8 +1430,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
-        if cache.cacheval isa DefaultLinearSolverInit &&
-                cache.cacheval.fell_back_to_qr && !cache.isfresh
+        if fell_back_to_qr
             _qr_fallback_adjoint_eval(cache, dy)
         else
             $alg_dispatch

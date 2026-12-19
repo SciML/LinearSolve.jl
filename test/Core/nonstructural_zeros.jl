@@ -453,6 +453,25 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test solve!(cache).u ≈ Matrix(2A) \ cache.b
     end
 
+    @testset "a warm rectangular default solve reuses the per-solve reduced operand" begin
+        n = 50
+        A = [
+            spdiagm(-1 => zeros(n - 1), 0 => fill(2.0, n), 1 => zeros(n - 1))
+            spdiagm(0 => ones(n))
+        ]
+        assumptions = OperatorAssumptions(false; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(LinearProblem(A, ones(2n)); assumptions)
+        @test cache.alg.alg ==
+            LinearSolve.DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization
+        @test solve!(cache).u ≈ fill(0.6, n)
+        reduced = reduction(cache).reduced
+        @test nnz(reduced) == 2n
+
+        cache.b = fill(4.0, 2n)
+        @test solve!(cache).u ≈ fill(2.4, n)
+        @test reduction(cache).reduced === reduced
+    end
+
     # Dropping the stored zeros moves this matrix across the size/density threshold that
     # picks the sparse QR backend of the singular fallback.
     @testset "the sparse QR fallback is reused by the backend that built it ($nz)" for nz in (

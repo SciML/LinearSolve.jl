@@ -217,7 +217,7 @@ function _lhl_sync!(c::LHLCache, A, alg::LHLFactorization, isfresh::Bool)
     if fresh_reduction
         J = _lhl_jacobian(A)
         _lhl_do_reduce!(ws, J, alg)
-        c.jac = J
+        c.jac === J || (c.jac = J)
         _lhl_claim!(A)
     end
     if fresh_reduction || ws.σ != σ || ws.τ != τ
@@ -239,8 +239,9 @@ function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
     _lhl_sync!(c, A, alg, cache.isfresh)
     cache.isfresh = false
     if ws.info != 0
+        retcode = ws.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing; retcode
         )
     end
     y = cache.u

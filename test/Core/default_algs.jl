@@ -927,9 +927,11 @@ end
         LinearSolve.DefaultAlgorithmChoice.KLUFactorization
     @test LinearSolve.defaultalg(B, bB).alg ===
         LinearSolve.DefaultAlgorithmChoice.KLUFactorization
-    for W in (Symmetric(B), Hermitian(B),
+    for W in (
+            Symmetric(B), Hermitian(B),
             Symmetric(SparseMatrixCSC{BigFloat, Int32}(B)),
-            Hermitian(SparseMatrixCSC{BigFloat, Int32}(B)))
+            Hermitian(SparseMatrixCSC{BigFloat, Int32}(B)),
+        )
         cacheB = init(LinearProblem(W, bB))
         @test cacheB.cacheval.QRFactorization === nothing
         solB = solve!(cacheB)

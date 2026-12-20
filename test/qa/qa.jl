@@ -173,6 +173,8 @@ linearsolve_internal_accesses = (
 # Grouped by owner; a name listed once is ignored for every owner (the check's
 # `ignore` is name-based).
 external_internal_accesses = (
+    # Core entry point required by Mooncake's keyword-argument reverse rules.
+    :kwcall,
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
     :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),

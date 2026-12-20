@@ -85,9 +85,9 @@ already at the factorization precision, a zero pivot returns `ReturnCode.Singula
 
 ##### Iterative refinement
 
-By default these solvers return the Float32 solution, with a relative residual of about
-`1e-7`. The `refine = N` keyword adds up to `N` steps of iterative refinement, which
-compute the residual in the precision of `A` and reuse the Float32 factorization.
+By default these solvers return the Float32 solution. The `refine = N` keyword adds up to
+`N` steps of iterative refinement, which compute the residual in the precision of `A` and
+reuse the `Float32` factorization.
 `sol.iters` is the number of steps taken.
 
 ```julia
@@ -108,14 +108,14 @@ sol = solve(prob, OpenBLAS32MixedLUFactorization(refine = 10))
 
 **When to use refinement:**
 - `cond(A)` is below about `1e7`. On random test matrices with `cond(A)` from `1e4` to
-  `1e7`, refinement brought the normwise backward error down to Float64 roundoff in 3 to
-  7 steps, more steps for larger `cond(A)`. For worse conditioned matrices, use a Float64
-  factorization.
-- The library factorizes much faster in Float32 than in Float64. Setting `refine` higher
+  `1e7`, refinement brought the normwise backward error down to `Float64` roundoff in 3
+  to 7 steps, more steps for larger `cond(A)`. For worse conditioned matrices, use a
+  `Float64` factorization.
+- The library factorizes faster in `Float32` than in `Float64`. Setting `refine` higher
   than needed costs little, since refinement stops once the residual reaches working
   precision or stops decreasing.
 - Each factorization is used for few solves. Every refinement step adds a product with
-  `A` and a Float32 solve, so with many right-hand sides per factorization a cached
+  `A` and a `Float32` solve, so with many right-hand sides per factorization a cached
   Float64 solve can be faster.
 
 The default `refine_update = :standard` is classical iterative refinement.
@@ -540,7 +540,7 @@ CliqueTreesFactorization
 
 `IterativeRefinement` wraps another solver, direct or Krylov, and refines its solution
 against the original matrix. With `inner_precision = Float32` the inner solver runs in
-Float32, while the residual is always computed in the precision of `A`. The mixed
+`Float32`, while the residual is always computed in the precision of `A`. The mixed
 precision factorizations use the same refinement loop through their `refine` keyword.
 
 The `update` keyword selects the refinement algorithm, following Wu, Squillante,
@@ -563,7 +563,7 @@ All three compute the residual in the precision of `A` at every step and reject 
 that does not lower it.
 
 **When to choose `IterativeRefinement`:**
-- You want Float64 accuracy from a Float32 factorization that has no mixed precision
+- You want `Float64` accuracy from a `Float32` factorization that has no mixed precision
   version, such as `LUFactorization`.
 - You want an iterative solver with a capped iteration count to keep improving the
   solution. Each refinement step restarts it on the current residual.
@@ -580,7 +580,7 @@ A = rand(1000, 1000) + 10I
 b = rand(1000)
 prob = LinearProblem(A, b)
 
-# Factorize in Float32, refine in Float64, about 1e-15
+# Factorize in Float32, refine in Float64, about 3e-15
 alg = IterativeRefinement(LUFactorization(); inner_precision = Float32)
 sol = solve(prob, alg; abstol = 1e-14, reltol = 1e-14)
 @show norm(A * sol.u - b) / norm(b)
@@ -614,6 +614,67 @@ alg = IterativeRefinement(
 sol = solve(prob, alg)
 @show sol.retcode norm(A * sol.u - b) / norm(b) sol.iters
 ```
+
+#### Inner solvers
+
+`A` must be square and stored as a matrix: matrix-free operators are not supported. With
+`inner_precision = Float32`, these inner solvers were checked on dense and sparse test
+matrices with `cond(A)` up to `1e4`, and refined to a relative residual of about `1e-13`:
+
+- Dense factorizations: `LUFactorization`, `GenericLUFactorization`,
+  `SimpleLUFactorization`, `QRFactorization`, `SVDFactorization`,
+  `CholeskyFactorization`, the default solver, `OpenBLASLUFactorization`,
+  `AppleAccelerateLUFactorization` and `RFLUFactorization`.
+- Sparse factorizations: `CHOLMODFactorization` and `SparspakFactorization`. On a sparse
+  matrix, `LUFactorization`, `KLUFactorization`, `UMFPACKFactorization` and
+  `QRFactorization` currently fail in `Float32`, with or without the wrapper; use them with
+  `inner_precision = nothing`.
+- Krylov methods: `KrylovJL_GMRES`, `KrylovJL_FGMRES`, `KrylovJL_BICGSTAB`,
+  `KrylovJL_CG`, `KrylovJL_MINRES`, `SimpleGMRES`, and the IterativeSolvers.jl and
+  KrylovKit.jl wrappers, on sparse matrices.
+
+A dense symmetric positive definite matrix, with a Float32 Cholesky factorization:
+
+```julia
+using LinearSolve, LinearAlgebra
+
+A = rand(500, 500)
+A = A' * A + 500I
+b = rand(500)
+
+# Success, residual about 2e-15, in 2 refinement steps
+alg = IterativeRefinement(CholeskyFactorization(); inner_precision = Float32)
+sol = solve(LinearProblem(A, b), alg; abstol = 1e-14, reltol = 1e-14)
+```
+
+The 2D Laplacian `prob` of the capped Krylov example, with a sparse Cholesky
+factorization and with a capped CG:
+
+```julia
+# Float32 CHOLMOD: Success, residual about 1e-13, in 2 refinement steps
+alg = IterativeRefinement(CHOLMODFactorization(); inner_precision = Float32)
+sol = solve(prob, alg; abstol = 1e-12, reltol = 1e-12)
+
+# 50 CG iterations alone: MaxIters, residual about 1
+sol = solve(prob, KrylovJL_CG(itmax = 50))
+
+# Refined, with the CG iterations in Float32: Success, residual about 1e-8, in about 16
+# refinement steps
+alg = IterativeRefinement(KrylovJL_CG(itmax = 50); inner_precision = Float32)
+sol = solve(prob, alg)
+
+# To 1e-12, with more refinement steps allowed: Success in about 26 steps
+alg = IterativeRefinement(KrylovJL_CG(itmax = 50); inner_precision = Float32, maxiters = 50)
+sol = solve(prob, alg; abstol = 1e-12, reltol = 1e-12)
+```
+
+An inner solver keeps its own restrictions: `CholeskyFactorization`,
+`CHOLMODFactorization` and the CG methods need a symmetric positive definite `A`.
+`NormalCholeskyFactorization` squares `cond(A)`, which leaves too little accuracy in
+Float32 to refine from: it stalled at `cond(A) = 1e4`.
+
+A lower inner precision saves time only if the inner solver is much faster in it, which
+is may not the case for sparse direct solvers.
 
 ```@docs
 IterativeRefinement

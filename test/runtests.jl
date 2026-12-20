@@ -62,6 +62,7 @@ else
         default = "All",
         core = function ()
             @time @safetestset "Basic Tests" include("Core/basictests.jl")
+            @time @safetestset "AlgSpec Metadata" include("Core/alg_spec.jl")
             @time @safetestset "EigenvalueProblem" include("Core/eigenvalue.jl")
             @time @safetestset "Batched RHS" include("Core/batch.jl")
             @time @safetestset "GenericLU naive back-solve" include("Core/genericlu_naive_ldiv.jl")
@@ -165,7 +166,8 @@ else
             # former bespoke GPU.yml workflow). LinearSolveCUDA kept as an alias.
             "GPU" => (;
                 env = joinpath(@__DIR__, "GPU"), body = function ()
-                    return @time @safetestset "CUDA" include("GPU/cuda.jl")
+                    @time @safetestset "CUDA" include("GPU/cuda.jl")
+                    return @time @safetestset "Reactant CUDA callback" include("GPU/reactant.jl")
                 end
             ),
             "LinearSolvePardiso" => (;

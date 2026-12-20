@@ -22,18 +22,22 @@ using ArrayInterface: ArrayInterface
 using LinearAlgebra: LinearAlgebra, I, Hermitian, Symmetric, cholesky, ldiv!, lu, lu!
 using SparseArrays: SparseArrays, AbstractSparseArray, AbstractSparseMatrixCSC,
     SparseMatrixCSC,
-    nonzeros, rowvals, getcolptr, sparse, sprand, dropzeros!, nnz
+    nonzeros, rowvals, getcolptr, sparse, sprand, dropzeros!, nnz, nzrange
 using SciMLLogging: @SciMLMessage
 using SpecializedDeepcopy: specialized_deepcopy
 
 @static if Base.USE_GPL_LIBS
-    using SparseArrays.UMFPACK: UMFPACK_OK, get_umfpack_control,
+    using SparseArrays.UMFPACK: UMFPACK_OK,
+        get_umfpack_control,
         JL_UMFPACK_PRL, JL_UMFPACK_DENSE_ROW, JL_UMFPACK_DENSE_COL,
         JL_UMFPACK_BLOCK_SIZE, JL_UMFPACK_ORDERING,
         JL_UMFPACK_FIXQ, JL_UMFPACK_AMD_DENSE, JL_UMFPACK_AGGRESSIVE,
         JL_UMFPACK_SINGLETONS, JL_UMFPACK_ALLOC_INIT,
         JL_UMFPACK_SYM_PIVOT_TOLERANCE, JL_UMFPACK_SCALE,
         JL_UMFPACK_FRONT_ALLOC_INIT, JL_UMFPACK_DROPTOL, JL_UMFPACK_IRSTEP
+
+    # UMFPACK_WARNING_singular_matrix in the public umfpack.h status codes.
+    const UMFPACK_SINGULAR_STATUS = 1
 end
 using Base: /, \, convert
 using SciMLBase: SciMLBase, LinearProblem, ReturnCode
@@ -202,6 +206,10 @@ end
             Int[], Float64[]
         )
     )
+
+    function LinearSolve.is_shared_placeholder(F::SparseArrays.UMFPACK.UmfpackLU)
+        return F === PREALLOCATED_UMFPACK
+    end
 end # @static if Base.USE_GPL_LIBS
 
 # UMFPACK's `UmfpackLU` only exists for `Float64`/`ComplexF64` (SuiteSparse's
@@ -448,10 +456,15 @@ end
             SciMLBase.build_linear_solution(
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
+        elseif F.status == UMFPACK_SINGULAR_STATUS
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+            )
         else
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
     end
@@ -619,8 +632,12 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
             else
                 fact = KLU.klu!(cacheval, nonzeros(A), check = false)
                 # Refactorization fixes the old pivots, which can become unstable as A changes.
+                # Pivot growth can miss a column of stored zeros, so also check the pivot magnitudes.
                 if fact.common.status == KLU.KLU_SINGULAR ||
-                        (fact.common.status == KLU.KLU_OK && KLU.rgrowth(fact) < sqrt(eps(Float64)))
+                        (
+                        fact.common.status == KLU.KLU_OK &&
+                            (KLU.rgrowth(fact) < sqrt(eps(Float64)) || iszero(KLU.rcond(fact)))
+                    )
                     KLU.klu_factor!(fact; check = false)
                 end
             end
@@ -629,7 +646,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
             # and thus it needs to reallocate. `check = false` matches the
             # `reuse_symbolic = true` branch and keeps singular matrices from
             # throwing `LinearAlgebra.SingularException`; the status check
-            # below maps that to `ReturnCode.Infeasible` instead. Fixes
+            # below maps that to `ReturnCode.Singular` instead. Fixes
             # https://github.com/SciML/LinearSolve.jl/issues/991.
             fact = KLU.klu(
                 LinearSolve.make_SparseMatrixCSC(A),
@@ -647,23 +664,22 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
         else
-            # KLU can report `KLU_OK` on a numerically singular matrix (a
-            # tiny-but-nonzero pivot, common when explicit stored zeros mask a
-            # rank deficiency) yet produce non-finite output. Surface that as a
-            # failure instead of a silent NaN `Success`, matching the default
-            # solver's finiteness check.
-            @SciMLMessage(
-                "Solver produced non-finite values; matrix is likely singular",
-                cache.verbose, :solver_failure
-            )
+            # KLU can leave the factor status OK for a zero pivot in a larger block.
+            # A zero rcond alone can also come from underflow in a full-rank factor.
+            singular = all(isfinite, nonzeros(A)) && iszero(KLU.rcond(F)) &&
+                F.common.status == KLU.KLU_SINGULAR
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
+            @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode
             )
         end
     else
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        retcode = F.common.status == KLU.KLU_SINGULAR ? ReturnCode.Singular :
+            ReturnCode.Failure
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode
         )
     end
 end
@@ -808,7 +824,7 @@ function SciMLBase.solve!(
         else
             # New fact each time since the sparsity pattern can change and thus
             # it needs to reallocate. `check = false` keeps singular matrices from
-            # throwing; the status check below maps that to `ReturnCode.Infeasible`.
+            # throwing; the status check below maps that to `ReturnCode.Singular`.
             fact = PureKLU.klu(
                 SparseMatrixCSC(
                     size(A)..., getcolptr(A), rowvals(A),
@@ -829,23 +845,17 @@ function SciMLBase.solve!(
                 alg, y, nothing, nothing; retcode = ReturnCode.Success
             )
         else
-            # PureKLU (like SuiteSparse KLU) can report `KLU_OK` on a numerically
-            # singular matrix (a tiny-but-nonzero pivot, common when explicit
-            # stored zeros mask a rank deficiency) yet produce non-finite output.
-            # Surface that as a failure instead of a silent NaN `Success`,
-            # matching the default solver's finiteness check.
-            @SciMLMessage(
-                "Solver produced non-finite values; matrix is likely singular",
-                cache.verbose, :solver_failure
-            )
+            @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
             SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
     else
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        retcode = F.common.status == PureKLU.KLU_SINGULAR ? ReturnCode.Singular :
+            ReturnCode.Failure
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode
         )
     end
 end
@@ -916,18 +926,43 @@ end
 function LinearSolve.pattern_changed(
         F::SNLU.SupernodalLUFactor, A::SparseArrays.AbstractSparseMatrixCSC
     )
-    Aold = F.A
-    return getcolptr(Aold) != getcolptr(A) || rowvals(Aold) != rowvals(A)
+    size(A) == size(F) || return true
+    for j in axes(A, 2)
+        F.Acolptr[j] == first(nzrange(A, j)) || return true
+    end
+    return F.Acolptr[end] != nnz(A) + 1 || F.Arowval != rowvals(A)
+end
+
+function _snlu_residual!(F, y, b)
+    r = F.ir_r
+    LinearAlgebra.mul!(r, F.A, y)
+    r .-= b
+    return r
 end
 
 # `‖Ay - b‖ / (‖A‖₁‖y‖ + ‖b‖)`, reusing the factor-owned residual buffer so the check
 # costs one sparse mat-vec and no allocation.
 function _snlu_backward_error(F, y::AbstractVector, b::AbstractVector)
-    r = F.ir_r
-    LinearAlgebra.mul!(r, F.A, y)
-    r .-= b
+    r = _snlu_residual!(F, y, b)
     denom = LinearAlgebra.opnorm(F.A, 1) * LinearAlgebra.norm(y) + LinearAlgebra.norm(b)
     return iszero(denom) ? zero(real(eltype(r))) : LinearAlgebra.norm(r) / denom
+end
+
+# Solve with the default refinement; also report whether refinement rejected a step.
+function _snlu_solve!(u, F, b)
+    u isa AbstractVector || return SNLU.solve!(u, F, b), false
+    return u, SNLU._refine_solve!(u, F, b, SNLU._refine_steps(F, :auto))
+end
+
+# max_i |r_i| / (|A| |y| + |b|)_i for r = A y - b, using F.ir_dx as scratch. Unlike a
+# norm of r, one large entry of b cannot hide the rows the perturbed pivots affect.
+function _snlu_rowwise_error(F, y::AbstractVector, b::AbstractVector, r::AbstractVector)
+    den, A = F.ir_dx, F.A
+    den .= abs.(b)
+    for j in axes(A, 2), k in SparseArrays.nzrange(A, j)
+        den[rowvals(A)[k]] += abs(nonzeros(A)[k]) * abs(y[j])
+    end
+    return maximum(i -> iszero(r[i]) ? zero(real(eltype(r))) : abs(r[i]) / real(den[i]), eachindex(r))
 end
 
 function SciMLBase.solve!(
@@ -941,7 +976,7 @@ function SciMLBase.solve!(
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
         if alg.reuse_symbolic && size(cacheval) == size(As) &&
-                nnz(cacheval.A) == nnz(As) &&
+                length(cacheval.Vpos) == nnz(As) &&
                 !_reduction_changed(cache.sparse_reduction) &&
                 !(alg.check_pattern && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
@@ -961,7 +996,7 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
     F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-    y = SNLU.solve!(cache.u, F, cache.b)
+    y, rejected = _snlu_solve!(cache.u, F, cache.b)
     # A reused analysis carries the MC64 matching and its scaling, both derived from the
     # values of the matrix it was built on. New values can leave those stale and cost most
     # of the working precision without perturbing a pivot, so the check below cannot catch
@@ -978,32 +1013,50 @@ function SciMLBase.solve!(
             )
             cache.cacheval = fact
             F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-            y = SNLU.solve!(cache.u, F, cache.b)
+            y, rejected = _snlu_solve!(cache.u, F, cache.b)
         end
     end
-    # Static pivoting never aborts: a numerically singular system factors with
-    # perturbed pivots and produces a finite but meaningless solution. When
-    # pivots were perturbed (rare), verify the residual (one sparse mat-vec)
-    # so singularity surfaces as `Infeasible` instead of a silent `Success`.
-    ok = all(isfinite, y)
-    if ok && SNLU.nperturbed(F) > 0
-        r = F.ir_r                      # factor-owned residual buffer
-        LinearAlgebra.mul!(r, F.A, y)
-        r .-= cache.b
+    if !all(isfinite, y)
+        @SciMLMessage("Solver produced non-finite values", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
+    # Static pivoting can produce inaccurate solutions for both singular and
+    # ill-conditioned full-rank systems. Check the residual when pivots changed.
+    ok = true
+    if SNLU.nperturbed(F) > 0
         bn = LinearAlgebra.norm(cache.b)
-        ok = LinearAlgebra.norm(r) <= 1.0e-6 * max(bn, floatmin(real(eltype(r))))
+        limit = 1.0e-6 * max(bn, floatmin(real(eltype(F.ir_r))))
+        if rejected
+            # F.ir_dx holds the rejected candidate until the rowwise check reuses it.
+            trial_norm = LinearAlgebra.norm(_snlu_residual!(F, F.ir_dx, cache.b))
+            ok = isfinite(trial_norm) && trial_norm <= limit
+        end
+        if ok
+            r = _snlu_residual!(F, y, cache.b)
+            ok = LinearAlgebra.norm(r) <= limit &&
+                (!rejected || _snlu_rowwise_error(F, y, cache.b, r) <= 1.0e-6)
+        end
     end
     return if ok
         SciMLBase.build_linear_solution(
             alg, y, nothing, nothing; retcode = ReturnCode.Success
         )
     else
+        # A zero column proves singularity. For the other rejected solves, the
+        # residual alone only tells us that the computed solution is inaccurate.
+        vals = nonzeros(As)
+        zero_column = any(axes(As, 2)) do j
+            all(k -> iszero(vals[k]), SparseArrays.nzrange(As, j))
+        end
+        retcode = zero_column ? ReturnCode.Singular : ReturnCode.APosterioriSafetyFailure
         @SciMLMessage(
-            "Solver produced a non-finite or inaccurate solution; matrix is likely singular",
+            "Solver failed the residual check after perturbing pivots",
             cache.verbose, :solver_failure
         )
         SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Infeasible
+            alg, cache.u, nothing, nothing; retcode
         )
     end
 end
@@ -1089,9 +1142,10 @@ function SciMLBase.solve!(
         Acsc = convert(SparseMatrixCSC, A)
         # Reuse the cached factorization's symbolic analysis + workspace when the
         # shape matches (it re-analyzes internally if the sparsity pattern changed);
-        # otherwise factor fresh. The preallocated factorization has a different
-        # shape, so the first real solve always factors fresh.
+        # otherwise factor fresh. The preallocated factorizations are shared by every
+        # cache, and a 1×1 `A` matches their shape, so never refactorize into them.
         fact = if alg.reuse_symbolic && cacheval isa SCPQR.SparseColumnPivotedQRFactorization &&
+                cacheval !== PREALLOCATED_SCPQR_F64 && cacheval !== PREALLOCATED_SCPQR_C64 &&
                 size(cacheval) == size(A)
             SCPQR.scpqr_refactor!(cacheval, Acsc)
         else

@@ -1010,7 +1010,7 @@ function SciMLBase.solve!(
         F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
         result = _snlu_try_chain!(cache, alg, As, F)
         if result === :success
-            return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode = ReturnCode.Success)
+            return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode = ReturnCode.Success)
         end
         needs_stock_factors = result === :fallback
     end

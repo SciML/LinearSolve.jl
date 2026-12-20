@@ -325,7 +325,10 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
-        invprob = LinearProblem(adjoint(A), b)
+        # SupernodalLU accesses CSC storage directly, which a lazy adjoint lacks.
+        At = alg isa SupernodalLUFactorization && issparsematrixcsc(A) ?
+            copy(adjoint(A)) : adjoint(A)
+        invprob = LinearProblem(At, b)
         solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose)
     end
     return sol.u, sol.retcode

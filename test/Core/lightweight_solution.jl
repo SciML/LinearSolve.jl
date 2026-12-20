@@ -39,6 +39,19 @@ rng = StableRNG(7)
     @test sol.u ≈ A \ b
     @test sol.cache === nothing
 
+    chain = spdiagm(0 => fill(4.0, n))
+    chain[4, 10] = 0.5
+    chain[10, 4] = -0.25
+    for ordering in (:natural, :block_tridiagonal)
+        alg = SupernodalLUFactorization(; ordering)
+        for mat in (chain, As)
+            prob = LinearProblem(mat, b)
+            cache = init(prob, alg)
+            @test (@inferred solve!(cache)).cache === nothing
+            @test solve(prob, alg).cache === nothing
+        end
+    end
+
     # failure-path solutions are lightweight too
     Asing = zeros(n, n)
     sol = solve!(init(LinearProblem(Asing, copy(b)), LUFactorization(); verbose = false))

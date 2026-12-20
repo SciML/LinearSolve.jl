@@ -139,10 +139,10 @@ function _chain_residual_ok!(F, A, b)
             scale[i] += abs(product)
         end
     end
-    # Allow for rounding from explicit Schur block inverses while still testing
-    # each row independently. Subnormal rows lose relative precision and use
-    # the smallest normal scale as a floor.
-    tolerance = sqrt(eps(Float64))
+    # Each row has at most 18 products. Allow for roundoff in their accumulation,
+    # but refine larger errors from cancellation in the explicit block inverses.
+    # Subnormal rows use the smallest normal scale as a floor.
+    tolerance = 64 * eps(Float64)
     return all(eachindex(residual)) do i
         @inbounds isfinite(scale[i]) && abs(residual[i]) <= tolerance * max(scale[i], floatmin(Float64))
     end

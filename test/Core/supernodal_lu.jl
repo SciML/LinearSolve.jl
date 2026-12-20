@@ -58,18 +58,21 @@ const SNLU = LinearSolve.SupernodalLU
     chain = cache.cacheval.chain
     @test chain !== nothing
     # One residual correction recovers an otherwise useful factorization.
-    chain.inverse[1] *= 1 + 1.0e-6
+    chain.inverse[1] *= 1 + sqrt(eps(Float64))
     cache.b = A * (-x)
     @test norm(solve!(cache).u + x, Inf) < 1.0e-11
     @test cache.cacheval.chain === chain
+    @test chain.active
 
     # Force a finite inaccurate answer on an RHS-only solve. The residual must
     # reject it, rebuild the stock factorization, and preserve the original RHS.
     cache.cacheval.chain.inverse[1] = zero(eltype(cache.cacheval.chain.inverse))
     rhs = A * (-x)
+    saved_rhs = copy(rhs)
     cache.b = rhs
     @test solve!(cache).u ≈ -x
-    @test cache.b == rhs
+    @test cache.b == saved_rhs
+    @test rhs == saved_rhs
     @test cache.cacheval.chain === chain
     @test !chain.active
     cache.b = A * x
@@ -96,6 +99,33 @@ const SNLU = LinearSolve.SupernodalLU
     @test solve!(cache).u ≈ -x
     @test cache.cacheval.chain === chain
     @test chain.active
+end
+
+@testset "SupernodalLU block inverse cancellation" begin
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    # Cancellation in the first block inverse can leave a large residual in
+    # row 4 or flip the sign of component 10, depending on the coupling.
+    for (m, d, k, h) in ((2.0^24, 1.0, 1.0, -1.0), (1.0, 2.0^-25, 8.0, 1.0))
+        A = spdiagm(0 => ones(12))
+        A[1, 1] = 2.0^-27
+        A[1, 4] = A[5, 11] = 1.0
+        A[4, 1] = A[4, 4] = m
+        A[10, 1] = k
+        A[10, 10] = d
+        x = ones(12)
+        x[4] = h
+        b = A * x
+        bound = 8 * eps(Float64) * cond(Matrix(A), Inf) * norm(x, Inf)
+        cache = init(LinearProblem(A, b), alg)
+        for (mat, rhs, expected) in ((A, b, x), (A, -b, -x), (2A, 2b, x))
+            mat === A || (cache.A = mat)
+            cache.b = rhs
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test mat * sol.u ≈ rhs
+            @test norm(sol.u - expected, Inf) <= bound
+        end
+    end
 end
 
 Random.seed!(42)

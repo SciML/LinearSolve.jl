@@ -19,16 +19,26 @@ using SparseArrays: SparseMatrixCSC, rowvals, nzrange
     Type{<:LinearProblem}, StridedMatrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
 
+# These caches hold solver-owned factorizations, including opaque C
+# pointers. Differentiation passes through A, b and u, never the factors.
+Mooncake.tangent_type(::Type{<:LinearSolve.KLU.KLUFactorization}) = Mooncake.NoTangent
+Mooncake.tangent_type(::Type{<:LinearSolve.DefaultLinearSolverInit}) = Mooncake.NoTangent
+
 # The CSC tangent stores derivatives only in nzval. Copy these directly so
 # the ChainRules bridge need not convert the sparse indices or factorization.
-const CSCProblem = LinearProblem{U, I, A, B} where {U, I, A <: SparseMatrixCSC, B <: AbstractVector}
+const CSCProblem = LinearProblem{U, I, A, B} where {U, I, A <: SparseMatrixCSC, B <: AbstractVecOrMat}
 
 function _csc_init(prob, alg; kwargs...)
     cache = zero_fcodual(init(primal(prob), primal(alg); kwargs...))
+    # Mutations through either name must affect the same primal and tangent.
+    shared_b = primal(cache).b === primal(prob).b
+    if shared_b
+        cache.dx.fields = merge(cache.dx.fields, (; b = prob.dx.data.b))
+    end
     function init_pullback(_)
         fields = fdata(cache.dx).fields
         prob.dx.data.A.data.nzval .+= fields.A.fields.nzval
-        prob.dx.data.b .+= fields.b
+        shared_b || (prob.dx.data.b .+= fields.b)
         return NoRData(), zero_rdata(primal(prob)), zero_rdata(primal(alg))
     end
     return cache, init_pullback
@@ -132,7 +142,12 @@ function Mooncake.rrule!!(
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
     setfield!(cache, :A, convert(typeof(cache.A), A_orig))
-    cache.b = b_orig
+    if b isa Array && !Base.mightalias(b, cache.u)
+        copyto!(b, b_orig)
+        cache.b = b
+    else
+        cache.b = b_orig
+    end
 
     function solve!_adjoint(_)
         ∂∅ = NoRData()
@@ -169,8 +184,9 @@ function Mooncake.rrule!!(
         fields = fdata(_cache.dx).fields
         if A_orig isa SparseMatrixCSC
             values = fields.A.fields.nzval
-            for j in axes(A_orig, 2), k in nzrange(A_orig, j)
-                values[k] -= λ[rowvals(A_orig)[k]] * conj(u_fwd[j])
+            # Contract over every RHS column. A vector has one implicit column.
+            for q in axes(u_fwd, 2), j in axes(A_orig, 2), k in nzrange(A_orig, j)
+                values[k] -= λ[rowvals(A_orig)[k], q] * conj(u_fwd[j, q])
             end
         else
             fields.A .-= λ .* adjoint(u_fwd)

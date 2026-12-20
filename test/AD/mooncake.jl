@@ -90,6 +90,52 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
     end
 end
 
+@testset "Sparse batched and aliased solve pullbacks" begin
+    A = spdiagm(0 => fill(4.0, 12))
+    A[4, 10] = 0.5
+    A[10, 4] = -0.25
+    b = collect(1.0:12.0)
+    B = hcat(b, 2b)
+    X = Matrix(A) \ B
+    db = adjoint(Matrix(A)) \ ones(12)
+    dB = hcat(zeros(12), db)
+    dA = -dB * adjoint(X)
+    stored = [dA[rowvals(A)[k], j] for j in axes(A, 2) for k in nzrange(A, j)]
+    loss(c) = sum(solve!(c).u[:, 2])
+    function reuse(A, b, d, alg, external)
+        alias = LinearAliasSpecifier(; alias_b = true)
+        cache = init(LinearProblem(A, b), alg; alias)
+        first = sum(solve!(cache).u)
+        if external
+            b .= d
+        else
+            cache.b .= d
+        end
+        return first + sum(solve!(cache).u)
+    end
+    for alg in (
+            SupernodalLUFactorization(; ordering = :block_tridiagonal),
+            SupernodalLUFactorization(; ordering = :natural), KLUFactorization(),
+        )
+        @testset "second column $alg" begin
+            cache = init(LinearProblem(copy(A), copy(B)), alg)
+            cfg = Mooncake.prepare_gradient_cache(loss, cache)
+            value, (_, dc) = Mooncake.value_and_gradient!!(cfg, loss, cache)
+            @test value ≈ sum(X[:, 2])
+            @test dc.fields.A.fields.nzval ≈ stored
+            @test dc.fields.b ≈ dB
+        end
+        @testset "reuse $alg $external" for external in (true, false)
+            args = (copy(A), copy(b), 2b, alg, external)
+            rule = Mooncake.build_rrule(reuse, args...)
+            value, grads = Mooncake.value_and_pullback!!(rule, 1.0, reuse, args...)
+            @test value ≈ sum(X)
+            @test grads[3] ≈ db
+            @test grads[4] ≈ db
+        end
+    end
+end
+
 @testset "OpenBLAS solve! reverse rule" begin
     A = [3.0 1.0; 1.0 2.0]
     b = [1.0, 2.0]

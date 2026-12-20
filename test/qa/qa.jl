@@ -136,7 +136,7 @@ linearsolve_internal_imports = (
 linearsolve_internal_accesses = (
     Symbol("@get_cacheval"), :ALREADY_WARNED_CUDSS, :AbstractFactorization,
     :AbstractKrylovSubspaceMethod, :DefaultAlgorithmChoice, :DefaultLinearSolver,
-    :DefaultLinearSolverInit, :GPUArraysCore, :LinearCache, :MinNormQR,
+    :DefaultLinearSolverInit, :GPUArraysCore, :KLU, :KLUFactorization, :LinearCache, :MinNormQR,
     :NONPERSISTENT_ZERO_FRACTION, :PERSISTENT_ZERO_FRACTION_THRESHOLD,
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
@@ -200,7 +200,7 @@ external_internal_accesses = (
     Symbol("gmres_iterable!"), Symbol("idrs_iterable!"), Symbol("init!"),
     Symbol("init_residual!"), Symbol("minres_iterable!"),
     # Krylov / Mooncake / EnumX / PureKLU / MKL_jll / OpenBLAS_jll
-    :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
+    :NoTangent, :tangent_type, :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
     :symbol_map, :KLU_OK, :KLU_SINGULAR, :is_available,
     # Reactant has no public callback or non-wrapper registration API; these hooks
     # preserve the solve as one operation and let it traverse LinearSolution.

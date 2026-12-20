@@ -103,6 +103,20 @@ end
 
 @testset "SupernodalLU block inverse cancellation" begin
     alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    function check_solution(A, x)
+        b = A * x
+        bound = 8 * eps(Float64) * cond(Matrix(A), Inf) * norm(x, Inf)
+        cache = init(LinearProblem(A, b), alg)
+        for (mat, rhs, expected) in ((A, b, x), (A, -b, -x), (2A, 2b, x))
+            mat === A || (cache.A = mat)
+            cache.b = rhs
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test mat * sol.u ≈ rhs
+            @test norm(sol.u - expected, Inf) <= bound
+            @test sign(sol.u[end - 2]) == sign(expected[end - 2])
+        end
+    end
     # Cancellation in the first block inverse can leave a large residual in
     # row 4 or flip the sign of component 10, depending on the coupling.
     for (m, d, k, h) in ((2.0^24, 1.0, 1.0, -1.0), (1.0, 2.0^-25, 8.0, 1.0))
@@ -114,17 +128,24 @@ end
         A[10, 10] = d
         x = ones(12)
         x[4] = h
-        b = A * x
-        bound = 8 * eps(Float64) * cond(Matrix(A), Inf) * norm(x, Inf)
-        cache = init(LinearProblem(A, b), alg)
-        for (mat, rhs, expected) in ((A, b, x), (A, -b, -x), (2A, 2b, x))
-            mat === A || (cache.A = mat)
-            cache.b = rhs
-            sol = solve!(cache)
-            @test sol.retcode == ReturnCode.Success
-            @test mat * sol.u ≈ rhs
-            @test norm(sol.u - expected, Inf) <= bound
+        check_solution(A, x)
+    end
+
+    # A small backward error in the first block can be amplified downstream.
+    for n in (12, 18)
+        A = spdiagm(0 => ones(n))
+        A[1, 1] = 2.0^-22
+        A[1, 4] = A[4, 1] = A[5, 11] = A[10, 1] = 1.0
+        x = ones(n)
+        if n == 12
+            A[10, 10] = 2.0^-25
+            x[10] = 2.0^-20
+        else
+            A[10, 10] = A[16, 16] = 2.0^-22
+            A[11, 17] = 1.0
+            A[16, 10] = -2.0
         end
+        check_solution(A, x)
     end
 end
 

@@ -72,6 +72,13 @@ chain_pattern_matches(F::BlockTridiagonalFactor, A) =
 end
 
 @inline function _chain_inverse(D)
+    # Eliminating a small leading pivot can lose the entire top-left block
+    # to cancellation. Use pivoted LU on the full node in that case.
+    @inbounds for j in 1:3
+        if abs(D[j, j]) < max(abs(D[4, j]), abs(D[5, j]), abs(D[6, j]))
+            return inv(D)
+        end
+    end
     Pi = SMatrix{3, 3}(LinearAlgebra.Diagonal(SVector(inv(D[1, 1]), inv(D[2, 2]), inv(D[3, 3]))))
     QR = Pi * D[CHAIN_TOP, CHAIN_BOTTOM]
     RP = D[CHAIN_BOTTOM, CHAIN_TOP] * Pi

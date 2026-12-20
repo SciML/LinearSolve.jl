@@ -6,7 +6,7 @@ const ChainNode = SVector{6, Float64}
 const CHAIN_TOP = @SVector [1, 2, 3]
 const CHAIN_BOTTOM = @SVector [4, 5, 6]
 
-struct BlockTridiagonalFactor{Ti}
+mutable struct BlockTridiagonalFactor{Ti}
     colptr::Vector{Ti}
     rowval::Vector{Ti}
     slots::Array{Int, 3}
@@ -17,6 +17,7 @@ struct BlockTridiagonalFactor{Ti}
     trial::Vector{Float64}
     residual::Vector{Float64}
     scale::Vector{Float64}
+    active::Bool
 end
 
 function chain_plan(A::SparseMatrixCSC{Float64})
@@ -52,7 +53,7 @@ function chain_plan(A::SparseMatrixCSC{Float64})
         copy(getcolptr(A)), copy(rows), slots, Vector{ChainBlock}(undef, blocks),
         Vector{ChainBlock}(undef, blocks - 1), Vector{ChainBlock}(undef, blocks - 1),
         Vector{ChainNode}(undef, blocks), Vector{Float64}(undef, n),
-        Vector{Float64}(undef, n), Vector{Float64}(undef, n)
+        Vector{Float64}(undef, n), Vector{Float64}(undef, n), false
     )
 end
 

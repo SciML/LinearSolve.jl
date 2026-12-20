@@ -976,23 +976,20 @@ function _snlu_try_chain!(cache, alg, A, F)
             F.chain = chain
         end
         chain === nothing && return :fallback
-        factored = try
+        chain.active = try
             SNLU.chain_refactor!(chain, A)
         catch error
             error isa LinearAlgebra.SingularException || rethrow()
             false
         end
-        if !factored
-            F.chain = nothing
-            return :fallback
-        end
+        chain.active || return :fallback
     end
-    chain === nothing && return :stock
+    (chain === nothing || !chain.active) && return :stock
     if SNLU.chain_solve!(cache.u, chain, A, cache.b)
         cache.isfresh = false
         return :success
     end
-    F.chain = nothing
+    chain.active = false
     return :fallback
 end
 
@@ -1006,7 +1003,7 @@ function SciMLBase.solve!(
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
     try_chain = alg.ordering === :block_tridiagonal
     ordering = try_chain ? :natural : alg.ordering
-    force_symbolic = false
+    needs_stock_factors = false
     if try_chain && As isa SparseMatrixCSC{Float64} &&
             cache.u isa Vector{Float64} && cache.b isa Vector{Float64} &&
             alg.matching !== true && !alg.threaded && alg.dense_alg === nothing
@@ -1015,11 +1012,11 @@ function SciMLBase.solve!(
         if result === :success
             return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode = ReturnCode.Success)
         end
-        force_symbolic = result === :fallback
+        needs_stock_factors = result === :fallback
     end
-    if cache.isfresh || force_symbolic
+    if cache.isfresh || needs_stock_factors
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-        if !force_symbolic && alg.reuse_symbolic && size(cacheval) == size(As) &&
+        if alg.reuse_symbolic && size(cacheval) == size(As) &&
                 length(cacheval.Vpos) == nnz(As) &&
                 !_reduction_changed(cache.sparse_reduction) &&
                 !((try_chain || alg.check_pattern) && pattern_changed(cacheval, As))
@@ -1035,6 +1032,8 @@ function SciMLBase.solve!(
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
+            # A numeric block failure leaves its pattern plan available for the next matrix.
+            fact.chain = cacheval.chain
         end
         cache.cacheval = fact
         cache.isfresh = false
@@ -1055,6 +1054,7 @@ function SciMLBase.solve!(
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
+            fact.chain = F.chain
             cache.cacheval = fact
             F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
             y, rejected = _snlu_solve!(cache.u, F, cache.b)

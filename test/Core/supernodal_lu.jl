@@ -70,7 +70,11 @@ const SNLU = LinearSolve.SupernodalLU
     cache.b = rhs
     @test solve!(cache).u ≈ -x
     @test cache.b == rhs
-    @test cache.cacheval.chain === nothing
+    @test cache.cacheval.chain === chain
+    @test !chain.active
+    cache.b = A * x
+    @test solve!(cache).u ≈ x
+    @test !chain.active
 
     # The full matrix is invertible when the first velocity block is zero:
     # its coupling to the next node permits a pivot across the block boundary.
@@ -79,10 +83,19 @@ const SNLU = LinearSolve.SupernodalLU
         needs_pivot[i, i] = 0.0
         needs_pivot[i, i - 3] = 0.0
     end
+    @test needs_pivot.colptr == A.colptr
+    @test rowvals(needs_pivot) == rowvals(A)
     cache.A = needs_pivot
     cache.b = needs_pivot * x
     @test solve!(cache).u ≈ x
-    @test cache.cacheval.chain === nothing
+    @test cache.cacheval.chain === chain
+    @test !chain.active
+
+    cache.A = A
+    cache.b = A * (-x)
+    @test solve!(cache).u ≈ -x
+    @test cache.cacheval.chain === chain
+    @test chain.active
 end
 
 Random.seed!(42)

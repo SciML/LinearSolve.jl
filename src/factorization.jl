@@ -2272,8 +2272,9 @@ RecursiveFactorization/TriangularSolve automatically.
     It checks the stored pattern when the matrix is replaced and the backward
     error after each solve, refining once when needed. Unsuitable layouts, rejected
     block pivots, and failed residual checks use ordinary supernodal LU with
-    natural ordering. This mode works with the full stored pattern when using
-    `NonstructuralZeros.None`.
+    natural ordering. A numeric failure keeps the pattern plan so the next matrix
+    update can try block elimination again. This mode works with the full stored
+    pattern when using `NonstructuralZeros.None`.
     Explicit matching, threading, a custom dense solver, or non-vector right-hand
     sides select the ordinary supernodal path.
   - `matching`: maximum-weight matching + scaling preprocessing, `:auto`

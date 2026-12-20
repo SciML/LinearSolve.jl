@@ -324,7 +324,7 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test sol.u ≈ Matrix(filled) \ b rtol = 1.0e-8
         @test !reduction(cache).pending
         @test reduction(cache).active && reduction(cache).cache_union
-        @test reduction(cache).reduced_nnz < nnz(filled)
+        @test nnz(reduction(cache).reduced) < nnz(filled)
 
         # filled with a matrix that has no droppable zeros: stay inactive
         dense_valued = copy(mats[1])
@@ -420,6 +420,89 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test_throws ArgumentError solve!(cache)
     end
 
+    # https://github.com/SciML/LinearSolve.jl/issues/1354
+    @testset "sparse LU symbolic reuse survives a reduction pattern change" begin
+        function dense4(zero_positions)
+            A = sparse(Float64[4 1 1 1; 1 4 1 1; 1 1 4 1; 1 1 1 4])
+            for (i, j) in zero_positions
+                A[i, j] = 0.0
+            end
+            return A
+        end
+        # 4 stored zeros activates the reduction, 3 of them filling in switches it to
+        # per-solve dropzeros, and the last matrix moves a zero at equal nnz.
+        As = [
+            dense4([(1, 2), (2, 1), (3, 4), (4, 3)]),
+            dense4([(1, 2)]),
+            dense4([(2, 1)]),
+        ]
+        # the switch to per-solve dropzeros can itself shift the pattern at equal nnz
+        As_switch = [
+            dense4([(1, 2), (2, 1), (3, 4), (4, 3)]),
+            dense4([(1, 2), (1, 3), (1, 4), (2, 3)]),
+        ]
+        b = ones(4)
+        algs = Any[
+            KLUFactorization, PureKLUFactorization, SupernodalLUFactorization,
+        ]
+        Base.USE_GPL_LIBS && push!(algs, UMFPACKFactorization)
+        seqs = ["fill-in" => As, "switch" => As_switch]
+        for Alg in algs, check_pattern in (true, false), (seqname, seq) in seqs
+            @testset "$(nameof(Alg)) $seqname check_pattern = $check_pattern" begin
+                cache = init(LinearProblem(copy(seq[1]), b), Alg(; check_pattern))
+                for A in seq
+                    cache.A = copy(A)
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test norm(A * sol.u - b) < 1.0e-10
+                end
+            end
+        end
+    end
+
+    @testset "dropping stored zeros keeps the symbolic factorization" begin
+        full16(diag_value, zero_positions) = sparse(
+            [i for j in 1:4 for i in 1:4], [j for j in 1:4 for i in 1:4],
+            [
+                (i, j) in zero_positions ? 0.0 : (i == j ? diag_value : 1.0)
+                    for j in 1:4 for i in 1:4
+            ], 4, 4
+        )
+        stored(diag_value, skipped) = sparse(
+            [i for j in 1:4 for i in 1:4 if !((i, j) in skipped)],
+            [j for j in 1:4 for i in 1:4 if !((i, j) in skipped)],
+            [
+                i == j ? diag_value : 1.0
+                    for j in 1:4 for i in 1:4 if !((i, j) in skipped)
+            ], 4, 4
+        )
+        dead = [(2, 1), (3, 4), (4, 3)]
+        seq = [
+            full16(4.0, vcat([(1, 2)], dead)),   # four stored zeros: the reduction activates
+            full16(4.0, dead),                   # one fills in: the union grows, still cached
+            stored(5.0, dead),                   # the dead three go away, same effective pattern
+        ]
+        x = [1.0, -2.0, 3.0, -0.5]
+        algs = Any[
+            KLUFactorization, PureKLUFactorization, SupernodalLUFactorization,
+        ]
+        Base.USE_GPL_LIBS && push!(algs, UMFPACKFactorization)
+        for Alg in algs
+            @testset "$(nameof(Alg))" begin
+                cache = init(LinearProblem(copy(seq[1]), seq[1] * x), Alg(check_pattern = false))
+                for A in seq
+                    cache.A = copy(A)
+                    cache.b = A * x
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ x rtol = 1.0e-8
+                end
+                @test !cache.sparse_reduction.cache_union
+                @test !cache.sparse_reduction.structure_changed
+            end
+        end
+    end
+
     @testset "a warm solve reuses the per-solve reduced operand ($(nameof(typeof(alg))))" for alg in (
             nothing, PureKLUFactorization(), KLUFactorization(), SupernodalLUFactorization(),
             SparseColumnPivotedQRFactorization(),
@@ -451,6 +534,24 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test nnz(red.reduced) == n + 1
         reinit!(cache; A = 2A)
         @test solve!(cache).u ≈ Matrix(2A) \ cache.b
+    end
+
+    # The reduction pattern check compares against the operand that was last factorized.
+    @testset "a warm solve leaves the reduction pattern check intact" begin
+        A = sparse(Float64[4 1 1 1; 1 4 1 1; 1 1 4 1; 1 1 1 4])
+        A[1, 2] = 0.0
+        b = ones(4)
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(
+            LinearProblem(A, b), KLUFactorization(check_pattern = false); assumptions
+        )
+        solve!(cache)
+        # move the stored zero in place, solve without reassigning, then reassign
+        A[1, 2] = 1.0
+        A[2, 1] = 0.0
+        solve!(cache)
+        cache.A = A
+        @test solve!(cache).u ≈ Matrix(A) \ b
     end
 
     @testset "a warm rectangular default solve reuses the per-solve reduced operand" begin

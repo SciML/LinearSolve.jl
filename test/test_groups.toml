@@ -137,7 +137,7 @@ versions = ["lts", "1", "pre"]
 # link ("could not find a compiler, looked for gcc and clang" -- #977). Pin a
 # versioned GitHub-hosted label, which the self-hosted pool does not advertise.
 [Trim]
-versions = ["1"]
+versions = ["1.12", "1"]
 runner = "ubuntu-24.04"
 
 # GPU folds the former bespoke GPU.yml: a dep-adding CUDA group on a

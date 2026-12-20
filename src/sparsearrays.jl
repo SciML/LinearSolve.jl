@@ -1579,6 +1579,12 @@ mutable struct SparseReduction{Tv, Ti}
     structure_changed::Bool
 end
 
+# The operand handed to the factorization is `reduced`, so symbolic reuse stands or falls
+# on that matrix's structure, not on the caller's stored pattern.
+_same_structure(A::SparseMatrixCSC, B::SparseMatrixCSC) =
+    size(A) == size(B) && nnz(A) == nnz(B) &&
+    getcolptr(A) == getcolptr(B) && rowvals(A) == rowvals(B)
+
 function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
@@ -1699,12 +1705,10 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
     if !red.cache_union
         new_reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
         dropzeros!(new_reduced)
-        # A stored pattern change can end union caching while preserving the factored pattern.
-        previous = red.reduced
-        red.structure_changed = size(new_reduced) != size(previous) ||
-            nnz(new_reduced) != nnz(previous) ||
-            getcolptr(new_reduced) != getcolptr(previous) ||
-            rowvals(new_reduced) != rowvals(previous)
+        # Dropping entries that were being dropped anyway changes the stored pattern and
+        # leaves the operand alone, so `pattern_changed` is not the question here. A
+        # different set of dropped zeros can also leave nnz the same.
+        red.structure_changed = !_same_structure(new_reduced, red.reduced)
         red.reduced = new_reduced
         red.nrefactor += 1
         return red.reduced

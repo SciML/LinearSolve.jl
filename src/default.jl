@@ -857,7 +857,7 @@ restoration step like in the dense path's `_do_qr_fallback`.
 
 Unlike the dense path, we do not recurse through `solve!(cache, QRFactorization(...))`
 to compute the QR. We compute the rank-revealing column-pivoted sparse QR
-directly via `sparse_colpivqr_factorize(cache.A)` (implemented in
+directly via `sparse_colpivqr_factorize` (implemented in
 `src/sparsearrays.jl` over SparseColumnPivotedQR.jl) and stash it in the dedicated
 `:SparseColumnPivotedQRFactorization` slot ourselves with `setfield!`. That slot
 is pre-initialized to a `SparseColumnPivotedQRFactorization` of the matching element type for the
@@ -881,13 +881,16 @@ function _do_sparse_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     # more-structured matrices (which would have used UMFPACK) fall back to
     # SuiteSparse SPQR. Without GPL libraries SPQR is unavailable, so always use
     # the pure-Julia solver there.
-    use_spqr = Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
+    # A warm solve skips the per-solve reduction, so `cache.A` may still be unreduced here.
+    red = cache.cacheval.sparse_reduction
+    A = red === nothing || cache.A === red.reduced ? cache.A : reduce_operand!(red, cache.A)
+    use_spqr = Base.USE_GPL_LIBS && !use_klulike_sparse_structure(A, cache.b)
     if use_spqr
-        qr_fact = qr(convert(AbstractMatrix, cache.A))
+        qr_fact = qr(convert(AbstractMatrix, A))
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :QRFactorizationPivoted, qr_fact)
     else
-        qr_fact = sparse_colpivqr_factorize(cache.A)
+        qr_fact = sparse_colpivqr_factorize(A)
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :SparseColumnPivotedQRFactorization, qr_fact)
     end

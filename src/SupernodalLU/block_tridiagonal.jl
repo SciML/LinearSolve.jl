@@ -125,6 +125,24 @@ function _chain_sweep!(out, F, b)
     return out
 end
 
+# For a subnormal x[j], the spacing is eps(0.0) even when multiplication
+# by a large coefficient makes one such step span many residual ulps.
+# Inspect just the failed row. Only subnormal residuals get this allowance.
+function _chain_subnormal_ok(F, values, i, r)
+    abs(r) < floatmin(Float64) || return false
+    block, row = fldmod1(i, 6)
+    weight = 0.0
+    @inbounds for band in 1:3, c in 1:6
+        k = F.slots[row + 6 * (c - 1), band, block]
+        k == 0 && continue
+        j = 6 * (block + band - 3) + c
+        if abs(F.trial[j]) <= floatmin(Float64)
+            weight += abs(values[k])
+        end
+    end
+    return abs(r) <= eps(0.0) * weight
+end
+
 function _chain_residual_ok!(F, A, b)
     residual, scale, x = F.residual, F.scale, F.trial
     copyto!(residual, b)
@@ -144,7 +162,10 @@ function _chain_residual_ok!(F, A, b)
     # Subnormal rows use the smallest normal scale as a floor.
     tolerance = 64 * eps(Float64)
     return all(eachindex(residual)) do i
-        @inbounds isfinite(scale[i]) && abs(residual[i]) <= tolerance * max(scale[i], floatmin(Float64))
+        @inbounds isfinite(scale[i]) && (
+            abs(residual[i]) <= tolerance * max(scale[i], floatmin(Float64)) ||
+                _chain_subnormal_ok(F, values, i, residual[i])
+        )
     end
 end
 

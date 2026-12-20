@@ -128,6 +128,29 @@ end
     end
 end
 
+@testset "SupernodalLU subnormal block solutions" begin
+    A = spdiagm(0 => fill(1024.0, 12))
+    A[4, 10] = A[10, 4] = 0.5
+    b = ones(12)
+    # The nearest Float64 to b[1] / 1024 leaves a residual of 511 subnormal
+    # units. Moving one representable step up would leave a residual of -513.
+    b[1] = (2.0^40 + 511) * eps(0.0)
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u[1] == 2.0^30 * eps(0.0)
+    @test b[1] - A[1, 1] * sol.u[1] == 511 * eps(0.0)
+    chain = cache.cacheval.chain
+    @test chain.active
+
+    # A subnormal residual larger than the rounding bound must still fail.
+    chain.inverse[1] = Base.setindex(chain.inverse[1], 0.0, 1, 1)
+    cache.b = -b
+    @test solve!(cache).u[1] == -2.0^30 * eps(0.0)
+    @test !chain.active
+end
+
 Random.seed!(42)
 
 function poisson2d(k)

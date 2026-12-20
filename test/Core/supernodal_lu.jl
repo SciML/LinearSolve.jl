@@ -8,6 +8,83 @@ using StableRNGs
 using RecursiveFactorization        # activates the RF/TriangularSolve kernels
 const SNLU = LinearSolve.SupernodalLU
 
+@testset "SupernodalLU block-tridiagonal ordering" begin
+    blocks = 4
+    n = 6 * blocks
+    A = spdiagm(0 => fill(4.0, n))
+    for node in 1:blocks
+        offset = 6 * (node - 1)
+        for component in 1:3
+            A[offset + component, offset + component + 3] = 0.25
+            A[offset + component + 3, offset + component] = -0.5
+            if node < blocks
+                A[offset + component + 3, offset + component + 9] = 0.5
+                A[offset + component + 9, offset + component + 3] = -0.25
+            end
+        end
+    end
+    x = collect(range(-1.0, 1.0; length = n))
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, check_pattern = false)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    cache = init(LinearProblem(A, A * x), alg; assumptions)
+    @test solve!(cache).u ≈ x
+    chain = cache.cacheval.chain
+    @test chain !== nothing
+
+    cache.b = A * (-x)
+    @test solve!(cache).u ≈ -x
+    @test cache.cacheval.chain === chain
+    updated = copy(A)
+    nonzeros(updated) .*= 2.0
+    cache.A = updated
+    cache.b = updated * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === chain
+
+    r, c, v = findnz(updated)
+    moved = findfirst(k -> r[k] == 4 && c[k] == 10, eachindex(r))
+    r[moved] = n
+    off_band = sparse(r, c, v, n, n)
+    @test nnz(off_band) == nnz(updated)
+    @test off_band.colptr == updated.colptr
+    cache.A = off_band
+    cache.b = off_band * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === nothing
+
+    cache.A = A
+    cache.b = A * x
+    @test solve!(cache).u ≈ x
+    chain = cache.cacheval.chain
+    @test chain !== nothing
+    # One residual correction recovers an otherwise useful factorization.
+    chain.inverse[1] *= 1 + 1.0e-6
+    cache.b = A * (-x)
+    @test norm(solve!(cache).u + x, Inf) < 1.0e-11
+    @test cache.cacheval.chain === chain
+
+    # Force a finite inaccurate answer on an RHS-only solve. The residual must
+    # reject it, rebuild the stock factorization, and preserve the original RHS.
+    cache.cacheval.chain.inverse[1] = zero(eltype(cache.cacheval.chain.inverse))
+    rhs = A * (-x)
+    cache.b = rhs
+    @test solve!(cache).u ≈ -x
+    @test cache.b == rhs
+    @test cache.cacheval.chain === nothing
+
+    # The full matrix is invertible when the first velocity block is zero:
+    # its coupling to the next node permits a pivot across the block boundary.
+    needs_pivot = copy(A)
+    for i in 4:6
+        needs_pivot[i, i] = 0.0
+        needs_pivot[i, i - 3] = 0.0
+    end
+    cache.A = needs_pivot
+    cache.b = needs_pivot * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === nothing
+end
+
 Random.seed!(42)
 
 function poisson2d(k)

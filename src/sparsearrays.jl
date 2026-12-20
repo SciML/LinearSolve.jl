@@ -965,6 +965,37 @@ function _snlu_rowwise_error(F, y::AbstractVector, b::AbstractVector, r::Abstrac
     return maximum(i -> iszero(r[i]) ? zero(real(eltype(r))) : abs(r[i]) / real(den[i]), eachindex(r))
 end
 
+function _snlu_try_chain!(cache, alg, A, F)
+    chain = F.chain
+    if cache.isfresh
+        if chain === nothing && alg.reuse_symbolic && !pattern_changed(F, A)
+            return :stock
+        end
+        if chain === nothing || !alg.reuse_symbolic || !SNLU.chain_pattern_matches(chain, A)
+            chain = SNLU.chain_plan(A)
+            F.chain = chain
+        end
+        chain === nothing && return :fallback
+        factored = try
+            SNLU.chain_refactor!(chain, A)
+        catch error
+            error isa LinearAlgebra.SingularException || rethrow()
+            false
+        end
+        if !factored
+            F.chain = nothing
+            return :fallback
+        end
+    end
+    chain === nothing && return :stock
+    if SNLU.chain_solve!(cache.u, chain, A, cache.b)
+        cache.isfresh = false
+        return :success
+    end
+    F.chain = nothing
+    return :fallback
+end
+
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
@@ -973,12 +1004,25 @@ function SciMLBase.solve!(
     A = convert(AbstractMatrix, A)
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
-    if cache.isfresh
+    try_chain = alg.ordering === :block_tridiagonal
+    ordering = try_chain ? :natural : alg.ordering
+    force_symbolic = false
+    if try_chain && As isa SparseMatrixCSC{Float64} &&
+            cache.u isa Vector{Float64} && cache.b isa Vector{Float64} &&
+            alg.matching !== true && !alg.threaded && alg.dense_alg === nothing
+        F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
+        result = _snlu_try_chain!(cache, alg, As, F)
+        if result === :success
+            return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode = ReturnCode.Success)
+        end
+        force_symbolic = result === :fallback
+    end
+    if cache.isfresh || force_symbolic
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
-        if alg.reuse_symbolic && size(cacheval) == size(As) &&
+        if !force_symbolic && alg.reuse_symbolic && size(cacheval) == size(As) &&
                 length(cacheval.Vpos) == nnz(As) &&
                 !_reduction_changed(cache.sparse_reduction) &&
-                !(alg.check_pattern && pattern_changed(cacheval, As))
+                !((try_chain || alg.check_pattern) && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)
             fact = SNLU.snlu!(cacheval, As)
@@ -987,7 +1031,7 @@ function SciMLBase.solve!(
             # `check = false`: static pivoting never aborts — numerically
             # singular systems surface through the finiteness check below.
             fact = SNLU.snlu(
-                As; ordering = alg.ordering, matching = alg.matching,
+                As; ordering, matching = alg.matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
@@ -1007,7 +1051,7 @@ function SciMLBase.solve!(
         if _snlu_backward_error(F, y, cache.b) >
                 size(As, 2) * eps(real(eltype(As)))
             fact = SNLU.snlu(
-                As; ordering = alg.ordering, matching = alg.matching,
+                As; ordering, matching = alg.matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )

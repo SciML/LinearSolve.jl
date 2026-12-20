@@ -165,6 +165,7 @@ linearsolve_internal_accesses = (
     Symbol("_panel_upper_trsm!"), Symbol("_unit_lower_solve!"),
     Symbol("_upper_solve!"), :nperturbed, :snlu, Symbol("snlu!"),
     Symbol("solve!"),
+    :chain_plan, :chain_pattern_matches, Symbol("chain_refactor!"), Symbol("chain_solve!"),
 )
 
 # Non-public names of stdlib / backend packages accessed with a qualified path,

@@ -363,6 +363,37 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test !reduction(cache).active
     end
 
+    @testset "repeated union growth returns Auto to the full pattern" begin
+        n = 32
+        A0 = pz_step(pz_pattern(n), n, 1; wobble_cols = ())
+        b = ones(n)
+        for alg in (nothing, KLUFactorization(; check_pattern = false)),
+                mode in (NonstructuralZeros.Auto, NonstructuralZeros.Persistent)
+            A = copy(A0)
+            cache = init(
+                LinearProblem(copy(A), b), alg;
+                assumptions = OperatorAssumptions(true; nonstructural_zeros = mode)
+            )
+            red = isnothing(alg) ? reduction(cache) : cache.sparse_reduction
+            @test solve!(cache).u ≈ Matrix(A) \ b
+            @test red.active && red.cache_union
+            for j in 1:10
+                A[j + 2, j] = 0.3
+                cache.A = copy(A)
+                @test solve!(cache).u ≈ Matrix(A) \ b
+                @test nnz(cache.A) == nnz(A0)
+                @test red.active == (mode == NonstructuralZeros.Persistent || j < 8)
+            end
+            @test red.active == (mode == NonstructuralZeros.Persistent)
+            @test red.cache_union
+            # A later activation still reaches the solver after Auto switches off.
+            A[13, 11] = 0.3
+            cache.A = copy(A)
+            @test solve!(cache).u ≈ Matrix(A) \ b
+            @test red.active == (mode == NonstructuralZeros.Persistent)
+        end
+    end
+
     # https://github.com/SciML/LinearSolve.jl/issues/1308
     @testset "a same-nnz pattern change is caught" begin
         n = 8

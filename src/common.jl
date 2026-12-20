@@ -95,10 +95,11 @@ EnumX.@enumx NonstructuralZeros begin
 
     Default. Detect from the starting matrix: enable the reduction when a
     sufficient fraction of the stored entries are numerically zero (see
-    `LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD`), starting in cached-union
-    mode and switching to per-solve `dropzeros` if the zeros prove non-persistent
-    (more than `LinearSolve.NONPERSISTENT_ZERO_FRACTION` of the starting zeros
-    activate).
+    `LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD`). Start in cached-union mode
+    and keep the full stored pattern if repeated union growth reaches
+    `LinearSolve.AUTO_UNION_GROWTH_LIMIT`. Switch to per-solve `dropzeros` if more
+    than `LinearSolve.NONPERSISTENT_ZERO_FRACTION` of the starting zeros activate
+    before the growth limit is reached.
     """
     Auto
     """
@@ -169,7 +170,8 @@ sol = solve!(cache)
     Defaults to `NonstructuralZeros.Auto`.
 
       + `NonstructuralZeros.Auto` (default): detect from the starting matrix and
-        adapt (cached union, falling back to per-solve dropzeros if non-persistent).
+        adapt. Use the full stored pattern after repeated union growth, or use
+        per-solve `dropzeros` if many starting zeros activate early.
       + `NonstructuralZeros.None`: none worth dropping; never reduce (bit-identical).
       + `NonstructuralZeros.Persistent`: present at stable positions; cached-union
         reduction.
@@ -205,6 +207,9 @@ __nonstructural_zeros(assump::OperatorAssumptions) = assump.nonstructural_zeros
 # enable the sparse reduction. Below this the matrix is treated as already tight
 # and factorized unchanged (no detection overhead, bit-identical).
 const PERSISTENT_ZERO_FRACTION_THRESHOLD = 0.1
+
+# Each union growth can force a new symbolic analysis even if only one slot changed.
+const AUTO_UNION_GROWTH_LIMIT = 8
 
 # In auto mode, if more than this fraction of the entries that were numerically
 # zero on the *starting* matrix have since become nonzero, the nonstructural zeros

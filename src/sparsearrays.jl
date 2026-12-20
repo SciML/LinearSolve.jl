@@ -1544,10 +1544,10 @@ end
 #     caching is assumed (the inner solver re-analyzes when the pattern changes).
 #     Best when the zeros are inconsistent (wobble too much for a stable union).
 #
-# In `auto` mode the reduction starts in union caching and switches to per-solve
-# dropzeros if the union bloats past `NONPERSISTENT_ZERO_FRACTION` (the zeros turned out
-# not to be persistent). `active` / `cache_union` are runtime fields (not types),
-# so `init_sparse_reduction` returns a concrete type either way — type-stable.
+# In `Auto` mode, repeated union growth disables the reduction. If many starting
+# zeros activate before that limit, the reduction switches to per-solve dropzeros.
+# `active` and `cache_union` are runtime fields so `init_sparse_reduction` returns
+# the same concrete type for all policies.
 mutable struct SparseReduction{Tv, Ti}
     active::Bool
     # `Auto` only: the activation decision is deferred until the first solve whose matrix
@@ -1558,7 +1558,7 @@ mutable struct SparseReduction{Tv, Ti}
     # dropzeros for the rest of the run. Deciding on the first filled matrix sees real values.
     pending::Bool
     cache_union::Bool             # true: union caching; false: per-solve dropzeros
-    auto::Bool                    # may switch union -> per-solve on bloat
+    auto::Bool                    # may switch strategies or deactivate
     nstart_zeros::Int             # # stored entries zero on the starting matrix
     colptr::Vector{Ti}            # full stored pattern (reference, for validation)
     rowval::Vector{Ti}
@@ -1711,6 +1711,12 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         end
     end
     if grew
+        # `nanalyze` includes the initial reduction, so it counts this growth too.
+        if red.auto && red.nanalyze >= LinearSolve.AUTO_UNION_GROWTH_LIMIT
+            red.active = false
+            red.structure_changed = true
+            return A
+        end
         red.keep, red.reduced = _persistent_reduced(
             A, red.colptr, red.rowval, red.mask, nz
         )

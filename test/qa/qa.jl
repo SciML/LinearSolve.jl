@@ -141,7 +141,7 @@ linearsolve_internal_accesses = (
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
     :__is_extension_loaded, :__nonstructural_zeros, :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_default_adjoint_uses_forward_factors,
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,

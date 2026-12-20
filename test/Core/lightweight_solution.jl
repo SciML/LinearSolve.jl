@@ -49,6 +49,8 @@ rng = StableRNG(7)
             cache = init(prob, alg)
             @test (@inferred solve!(cache)).cache === nothing
             @test solve(prob, alg).cache === nothing
+            @test solve!(cache; adjoint = true).cache === nothing
+            @test solve!(cache).u ≈ mat \ b
         end
     end
 

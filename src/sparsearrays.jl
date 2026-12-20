@@ -1556,12 +1556,7 @@ end
 # so `init_sparse_reduction` returns a concrete type either way — type-stable.
 mutable struct SparseReduction{Tv, Ti}
     active::Bool
-    # `Auto` only: the activation decision is deferred until the first solve whose matrix
-    # carries a nonzero. A cache is commonly initialized from a *prototype* — the intended
-    # sparsity pattern with values not filled in yet (all zero) — which says nothing about
-    # nonstructural zeros. Taking it at face value activates the reduction on an all-zero
-    # mask, and the first real solve then bloats the union and degrades to per-solve
-    # dropzeros for the rest of the run. Deciding on the first filled matrix sees real values.
+    # `Auto` waits for values that reflect the matrix's actual zero fraction.
     pending::Bool
     cache_union::Bool             # true: union caching; false: per-solve dropzeros
     auto::Bool                    # may switch union -> per-solve on bloat
@@ -1614,6 +1609,9 @@ function _persistent_reduced(
     return keep, reduced
 end
 
+# Sparsity prototypes can store zeros or ones in every slot before assembly.
+_is_unfilled_prototype(nz) = all(iszero, nz) || all(isone, nz)
+
 function LinearSolve.init_sparse_reduction(
         A::AbstractSparseMatrixCSC{Tv, Ti}, assumptions
     ) where {Tv, Ti}
@@ -1621,9 +1619,7 @@ function LinearSolve.init_sparse_reduction(
     NZ = LinearSolve.NonstructuralZeros
     nz = nonzeros(A)
     auto = nsz == NZ.Auto
-    # An all-zero starting matrix is a prototype whose values are not filled in yet: its zero
-    # fraction carries no information, so defer the `Auto` decision to the first filled solve.
-    pending = auto && !isempty(nz) && all(iszero, nz)
+    pending = auto && !isempty(nz) && _is_unfilled_prototype(nz)
     active = if nsz == NZ.Persistent || nsz == NZ.Present
         true
     elseif nsz == NZ.None || pending
@@ -1652,12 +1648,9 @@ function LinearSolve.init_sparse_reduction(
     end
 end
 
-# Resolve a deferred `Auto` activation (see `SparseReduction.pending`) against the first
-# matrix that carries values. A still-all-zero matrix remains uninformative, so keep waiting;
-# there is nothing worth reducing in it either way.
 function _resolve_pending!(red::SparseReduction, A)
     nz = nonzeros(A)
-    (isempty(nz) || all(iszero, nz)) && return red
+    _is_unfilled_prototype(nz) && return red
     red.pending = false
     count(iszero, nz) / length(nz) >=
         LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD || return red
@@ -1679,11 +1672,10 @@ _reduction_changed(::Nothing) = false
 _reduction_changed(red::SparseReduction) =
     red.active && !red.cache_union && red.structure_changed
 
-# Only a new factorization reads the operand, and per-solve mode copies `A` to build it,
-# so a warm solve there gets `A` back untouched. Union mode still refreshes its buffer,
-# which allocates nothing and which a factorization may alias.
+# A warm solve skips prototype scans and per-solve copies. An active union
+# still refreshes the buffer that a factorization may alias.
 function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
-    !isfresh && red.active && !red.cache_union && return A
+    !isfresh && (!red.active || !red.cache_union) && return A
     return LinearSolve.reduce_operand!(red, A)
 end
 

@@ -303,14 +303,9 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test !reduction(cache).cache_union
     end
 
-    @testset "auto defers the decision on an all-zero starting matrix" begin
-        # A cache is often initialized from a *prototype*: the intended sparsity pattern
-        # with values not filled in yet. Its zero fraction says nothing about
-        # nonstructural zeros, so `auto` must not decide from it -- taking it at face
-        # value activates on an all-zero mask, and the first filled solve then bloats the
-        # union and latches per-solve dropzeros while dropping nothing.
+    @testset "auto defers detection on a prototype filled with $value" for value in (0.0, 1.0)
         proto = copy(mats[1])
-        nonzeros(proto) .= 0.0
+        nonzeros(proto) .= value
 
         cache = init(LinearProblem(copy(proto), copy(b)))   # auto
         @test !reduction(cache).active
@@ -337,6 +332,27 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test sol2.u ≈ Matrix(dense_valued) \ b rtol = 1.0e-8
         @test !reduction(c2).pending
         @test !reduction(c2).active
+    end
+
+    @testset "an all-ones prototype stays pending on warm solves" for alg in (
+            nothing, PureKLUFactorization(),
+        )
+        cache = init(LinearProblem(copy(P), P * b), alg)
+        red = alg === nothing ? reduction(cache) : cache.sparse_reduction
+        @test solve!(cache).u ≈ b
+        @test red.pending
+
+        # An in-place edit exposes a rescan before the matrix is marked fresh.
+        nonzeros(cache.A) .= nonzeros(mats[1])
+        cache.b = 2 .* (P * b)
+        @test solve!(cache).u ≈ 2b
+        @test red.pending
+
+        cache.A = copy(mats[1])
+        cache.b = copy(b)
+        @test solve!(cache).u ≈ refs[1]
+        @test !red.pending && red.active && red.cache_union
+        @test red.nstart_zeros == count(iszero, nonzeros(mats[1]))
     end
 
     @testset "auto deactivates once the union covers every stored entry" begin

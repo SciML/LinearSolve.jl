@@ -93,7 +93,8 @@ EnumX.@enumx NonstructuralZeros begin
     """
     `NonstructuralZeros.Auto`
 
-    Default. Detect from the starting matrix: enable the reduction when a
+    Default. If the stored entries are all zero or all one, defer detection
+    until the first matrix with other values. Enable the reduction when a
     sufficient fraction of the stored entries are numerically zero (see
     `LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD`), starting in cached-union
     mode and switching to per-solve `dropzeros` if the zeros prove non-persistent
@@ -168,8 +169,8 @@ sol = solve!(cache)
     and how a sparse factorization should drop them (see `NonstructuralZeros`).
     Defaults to `NonstructuralZeros.Auto`.
 
-      + `NonstructuralZeros.Auto` (default): detect from the starting matrix and
-        adapt (cached union, falling back to per-solve dropzeros if non-persistent).
+      + `NonstructuralZeros.Auto` (default): skip all-zero and all-one prototypes
+        when detecting zeros, then adapt using a cached union or per-solve `dropzeros`.
       + `NonstructuralZeros.None`: none worth dropping; never reduce (bit-identical).
       + `NonstructuralZeros.Persistent`: present at stable positions; cached-union
         reduction.

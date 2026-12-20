@@ -1,70 +1,19 @@
 module LinearSolveMooncakeExt
 
 using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
-    @is_primitive, primal, zero_fcodual, zero_rdata, CoDual, rdata, fdata
+    @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
 using SciMLBase: SciMLBase
-using SparseArrays: SparseMatrixCSC, rowvals, nzrange
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
     typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
 } true ReverseMode
-
-# Trace the constructor for sparse inputs. The ChainRules conversion of
-# a CSC tangent loses the link between the indices and the stored values.
 @from_chainrules MinimalCtx Tuple{
-    Type{<:LinearProblem}, StridedMatrix, AbstractVector, SciMLBase.NullParameters,
+    Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
-
-# These caches hold solver-owned factorizations, including opaque C
-# pointers. Differentiation passes through A, b and u, never the factors.
-Mooncake.tangent_type(::Type{<:LinearSolve.KLU.KLUFactorization}) = Mooncake.NoTangent
-Mooncake.tangent_type(::Type{<:LinearSolve.DefaultLinearSolverInit}) = Mooncake.NoTangent
-
-# The CSC tangent stores derivatives only in nzval. Copy these directly so
-# the ChainRules bridge need not convert the sparse indices or factorization.
-const CSCProblem = LinearProblem{U, I, A, B} where {U, I, A <: SparseMatrixCSC, B <: AbstractVecOrMat}
-
-function _csc_init(prob, alg; kwargs...)
-    cache = zero_fcodual(init(primal(prob), primal(alg); kwargs...))
-    # Mutations through either name must affect the same primal and tangent.
-    shared_b = primal(cache).b === primal(prob).b
-    if shared_b
-        cache.dx.fields = merge(cache.dx.fields, (; b = prob.dx.data.b))
-    end
-    function init_pullback(_)
-        fields = fdata(cache.dx).fields
-        prob.dx.data.A.data.nzval .+= fields.A.fields.nzval
-        shared_b || (prob.dx.data.b .+= fields.b)
-        return NoRData(), zero_rdata(primal(prob)), zero_rdata(primal(alg))
-    end
-    return cache, init_pullback
-end
-
-function _csc_solve(prob, alg; kwargs...)
-    cache, init_pb = _csc_init(prob, alg; kwargs...)
-    sol, solve_pb = Mooncake.rrule!!(zero_fcodual(solve!), cache, zero_fcodual(primal(cache).alg))
-    return sol, dy -> init_pb(solve_pb(dy)[2])
-end
-
-# Match each @from_chainrules signature separately to avoid ambiguities.
-for (fn, rule) in ((init, _csc_init), (solve, _csc_solve)), Alg in (SciMLLinearSolveAlgorithm, Nothing)
-    @eval function Mooncake.rrule!!(
-            ::CoDual{typeof($fn)}, prob::CoDual{<:CSCProblem}, alg::CoDual{<:$Alg}
-        )
-        return $rule(prob, alg)
-    end
-    @eval function Mooncake.rrule!!(
-            ::CoDual{typeof(Core.kwcall)}, kw::CoDual{<:NamedTuple},
-            ::CoDual{typeof($fn)}, prob::CoDual{<:CSCProblem}, alg::CoDual{<:$Alg}
-        )
-        y, pb = $rule(prob, alg; primal(kw)...)
-        return y, dy -> (NoRData(), zero_rdata(primal(kw)), pb(dy)...)
-    end
-end
 
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
     f.data.A .+= t.A
@@ -142,36 +91,21 @@ function Mooncake.rrule!!(
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
     setfield!(cache, :A, convert(typeof(cache.A), A_orig))
-    if b isa Array && !Base.mightalias(b, cache.u)
-        copyto!(b, b_orig)
-        cache.b = b
-    else
-        cache.b = b_orig
-    end
+    cache.b = b_orig
 
-    function solve!_adjoint(_)
+    function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
-        ∂alg = zero_rdata(alg)
         ∂u = sol.dx.data.u
         # Only a direct read of `cache.u` puts a cotangent on it; `sol.u` has its own.
         if !iszero(fdata(_cache.dx).fields.u)
             error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
         end
         if iszero(∂u)
-            return (∂∅, rdata(_cache.dx), ∂alg, ntuple(_ -> ∂∅, length(args))...)
+            return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
         if sensealg.linsolve === missing && A_fwd !== nothing
             λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
-        elseif sensealg.linsolve === missing && A_orig isa SparseMatrixCSC &&
-                size(A_orig, 1) == size(A_orig, 2) && !fell_back &&
-                (
-                LinearSolve._default_adjoint_uses_forward_factors(alg) ||
-                    LinearSolve._can_reuse_cache_factorization(alg, cache.cacheval)
-            )
-            # A later matrix update can overwrite the factors before this pullback.
-            invprob = LinearProblem(copy(adjoint(A_orig)), ∂u)
-            λ = solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose).u
         elseif sensealg.linsolve === missing &&
                 LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
@@ -190,20 +124,15 @@ function Mooncake.rrule!!(
             ).u
         end
 
-        fields = fdata(_cache.dx).fields
-        if A_orig isa SparseMatrixCSC
-            values = fields.A.fields.nzval
-            # Contract over every RHS column. A vector has one implicit column.
-            for q in axes(u_fwd, 2), j in axes(A_orig, 2), k in nzrange(A_orig, j)
-                values[k] -= λ[rowvals(A_orig)[k], q] * conj(u_fwd[j, q])
-            end
-        else
-            fields.A .-= λ .* adjoint(u_fwd)
-        end
-        fields.b .+= λ
+        tu = adjoint(u_fwd)
+        ∂A = .-(λ .* tu)
+        ∂b = λ
+
+        fdata(_cache.dx).fields.A .+= ∂A
+        fdata(_cache.dx).fields.b .+= ∂b
 
         # rdata for cache is a struct with NoRdata field values
-        return (∂∅, rdata(_cache.dx), ∂alg, ntuple(_ -> ∂∅, length(args))...)
+        return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
     end
 
     return sol, solve!_adjoint

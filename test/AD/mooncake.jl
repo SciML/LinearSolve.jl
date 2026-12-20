@@ -1,5 +1,5 @@
 using ForwardDiff
-using LinearSolve, LinearAlgebra, SparseArrays, Test
+using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
 using StableRNGs
@@ -50,110 +50,6 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
 @test value ≈ f_primal
 @test gradient[2] ≈ dA2
 @test gradient[3] ≈ db12
-
-@testset "Sparse solve pullbacks" begin
-    A = spdiagm(0 => fill(4.0, 12))
-    A[4, 10] = 0.5
-    A[10, 4] = -0.25
-    A[1, 4] = 1.0
-    A[1, 4] = 0.0 # This stored zero has a nonzero derivative.
-    b = collect(1.0:12.0)
-    x = Matrix(A) \ b
-    db = adjoint(Matrix(A)) \ ones(12)
-    dA = -db * adjoint(x)
-    stored = [dA[rowvals(A)[k], j] for j in axes(A, 2) for k in nzrange(A, j)]
-
-    once(A, b, alg) = sum(solve(LinearProblem(A, b), alg).u)
-    cached(A, b, alg) = sum(solve!(init(LinearProblem(A, b), alg)).u)
-    function once_override(A, b, alg)
-        sensealg = LinearSolveAdjoint(; linsolve = alg)
-        return sum(solve(LinearProblem(A, b), alg; sensealg).u)
-    end
-    function cached_override(A, b, alg)
-        sensealg = LinearSolveAdjoint(; linsolve = alg)
-        return sum(solve!(init(LinearProblem(A, b), alg; sensealg)).u)
-    end
-
-    for alg in (
-            SupernodalLUFactorization(; ordering = :block_tridiagonal),
-            SupernodalLUFactorization(; ordering = :natural), KLUFactorization(), nothing,
-        )
-        funcs = alg isa SupernodalLUFactorization ?
-            (once, cached, once_override, cached_override) : (once, cached)
-        @testset "$f $alg" for f in funcs
-            rule = Mooncake.build_rrule(f, copy(A), copy(b), alg)
-            val, grad = Mooncake.value_and_pullback!!(rule, 1.0, f, copy(A), copy(b), alg)
-            @test val ≈ sum(x)
-            @test grad[2].fields.nzval ≈ stored
-            @test grad[3] ≈ db
-        end
-    end
-end
-
-@testset "Sparse batched and aliased solve pullbacks" begin
-    A = spdiagm(0 => fill(4.0, 12))
-    A[4, 10] = 0.5
-    A[10, 4] = -0.25
-    b = collect(1.0:12.0)
-    B = hcat(b, 2b)
-    X = Matrix(A) \ B
-    db = adjoint(Matrix(A)) \ ones(12)
-    dB = hcat(zeros(12), db)
-    dA = -dB * adjoint(X)
-    stored = [dA[rowvals(A)[k], j] for j in axes(A, 2) for k in nzrange(A, j)]
-    loss(c) = sum(solve!(c).u[:, 2])
-    function reuse(A, b, d, alg, external)
-        alias = LinearAliasSpecifier(; alias_b = true)
-        cache = init(LinearProblem(A, b), alg; alias)
-        first = sum(solve!(cache).u)
-        if external
-            b .= d
-        else
-            cache.b .= d
-        end
-        return first + sum(solve!(cache).u)
-    end
-    for alg in (
-            SupernodalLUFactorization(; ordering = :block_tridiagonal),
-            SupernodalLUFactorization(; ordering = :natural), KLUFactorization(),
-        )
-        @testset "second column $alg" begin
-            cache = init(LinearProblem(copy(A), copy(B)), alg)
-            cfg = Mooncake.prepare_gradient_cache(loss, cache)
-            value, (_, dc) = Mooncake.value_and_gradient!!(cfg, loss, cache)
-            @test value ≈ sum(X[:, 2])
-            @test dc.fields.A.fields.nzval ≈ stored
-            @test dc.fields.b ≈ dB
-        end
-        @testset "reuse $alg $external" for external in (true, false)
-            args = (copy(A), copy(b), 2b, alg, external)
-            rule = Mooncake.build_rrule(reuse, args...)
-            value, grads = Mooncake.value_and_pullback!!(rule, 1.0, reuse, args...)
-            @test value ≈ sum(X)
-            @test grads[3] ≈ db
-            @test grads[4] ≈ db
-        end
-    end
-
-    function first_loss(A, B, C, alg)
-        cache = init(LinearProblem(A, B), alg)
-        first = sum(solve!(cache).u)
-        cache.A = C
-        solve!(cache)
-        return first
-    end
-    @testset "matrix replacement $alg" for alg in (KLUFactorization(), nothing)
-        args = (copy(A), copy(B), 2A, alg)
-        rule = Mooncake.build_rrule(first_loss, args...)
-        value, grads = Mooncake.value_and_pullback!!(rule, 1.0, first_loss, args...)
-        dfirst = hcat(db, db)
-        dmatrix = -dfirst * adjoint(X)
-        @test value ≈ sum(X)
-        @test grads[2].fields.nzval ≈ [dmatrix[rowvals(A)[k], j] for j in axes(A, 2) for k in nzrange(A, j)]
-        @test grads[3] ≈ dfirst
-        @test iszero(grads[4].fields.nzval)
-    end
-end
 
 @testset "OpenBLAS solve! reverse rule" begin
     A = [3.0 1.0; 1.0 2.0]

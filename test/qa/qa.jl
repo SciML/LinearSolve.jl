@@ -97,7 +97,7 @@ eval_generated_imports = (
 #   Sparspak      - sparspaklu/sparspaklu!, the only entry points to its factorization
 backend_internal_imports = (
     Symbol("@from_chainrules"), Symbol("@is_primitive"), :CoDual, :MinimalCtx,
-    :NoRData, :ReverseMode, :fdata, :primal, :rdata, :zero_fcodual, :zero_rdata,
+    :NoRData, :ReverseMode, :fdata, :primal, :rdata, :zero_fcodual,
     :EnzymeRules, :Dual, :Partials, :LI, :LM, :LR, :SI, :SR,
     :sparspaklu, Symbol("sparspaklu!"),
 )
@@ -136,7 +136,7 @@ linearsolve_internal_imports = (
 linearsolve_internal_accesses = (
     Symbol("@get_cacheval"), :ALREADY_WARNED_CUDSS, :AbstractFactorization,
     :AbstractKrylovSubspaceMethod, :DefaultAlgorithmChoice, :DefaultLinearSolver,
-    :DefaultLinearSolverInit, :GPUArraysCore, :KLU, :KLUFactorization, :LinearCache, :MinNormQR,
+    :DefaultLinearSolverInit, :GPUArraysCore, :LinearCache, :MinNormQR,
     :NONPERSISTENT_ZERO_FRACTION, :PERSISTENT_ZERO_FRACTION_THRESHOLD,
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
@@ -173,8 +173,6 @@ linearsolve_internal_accesses = (
 # Grouped by owner; a name listed once is ignored for every owner (the check's
 # `ignore` is name-based).
 external_internal_accesses = (
-    # Core entry point required by Mooncake's keyword-argument reverse rules.
-    :kwcall,
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
     :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
@@ -200,7 +198,7 @@ external_internal_accesses = (
     Symbol("gmres_iterable!"), Symbol("idrs_iterable!"), Symbol("init!"),
     Symbol("init_residual!"), Symbol("minres_iterable!"),
     # Krylov / Mooncake / EnumX / PureKLU / MKL_jll / OpenBLAS_jll
-    :NoTangent, :tangent_type, :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
+    :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
     :symbol_map, :KLU_OK, :KLU_SINGULAR, :is_available,
     # Reactant has no public callback or non-wrapper registration API; these hooks
     # preserve the solve as one operation and let it traverse LinearSolution.

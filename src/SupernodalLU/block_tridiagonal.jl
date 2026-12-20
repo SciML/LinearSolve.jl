@@ -17,6 +17,7 @@ mutable struct BlockTridiagonalFactor{Ti}
     trial::Vector{Float64}
     residual::Vector{Float64}
     scale::Vector{Float64}
+    norminf::Float64
     active::Bool
 end
 
@@ -53,7 +54,7 @@ function chain_plan(A::SparseMatrixCSC{Float64})
         copy(getcolptr(A)), copy(rows), slots, Vector{ChainBlock}(undef, blocks),
         Vector{ChainBlock}(undef, blocks - 1), Vector{ChainBlock}(undef, blocks - 1),
         Vector{ChainNode}(undef, blocks), Vector{Float64}(undef, n),
-        Vector{Float64}(undef, n), Vector{Float64}(undef, n), false
+        Vector{Float64}(undef, n), Vector{Float64}(undef, n), 0.0, false
     )
 end
 
@@ -88,7 +89,15 @@ end
 end
 
 function chain_refactor!(F::BlockTridiagonalFactor, A)
-    values = nonzeros(A)
+    values, rows = nonzeros(A), rowvals(A)
+    # Reuse the residual scratch to compute the matrix infinity norm once
+    # per numeric update. A later RHS can reuse the same bound.
+    fill!(F.scale, 0.0)
+    @inbounds for k in 1:nnz(A)
+        F.scale[rows[k]] += abs(values[k])
+    end
+    F.norminf = maximum(F.scale)
+    isfinite(F.norminf) || return false
     D = _chain_block(F.slots, values, 2, 1)
     @inbounds for node in eachindex(F.inverse)
         # A singular or poorly scaled Schur block needs the general solver's
@@ -155,22 +164,28 @@ function _chain_residual_ok!(F, A, b)
     copyto!(residual, b)
     scale .= abs.(b)
     rows, values = rowvals(A), nonzeros(A)
+    xmax = 0.0
     @inbounds for j in eachindex(x)
         isfinite(x[j]) || return false
+        xmax = max(xmax, abs(x[j]))
         for k in nzrange(A, j)
             i = rows[k]
             product = values[k] * x[j]
-            residual[i] -= product
+            residual[i] = muladd(-values[k], x[j], residual[i])
             scale[i] += abs(product)
         end
     end
     # Each row has at most 18 products. Allow for roundoff in their accumulation,
     # but refine larger errors from cancellation in the explicit block inverses.
     # Subnormal rows use the smallest normal scale as a floor.
+    # A small componentwise residual can still be amplified by a later
+    # pivot. Also bound the infinity norm relative to ||A||∞ ||x||∞.
+    # Reserve half the 8-epsilon budget for residual accumulation error.
+    norm_bound = 4 * eps(Float64) * max(F.norminf * xmax, floatmin(Float64))
     tolerance = 64 * eps(Float64)
     return all(eachindex(residual)) do i
         @inbounds isfinite(scale[i]) && (
-            abs(residual[i]) <= tolerance * max(scale[i], floatmin(Float64)) ||
+            abs(residual[i]) <= min(norm_bound, tolerance * max(scale[i], floatmin(Float64))) ||
                 _chain_subnormal_ok(F, values, i, residual[i])
         )
     end

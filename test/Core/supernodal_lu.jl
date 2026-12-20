@@ -147,6 +147,28 @@ end
         end
         check_solution(A, x)
     end
+    # A row proportional to the leading row should cancel exactly in
+    # elimination. An explicit inverse can leave a small residual that
+    # is amplified by the subsequent diagonal blocks.
+    for n in (12, 18)
+        A = spdiagm(0 => ones(n))
+        A[1, 4] = 1.5
+        A[4, 1] = 1.25
+        A[4, 4] = 1.8857421875
+        A[5, 11] = 1.0
+        A[10, 1] = 1.5
+        A[10, 4] = 2.25
+        x = ones(n)
+        if n == 12
+            A[10, 10] = 2.0^-25
+            x[10] = 2.0^-20
+        else
+            A[10, 10] = A[16, 16] = 2.0^-22
+            A[11, 17] = 1.0
+            A[16, 10] = -2.0
+        end
+        check_solution(A, x)
+    end
 end
 
 @testset "SupernodalLU subnormal block solutions" begin

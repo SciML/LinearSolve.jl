@@ -150,7 +150,7 @@ end
     # A row proportional to the leading row should cancel exactly in
     # elimination. An explicit inverse can leave a small residual that
     # is amplified by the subsequent diagonal blocks.
-    for n in (12, 18)
+    for (n, coupling) in ((12, 0.0), (18, -2.0), (18, -8.0))
         A = spdiagm(0 => ones(n))
         A[1, 4] = 1.5
         A[4, 1] = 1.25
@@ -165,7 +165,7 @@ end
         else
             A[10, 10] = A[16, 16] = 2.0^-22
             A[11, 17] = 1.0
-            A[16, 10] = -2.0
+            A[16, 10] = coupling
         end
         check_solution(A, x)
     end

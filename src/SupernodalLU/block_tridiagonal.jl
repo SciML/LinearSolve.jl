@@ -159,15 +159,16 @@ function _chain_subnormal_ok(F, values, i, r)
     return abs(r) <= eps(0.0) * weight
 end
 
-function _chain_residual_ok!(F, A, b)
+function _chain_residual_ok!(F, A, b, first_sweep)
     residual, scale, x = F.residual, F.scale, F.trial
     copyto!(residual, b)
     scale .= abs.(b)
     rows, values = rowvals(A), nonzeros(A)
-    xmax = 0.0
+    xmax = bmax = 0.0
     @inbounds for j in eachindex(x)
         isfinite(x[j]) || return false
         xmax = max(xmax, abs(x[j]))
+        first_sweep && (bmax = max(bmax, abs(b[j])))
         for k in nzrange(A, j)
             i = rows[k]
             product = values[k] * x[j]
@@ -175,13 +176,11 @@ function _chain_residual_ok!(F, A, b)
             scale[i] += abs(product)
         end
     end
-    # Each row has at most 18 products. Allow for roundoff in their accumulation,
-    # but refine larger errors from cancellation in the explicit block inverses.
-    # Subnormal rows use the smallest normal scale as a floor.
-    # A small componentwise residual can still be amplified by a later
-    # pivot. Also bound the infinity norm relative to ||A||∞ ||x||∞.
-    # Reserve half the 8-epsilon budget for residual accumulation error.
-    norm_bound = 4 * eps(Float64) * max(F.norminf * xmax, floatmin(Float64))
+    # A bad first sweep can inflate ||x|| and mask its own residual.
+    # Cap the refinement trigger using the original RHS. After refinement
+    # judge backward error relative to the corrected solution.
+    scale_inf = first_sweep ? min(bmax, F.norminf * xmax) : F.norminf * xmax
+    norm_bound = 4 * eps(Float64) * max(scale_inf, floatmin(Float64))
     tolerance = 64 * eps(Float64)
     return all(eachindex(residual)) do i
         @inbounds isfinite(scale[i]) && (
@@ -195,13 +194,13 @@ function chain_solve!(x, F::BlockTridiagonalFactor, A, b)
     length(x) == length(b) == length(F.trial) ||
         throw(DimensionMismatch("right-hand side and solution must match the block factorization size"))
     _chain_sweep!(F.trial, F, b)
-    if !_chain_residual_ok!(F, A, b)
+    if !_chain_residual_ok!(F, A, b, true)
         # Try one correction with the same factors before discarding them. The
         # forward sweep consumes the residual before the backward sweep writes it.
         all(isfinite, F.trial) && all(isfinite, F.residual) || return false
         _chain_sweep!(F.residual, F, F.residual)
         F.trial .+= F.residual
-        _chain_residual_ok!(F, A, b) || return false
+        _chain_residual_ok!(F, A, b, false) || return false
     end
     copyto!(x, F.trial)
     return true

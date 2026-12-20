@@ -163,6 +163,15 @@ function Mooncake.rrule!!(
 
         if sensealg.linsolve === missing && A_fwd !== nothing
             λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
+        elseif sensealg.linsolve === missing && A_orig isa SparseMatrixCSC &&
+                size(A_orig, 1) == size(A_orig, 2) && !fell_back &&
+                (
+                LinearSolve._default_adjoint_uses_forward_factors(alg) ||
+                    LinearSolve._can_reuse_cache_factorization(alg, cache.cacheval)
+            )
+            # A later matrix update can overwrite the factors before this pullback.
+            invprob = LinearProblem(copy(adjoint(A_orig)), ∂u)
+            λ = solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose).u
         elseif sensealg.linsolve === missing &&
                 LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)

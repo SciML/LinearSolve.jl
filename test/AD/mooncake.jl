@@ -134,6 +134,25 @@ end
             @test grads[4] ≈ db
         end
     end
+
+    function first_loss(A, B, C, alg)
+        cache = init(LinearProblem(A, B), alg)
+        first = sum(solve!(cache).u)
+        cache.A = C
+        solve!(cache)
+        return first
+    end
+    @testset "matrix replacement $alg" for alg in (KLUFactorization(), nothing)
+        args = (copy(A), copy(B), 2A, alg)
+        rule = Mooncake.build_rrule(first_loss, args...)
+        value, grads = Mooncake.value_and_pullback!!(rule, 1.0, first_loss, args...)
+        dfirst = hcat(db, db)
+        dmatrix = -dfirst * adjoint(X)
+        @test value ≈ sum(X)
+        @test grads[2].fields.nzval ≈ [dmatrix[rowvals(A)[k], j] for j in axes(A, 2) for k in nzrange(A, j)]
+        @test grads[3] ≈ dfirst
+        @test iszero(grads[4].fields.nzval)
+    end
 end
 
 @testset "OpenBLAS solve! reverse rule" begin

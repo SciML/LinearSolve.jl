@@ -1,5 +1,5 @@
 using ForwardDiff
-using LinearSolve, LinearAlgebra, Test
+using LinearSolve, LinearAlgebra, SparseArrays, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
 using StableRNGs
@@ -50,6 +50,45 @@ db12 = ForwardDiff.gradient(x -> f(eltype(x).(A), x), copy(b1))
 @test value ≈ f_primal
 @test gradient[2] ≈ dA2
 @test gradient[3] ≈ db12
+
+@testset "Sparse solve pullbacks" begin
+    A = spdiagm(0 => fill(4.0, 12))
+    A[4, 10] = 0.5
+    A[10, 4] = -0.25
+    A[1, 4] = 1.0
+    A[1, 4] = 0.0 # This stored zero has a nonzero derivative.
+    b = collect(1.0:12.0)
+    x = Matrix(A) \ b
+    db = adjoint(Matrix(A)) \ ones(12)
+    dA = -db * adjoint(x)
+    stored = [dA[rowvals(A)[k], j] for j in axes(A, 2) for k in nzrange(A, j)]
+
+    once(A, b, alg) = sum(solve(LinearProblem(A, b), alg).u)
+    cached(A, b, alg) = sum(solve!(init(LinearProblem(A, b), alg)).u)
+    function once_override(A, b, alg)
+        sensealg = LinearSolveAdjoint(; linsolve = alg)
+        return sum(solve(LinearProblem(A, b), alg; sensealg).u)
+    end
+    function cached_override(A, b, alg)
+        sensealg = LinearSolveAdjoint(; linsolve = alg)
+        return sum(solve!(init(LinearProblem(A, b), alg; sensealg)).u)
+    end
+
+    for alg in (
+            SupernodalLUFactorization(; ordering = :block_tridiagonal),
+            SupernodalLUFactorization(; ordering = :natural), KLUFactorization(), nothing,
+        )
+        funcs = alg isa SupernodalLUFactorization ?
+            (once, cached, once_override, cached_override) : (once, cached)
+        @testset "$f $alg" for f in funcs
+            rule = Mooncake.build_rrule(f, copy(A), copy(b), alg)
+            val, grad = Mooncake.value_and_pullback!!(rule, 1.0, f, copy(A), copy(b), alg)
+            @test val ≈ sum(x)
+            @test grad[2].fields.nzval ≈ stored
+            @test grad[3] ≈ db
+        end
+    end
+end
 
 @testset "OpenBLAS solve! reverse rule" begin
     A = [3.0 1.0; 1.0 2.0]

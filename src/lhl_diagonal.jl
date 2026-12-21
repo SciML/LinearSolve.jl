@@ -1,9 +1,10 @@
 """
-    LinearSolve.supports_diagonal_mass_matrix(alg::LHLFactorization)
+    LinearSolve.supports_diagonal_mass_matrix(alg::SciMLLinearSolveAlgorithm)
 
 Whether the solver can reuse a reduction for a `WOperator` with a `Diagonal`
-mass matrix, including index-1 systems with algebraic rows.
+mass matrix, including index-1 systems with algebraic rows. Defaults to `false`.
 """
+supports_diagonal_mass_matrix(::SciMLLinearSolveAlgorithm) = false
 supports_diagonal_mass_matrix(::LHLFactorization) = true
 
 struct LHLSchur{T, M}
@@ -16,36 +17,48 @@ struct LHLSchur{T, M}
     rhs_a::Vector{T}
 end
 
-mutable struct LHLDiagonalCache{WS, J, T, M}
+mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     ws::WS
     jac::Union{Nothing, J}
-    mass::Vector{T}
+    mass::D
+    gamma::G
+    effective::M
     schur::Union{Nothing, LHLSchur{T, M}}
-    residual::Vector{T}
-    scaled::Bool
+    scale::Vector{T}
+    μ::T
     assembled::Bool
-    gamma::T
-    pattern::Tuple{Vector{Int}, Vector{Int}}
+    residual::Vector{T}
+    solution::Vector{T}
 end
 
-# The assembled fallback can be complex even for a real Jacobian.
 function _lhl_matrix(J, T)
     if issparsematrixcsc(J)
         csc = make_SparseMatrixCSC(J)
-        return convert(SparseArrays.SparseMatrixCSC{T, eltype(csc.rowval)}, csc)
+        return convert(SparseArrays.SparseMatrixCSC{T, eltype(rowvals(csc))}, csc)
     end
     return convert(Matrix{T}, J)
 end
 
+function _lhl_reduction(S, alg)
+    ws = _lhl_workspace(S, eltype(S), alg)
+    # Sparse analysis already performs the numeric reduction.
+    issparsematrixcsc(S) || _lhl_do_reduce!(ws, S, alg)
+    return ws
+end
+
 function _lhl_diagonal_cache(original, A, u, alg)
-    T = promote_type(eltype(original), eltype(A), eltype(u))
+    m = collect(A.mass_matrix.diag)
+    T = promote_type(eltype(original), eltype(A), eltype(u), eltype(m), typeof(A.gamma))
     J = _lhl_matrix(original, T)
-    ws = _lhl_workspace(J, T, alg)
-    n = size(J, 1)
-    pattern = issparsematrixcsc(J) ? (copy(J.colptr), copy(J.rowval)) : (Int[], Int[])
-    return LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J)}(
-        ws, nothing, zeros(T, n), nothing, zeros(T, n), false, false, zero(T), pattern
+    S, plan, scale, μ, assembled = _lhl_plan(J, m, A.gamma)
+    ws = _lhl_reduction(S, alg)
+    _lhl_load_shift!(ws, -(μ / A.gamma), one(T))
+    c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma)}(
+        ws, original, m, A.gamma, S, plan, scale, μ, assembled,
+        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m))
     )
+    _lhl_claim!(A)
+    return c
 end
 
 # Eliminate Jaa once per Jacobian: xa = Jaa \ rhs_a - (Jaa \ Jad) * xd.
@@ -73,89 +86,104 @@ function _lhl_schur(J, mass)
         ad = convert(typeof(ad), F \ Matrix(ad))
     end
     S = J[d, d] - da * ad
-    _lhl_safe_scaling(mass[d]) || return nothing
-    ldiv!(Diagonal(mass[d]), S)
     plan = LHLSchur{T, typeof(da)}(
         d, a, F, da, ad, zeros(T, length(d)), zeros(T, length(a))
     )
     return S, plan
 end
 
-function _lhl_safe_scaling(m)
-    lo, hi = extrema(abs, m)
-    return lo > sqrt(eps(real(eltype(m)))) * hi && isfinite(inv(lo))
+_lhl_scalar(m) = isempty(m) || all(==(first(m)), m)
+
+function _lhl_cancellation(J, m, γ, T = eltype(J))
+    tol = sqrt(eps(real(T)))
+    for i in eachindex(m)
+        iszero(m[i]) && continue
+        shift = convert(T, m[i]) / γ
+        abs(J[i, i] - shift) <= tol * abs(shift) && return true
+    end
+    return false
+end
+
+function _lhl_assembled(J, m, γ)
+    return convert(typeof(J), J - Diagonal(convert.(eltype(J), m) ./ γ))
+end
+
+function _lhl_plan(J, m, γ)
+    length(m) == size(J, 1) || throw(DimensionMismatch("mass and Jacobian sizes differ"))
+    T = eltype(J)
+    if _lhl_scalar(m)
+        # Sparse LHL retains its input. Own its structure across dropzeros!(J).
+        S = issparsematrixcsc(J) ? copy(J) : J
+        return S, nothing, T[], isempty(m) ? zero(T) : T(first(m)), false
+    end
+    d = filter(!iszero, convert.(T, m))
+    lo, hi = extrema(abs, d)
+    if lo > sqrt(eps(real(T))) * hi && !_lhl_cancellation(J, m, γ)
+        result = length(d) == length(m) ? (copy(J), nothing) : _lhl_schur(J, m)
+        if result !== nothing
+            S, plan = result
+            # Bound every row multiplier by one, including on subsequent RHSs.
+            scale = lo ./ d
+            LinearAlgebra.lmul!(Diagonal(scale), S)
+            values = issparsematrixcsc(S) ? nonzeros(S) : S
+            if all(isfinite, values)
+                return convert(typeof(J), S), plan, scale, T(lo), false
+            end
+        end
+    end
+    return _lhl_assembled(J, m, γ), nothing, T[], zero(T), true
 end
 
 function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     original = _lhl_jacobian(A)
-    m = A.mass_matrix.diag
+    m, γ = A.mass_matrix.diag, A.gamma
     fresh = c.jac !== original || jacobian_stale(A)
-    changed = fresh || c.mass != m
-    nold = c.schur === nothing ? length(m) : length(c.schur.d)
-    if changed
-        J = _lhl_matrix(original, eltype(c.mass))
-        # A scalar or zero diagonal needs only a shift. In particular a
-        # changing scalar diagonal does not invalidate the reduction of J.
-        scalar = isempty(m) || all(==(first(m)), m)
-        fresh |= c.scaled || !scalar || c.assembled
-        copyto!(c.mass, m)
-        c.schur = nothing
-        c.scaled = !scalar
-        c.assembled = false
-        if !scalar && any(iszero, m)
-            result = _lhl_schur(J, c.mass)
-            if result === nothing
-                c.assembled = true
-            else
-                S, c.schur = result
-            end
-        elseif !scalar
-            c.assembled = !_lhl_safe_scaling(c.mass)
-            c.assembled || (S = ldiv!(Diagonal(c.mass), copy(J)))
-        else
-            S = J
-        end
+    changed = c.mass != m
+    fresh || changed || c.gamma != γ || return c.ws
+    T = eltype(c.residual)
+    rebuild = fresh || c.assembled || (changed && (!isempty(c.scale) || length(m) != length(c.mass) || !_lhl_scalar(m)))
+    if !rebuild && !isempty(c.scale)
+        rebuild = _lhl_cancellation(original, m, γ, T)
     end
-    if c.assembled
-        fresh |= c.gamma != A.gamma
-        fresh && (S = _lhl_matrix(original, eltype(c.mass)) - Diagonal(c.mass) / A.gamma)
-    end
-    if fresh
-        # Algebraic partitions and sparse Schur fill can change on refresh.
-        if issparsematrixcsc(S) && (c.pattern[1] != S.colptr || c.pattern[2] != S.rowval)
-            c.pattern = (copy(S.colptr), copy(S.rowval))
-            c.ws = _lhl_workspace(S, eltype(c.residual), alg)
+    # A failed reduction or shift must force fresh analysis on the next solve.
+    invalid = c.jac === nothing
+    c.jac = nothing
+    if rebuild
+        J = _lhl_matrix(original, T)
+        S, plan, scale, μ, assembled = _lhl_plan(J, m, γ)
+        old = c.effective
+        new_pattern = size(S) != size(old) || (
+            issparsematrixcsc(S) &&
+                (getcolptr(S) != getcolptr(old) || rowvals(S) != rowvals(old))
+        )
+        if invalid || new_pattern
+            c.ws = _lhl_reduction(S, alg)
         else
-            if size(S, 1) != nold
-                c.ws = _lhl_workspace(S, eltype(c.residual), alg)
-            end
             _lhl_do_reduce!(c.ws, S, alg)
         end
-        c.jac = original
-        _lhl_claim!(A)
+        c.effective, c.schur, c.scale, c.μ, c.assembled = S, plan, scale, μ, assembled
+    elseif changed
+        c.μ = first(m)
     end
-    c.gamma = A.gamma
-    σ = c.assembled || isempty(m) ? zero(c.gamma) :
-        (c.scaled ? -inv(c.gamma) : -first(m) / c.gamma)
-    if fresh || c.ws.σ != σ
-        _lhl_load_shift!(c.ws, σ, one(σ))
-    end
+    _lhl_load_shift!(c.ws, -(c.μ / γ), one(T))
+    changed && copyto!(c.mass, m)
+    c.gamma = γ
+    c.jac = original
+    _lhl_claim!(A)
     return c.ws
 end
 
 function _lhl_diagonal_ldiv!(x, c)
     s = c.schur
     if s === nothing
-        c.scaled && !c.assembled && ldiv!(Diagonal(c.mass), x)
+        isempty(c.scale) || (x .*= c.scale)
         return lhl_ldiv!(x, c.ws)
     end
     copyto!(s.rhs_a, view(x, s.a))
     ldiv!(s.aa, s.rhs_a)
     copyto!(s.rhs_d, view(x, s.d))
     mul!(s.rhs_d, s.da, s.rhs_a, -1, 1)
-    @inbounds for (k, i) in enumerate(s.d)
-        s.rhs_d[k] /= c.mass[i]
-    end
+    s.rhs_d .*= c.scale
     lhl_ldiv!(s.rhs_d, c.ws)
     mul!(s.rhs_a, s.ad, s.rhs_d, -1, 1)
     copyto!(view(x, s.d), s.rhs_d)
@@ -164,22 +192,63 @@ function _lhl_diagonal_ldiv!(x, c)
 end
 
 function _lhl_solve!(Y::AbstractMatrix, c::LHLDiagonalCache, A, B, refine)
-    for j in axes(Y, 2)
-        _lhl_solve!(view(Y, :, j), c, A, view(B, :, j), refine)
+    for j in axes(B, 2)
+        rc = _lhl_solve!(view(Y, :, j), c, A, view(B, :, j), refine)
+        rc == ReturnCode.Success || return rc
     end
-    return Y
+    return ReturnCode.Success
+end
+
+function _lhl_residual!(r, c, A, x, b)
+    if !isnothing(A.jacvec)
+        mul!(r, A, x)
+    elseif c.assembled
+        mul!(r, c.effective, x, one(eltype(r)), zero(eltype(r)))
+    else
+        mul!(r, _lhl_jacobian(A), x, one(eltype(r)), zero(eltype(r)))
+        if isempty(c.scale)
+            shift = c.μ / c.gamma
+            @. r = b - (r - shift * x)
+        else
+            @. r = b - (r - (c.mass / c.gamma) * x)
+        end
+        return r
+    end
+    @. r = b - r
+    return r
+end
+
+function _lhl_retry!(x, c, b, refine)
+    K = _lhl_assembled(_lhl_matrix(c.jac, eltype(x)), c.mass, c.gamma)
+    s = solve(LinearProblem(K, b), LHLFactorization(; refine))
+    SciMLBase.successful_retcode(s) || return s.retcode
+    copyto!(x, s.u)
+    mul!(c.residual, K, x)
+    c.residual .-= b
+    return _lhl_accurate(c.residual, b) ? ReturnCode.Success : ReturnCode.Failure
+end
+
+function _lhl_accurate(r, b)
+    err = LinearAlgebra.norm(r, Inf)
+    return isfinite(err) && err <= sqrt(eps(real(eltype(r)))) * LinearAlgebra.norm(b, Inf)
 end
 
 function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, refine)
-    _lhl_diagonal_ldiv!(copyto!(y, b), c)
+    x = eltype(y) === eltype(c.residual) ? y : c.solution
+    _lhl_diagonal_ldiv!(copyto!(x, b), c)
     r = c.residual
     for _ in 1:refine
-        mul!(r, A, y)
-        @. r = b - r
+        _lhl_residual!(r, c, A, x, b)
         _lhl_diagonal_ldiv!(r, c)
-        y .+= r
+        x .+= r
     end
-    return y
+    # Roundoff in the Schur complement can hide an exactly singular shift.
+    if !isempty(c.scale) && !_lhl_accurate(_lhl_residual!(r, c, A, x, b), b)
+        rc = _lhl_retry!(x, c, b, refine)
+        rc == ReturnCode.Success || return rc
+    end
+    x === y || copyto!(y, x)
+    return ReturnCode.Success
 end
 
 function _update_gamma!(cache::LinearCache, c::LHLDiagonalCache, A::WOperator)

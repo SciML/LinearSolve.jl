@@ -132,7 +132,7 @@ explicitly:
 ```@example shifted
 J .= randn(n, n) - 20LA.I
 SO.mark_jacobian_updated!(W)          # next solve redoes the O(n³) reduction
-LS.solve!(cache).u ≈ (J - LA.I / 0.01) \ b
+@assert LS.solve!(cache).u ≈ (J - LA.I / W.gamma) \ b
 ```
 
 Forget this and the cache will happily reuse a reduction of the old Jacobian. Swapping in a
@@ -204,24 +204,30 @@ still wants a Krylov method.
 ## Diagonal mass matrices and index-1 DAEs
 
 Choose `LS.LHLFactorization()` explicitly for a `Diagonal` mass matrix. With
-nonzero diagonal entries, the solver divides each row of both the Jacobian and
-the right-hand side by its mass. The reduced matrix is independent of the shift.
+nonzero diagonal entries, let `μ` be the smallest mass magnitude. The solver
+multiplies row `i` of both the Jacobian and the right-hand side by `μ/m[i]`.
+These multipliers have magnitude at most one. A constant diagonal needs only
+a shift of the original Jacobian.
 
 For a zero mass, the corresponding row imposes an algebraic constraint. Write
 `d` for the differential indices and `a` for the algebraic indices. When the
 algebraic block is invertible, eliminate the algebraic unknowns once per Jacobian.
 
 ```math
-S = M_{dd}^{-1}(J_{dd} - J_{da} J_{aa}^{-1} J_{ad})
+S = μ M_{dd}^{-1}(J_{dd} - J_{da} J_{aa}^{-1} J_{ad})
 ```
 
-The solver reduces `S` and shifts it by `-1/γ`. Each solve applies the same
+The solver reduces `S` and shifts it by `-μ/γ`. Each solve applies the same
 elimination to the right-hand side and recovers the algebraic variables.
-Refinement checks the original equations. If elimination is unsafe the solver
+A large residual after Schur elimination triggers a retry on the original
+system, even with refinement disabled. If elimination is unsafe the solver
 uses the assembled matrix and repeats the reduction for every new shift. This
 can cost `O(n³)` per shift for a dense system. Multiple right-hand sides use the
 same reduction one column at a time. Changing the mass diagonal invalidates the scaling.
 Continue to call `SO.mark_jacobian_updated!(W)` after a change to `J` in place.
+When differentiating with respect to the right-hand side with ForwardDiff,
+construct the operator inside the differentiated function with `zero(rhs)`
+as the prototype so its work buffers can hold dual numbers.
 
 ```@example shifted
 M = LA.Diagonal([2.0, 0.0, 3.0])

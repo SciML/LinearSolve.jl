@@ -24,8 +24,9 @@ operator is also what `defaultalg` selects this algorithm for, at sizes where th
 reduction pays.  Automatic selection requires a scalar mass matrix.
 
 An explicit `LHLFactorization()` also accepts a `Diagonal` mass matrix. Nonzero
-rows are scaled by the diagonal. For index-1 systems the algebraic rows are
-eliminated first with a Schur complement. Its factorization and the differential
+rows are scaled by the smallest nonzero mass magnitude divided by their mass.
+For index-1 systems the algebraic rows are eliminated first with a Schur
+complement. Its factorization and the differential
 reduction are reused across shifts. Unsafe scaling or elimination falls back to the assembled
 system. Each new shift then requires a fresh reduction, which costs `O(n³)`
 for a dense matrix. Refinement uses the original, unscaled equations.
@@ -180,7 +181,7 @@ The system matrix as `σI + τJ`. `WOperator` holds `-M/γ + J` with `M = λI`, 
 """
 function _lhl_shift_pair(W::WOperator)
     λ = _lhl_massmatrix_λ(W.mass_matrix)
-    return (-λ / W.gamma, one(eltype(W)))
+    return (-(λ / W.gamma), one(eltype(W)))
 end
 _lhl_shift_pair(A::AbstractMatrix) = (zero(eltype(A)), one(eltype(A)))
 
@@ -188,7 +189,7 @@ _lhl_massmatrix_λ(mm::UniformScaling) = mm.λ
 _lhl_massmatrix_λ(mm::Number) = mm
 function _lhl_massmatrix_λ(mm)
     throw(
-        ArgumentError("LHLFactorization needs a mass matrix that is a multiple of I; got $(typeof(mm)). Reducing a general pencil to Hessenberg–triangular form is not implemented.")
+        ArgumentError(lazy"LHLFactorization requires a scalar multiple of I or a Diagonal mass matrix, got $(typeof(mm)).")
     )
 end
 
@@ -256,8 +257,17 @@ function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
         )
     end
     y = cache.u
-    _lhl_solve!(y, c, A, cache.b, alg.refine)
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
+    b = cache.b
+    size(b, 1) == size(A, 1) || throw(DimensionMismatch("RHS and operator sizes differ"))
+    if axes(y) != axes(b)
+        y = similar(y, axes(b))
+        y isa typeof(cache.u) || throw(DimensionMismatch("cannot resize the solution buffer"))
+        cache.u = y
+    end
+    # Solving one column can overwrite another before it has been read.
+    rhs = Base.mightalias(y, b) ? copy(b) : b
+    retcode = _lhl_solve!(y, c, A, rhs, alg.refine)
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 
 """
@@ -304,7 +314,13 @@ end
 function _lhl_solve!(y, c::LHLCache, A, b, refine)
     copyto!(y, b)
     lhl_ldiv!(y, c.ws)
-    return lhl_refine!(y, A, b, c.ws, refine)
+    if refine > 0 && A isa WOperator && A.mass_matrix isa UniformScaling{<:Unsigned}
+        # WOperator negates the unsigned coefficient before division.
+        J = isnothing(A.jacvec) ? _lhl_jacobian(A) : A.jacvec
+        A = J + c.ws.σ * I
+    end
+    lhl_refine!(y, A, b, c.ws, refine)
+    return ReturnCode.Success
 end
 
 include("lhl_diagonal.jl")

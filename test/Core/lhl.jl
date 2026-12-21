@@ -154,7 +154,10 @@ end
     b = randn(MersenneTwister(16), n)
     # A general mass matrix would need a Hessenberg–triangular reduction of the pencil.
     Wm = WOperator{true}(Tridiagonal(ones(n - 1), ones(n), ones(n - 1)), 0.1, J, zeros(n))
-    @test_throws ArgumentError solve(LinearProblem(Wm, b), LHLFactorization())
+    @test_throws "scalar multiple of I or a Diagonal" solve(LinearProblem(Wm, b), LHLFactorization())
+    @test @inferred LinearSolve.supports_diagonal_mass_matrix(LHLFactorization())
+    @test !(@inferred LinearSolve.supports_diagonal_mass_matrix(LUFactorization()))
+    @test !(@inferred LinearSolve.supports_diagonal_mass_matrix(KrylovJL_GMRES()))
     @test_throws ArgumentError update_gamma!(
         init(LinearProblem(rand(3, 3), rand(3)), LHLFactorization()), 0.1
     )
@@ -663,5 +666,163 @@ SparseArrays.nonzeros(A::LHLWrappedCSC) = nonzeros(A.data)
                 end
             end
         end
+    end
+end
+
+@testset "LHL resizes batches and preserves unread right-hand sides" begin
+    J = [-4.0 1 0; 1 -3 1; 0 2 -5]
+    M = Diagonal([2.0, 0, 3])
+    B = [1.0 4 7; 2 5 8; 3 6 9]
+    for A in (J, sparse(J)), refine in (0, 1)
+        W = WOperator{true}(M, 0.5, A, zeros(3))
+        alg = LHLFactorization(; refine)
+        c = init(LinearProblem(W, B[:, 1:2]), alg)
+        solve!(c)
+        for rhs in (B, B[:, 1:1])
+            c.b = rhs
+            @test solve!(c).u ≈ (J - 2M) \ rhs
+        end
+        buf = reshape(collect(1.0:12.0), 3, 4)
+        rhs = view(buf, :, 1:2)
+        saved = copy(rhs)
+        prob = LinearProblem(W, rhs; u0 = view(buf, :, 2:3))
+        alias = SciMLBase.LinearAliasSpecifier(; alias_b = true)
+        @test (J - 2M) * solve!(init(prob, alg; alias)).u ≈ saved
+        for mass in (I, M)
+            op = WOperator{true}(mass, 0.5, A, zeros(3))
+            b = B[:, 1]
+            c = init(LinearProblem(op, b; u0 = b), alg; alias)
+            @test (J - 2mass) * solve!(c).u ≈ B[:, 1]
+        end
+    end
+end
+
+@testset "LHL mixed precision, promotion and reuse" begin
+    for A in (identity, sparse)
+        J = A(Float32[-4 1 0; 1 -3 1; 0 2 -5])
+        b = Float32[1, 2, 3]
+        M = Diagonal([0.1, 0.0, 0.3])
+        W = WOperator{true}(M, 0.25, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        ws = c.cacheval.ws
+        solve!(c)
+        plan = c.cacheval.schur
+        @test plan !== nothing
+        @test c.cacheval.ws === ws
+        for γ in (0.25, 0.125, 0.25)
+            update_gamma!(c, γ)
+            @test (J - M / γ) * solve!(c).u ≈ b rtol = 4eps(Float32)
+            @test c.cacheval.schur === plan
+        end
+        M.diag[1] = 0.2
+        @test (J - M / W.gamma) * solve!(c).u ≈ b rtol = 4eps(Float32)
+        @test c.cacheval.schur !== plan
+        for v in ([2.0^(-25), 2.0^(-24)], Float32[2, 3] .* eps(Float32))
+            δ = first(v)
+            D = Diagonal(one(δ) .+ v)
+            op = WOperator{true}(D, one(δ), A(Matrix{Float32}(I, 2, 2)), zeros(Float32, 2))
+            @test solve(LinearProblem(op, Float32.(v)), LHLFactorization()).u ≈ -ones(Float32, 2)
+        end
+    end
+end
+
+@testset "LHL mixed precision does not rebuild on a warm shift" begin
+    n = 64
+    J = randn(MersenneTwister(78), Float32, n, n) - n * I
+    b = ones(Float32, n)
+    for m in (repeat([0.1, 0.2], n ÷ 2), [fill(0.1, n - 1); 0.0])
+        W = WOperator{true}(Diagonal(m), 0.25, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        solve!(c)
+        update_gamma!(c, 0.125)
+        solve!(c)
+        @test (@allocated solve!(c)) < sizeof(J)
+    end
+end
+
+@testset "LHL sparse refresh and recovery" begin
+    J = sparse(Float32[0 1 1; 1 -1 0; 1 0 0])
+    M = Diagonal(ones(Float32, 3))
+    b = Float32[1, 1, 3]
+    W = WOperator{true}(M, 0.5, J, zero(b))
+    c = init(LinearProblem(W, b), LHLFactorization())
+    solve!(c)
+    M.diag[3] = 0
+    K = Matrix(J) - M / W.gamma
+    @test K * solve!(c).u ≈ b rtol = 4eps(Float32)
+    LinearSolve.reinit!(c; A = W, b = copy(b))
+    @test K * solve!(c).u ≈ b rtol = 4eps(Float32)
+
+    # A rejected refresh must leave both the cache and the operator stale.
+    push!(M.diag, 0)
+    J[1, 2] = 2
+    mark_jacobian_updated!(W)
+    @test_throws DimensionMismatch solve!(c)
+    @test jacobian_stale(W)
+    @test c.cacheval.jac === nothing
+    pop!(M.diag)
+    @test (J - M / W.gamma) * solve!(c).u ≈ b rtol = 4eps(Float32)
+
+    for drop in (false, true)
+        J = sparse([-3.0 1; 2 -4])
+        M = Diagonal(ones(2))
+        W = WOperator{true}(M, 0.5, J, zeros(2))
+        c = init(LinearProblem(W, ones(2)), LHLFactorization())
+        solve!(c)
+        J[1, 1] = 0
+        drop && dropzeros!(J)
+        mark_jacobian_updated!(W)
+        M.diag[2] = 1.0e-12
+        update_gamma!(c, 0.25)
+        @test (J - M / W.gamma) * solve!(c).u ≈ ones(2)
+    end
+end
+
+@testset "LHL coupled singular shift and recovery" begin
+    for J in ([0.0 -7; 29 7], sparse([0.0 -7; 29 7])), refine in (0, 1)
+        M = Diagonal([29.0, 0])
+        b = ones(2)
+        W = WOperator{true}(M, 0.5, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization(; refine))
+        @test (J - M / W.gamma) * solve!(c).u ≈ b
+        update_gamma!(c, 1.0)
+        @test !SciMLBase.successful_retcode(solve!(c))
+        update_gamma!(c, 0.75)
+        @test (J - M / W.gamma) * solve!(c).u ≈ b
+    end
+end
+
+@testset "LHL bounds row multipliers on the matrix and RHS" begin
+    for T in (Float16, Float32, Float64), form in (identity, sparse), algebraic in (false, true)
+        γ = T === Float16 ? T(2)^(-10) : T(16) / floatmax(T)
+        m = algebraic ? T[γ, 2γ, 0] : T[γ, 2γ]
+        for a in T[1, 64]
+            J = form(diagm(fill(-a, length(m))))
+            b = ones(T, length(m))
+            W = WOperator{true}(Diagonal(m), γ, J, zero(b))
+            c = init(LinearProblem(W, b), LHLFactorization())
+            for value in T[1, 64]
+                c.b = fill(value, length(m))
+                s = solve!(c)
+                @test SciMLBase.successful_retcode(s)
+                @test all(isfinite, s.u)
+                K = Matrix{Float64}(J) - Diagonal(Float64.(m)) / Float64(γ)
+                @test s.u ≈ K \ Float64.(c.b) rtol = 4eps(T)
+            end
+        end
+    end
+end
+
+@testset "LHL unsigned scalar mass" begin
+    J = diagm([-2.0, -3.0])
+    b = [3.0, 4.0]
+    M = Diagonal(UInt8[1, 0])
+    for m in (M, UInt8(1) * I)
+        W = WOperator{true}(m, 1.0, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        K = m === M ? J - Diagonal(Float64.(M.diag)) : J - I
+        @test K * solve!(c).u ≈ b
+        M.diag[2] = 1
+        @test solve!(c).u ≈ -ones(2)
     end
 end

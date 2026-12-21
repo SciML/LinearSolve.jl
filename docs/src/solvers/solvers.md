@@ -62,7 +62,7 @@ A non-square `A` is solved in the least-squares (tall `A`) or minimum-norm
 than a column-pivoted QR, and automatically re-solves with
 `QRFactorization(ColumnNorm())` when the factorization shows that `A` is
 rank-deficient — an unpivoted QR cannot solve a rank-deficient system, and would
-otherwise return either all zeros with `ReturnCode.Failure` or an overflowing
+otherwise return either all zeros with `ReturnCode.Singular` or an overflowing
 solution. The wide case always uses the column-pivoted QR.
 
 If you select an algorithm explicitly, pick one that can handle a rank-deficient
@@ -70,8 +70,13 @@ If you select an algorithm explicitly, pick one that can handle a rank-deficient
 the same rank truncation LAPACK's `xGELSY` and hence `A \ b` uses),
 `SVDFactorization()` (slowest, most robust), or the least-squares Krylov methods
 `KrylovJL_LSMR()` (tall) and `KrylovJL_CRAIGMR()` (wide). An explicitly requested
-`QRFactorization()` reports `ReturnCode.Failure` on an exactly rank-deficient
+`QRFactorization()` reports `ReturnCode.Singular` on an exactly rank-deficient
 matrix rather than falling back.
+
+Use `SciMLBase.successful_retcode(sol)` to decide whether to try another solver.
+Some algorithms now return the more specific `ReturnCode.Singular` for cases
+that previously returned `ReturnCode.Failure`. For example, a failed unpivoted
+QR solve can be retried with `QRFactorization(ColumnNorm())`.
 
 #### Mixed Precision Methods
 
@@ -90,6 +95,10 @@ Available mixed precision solvers:
 
 These methods automatically handle the precision conversion, making them easy drop-in replacements
 when reduced precision is acceptable for the factorization step.
+
+The CPU mixed-precision LU solvers return `ReturnCode.Failure` if the factorization
+breaks down after conversion to a different precision. With pivoting and an input
+already at the factorization precision, a zero pivot returns `ReturnCode.Singular`.
 
 !!! note
     
@@ -137,7 +146,9 @@ automatically use NVIDIA's cuDSS library. Alternatively, `CUSOLVERRFFactorizatio
 provides access to NVIDIA's cusolverRF library. Both offer significant performance
 improvements for sparse systems on CUDA-capable GPUs and are particularly effective
 for large sparse matrices that can benefit from GPU parallelization. `CUDSS` is more
-for `Float32` while `CUSOLVERRFFactorization` is for `Float64`.
+for `Float32` while `CUSOLVERRFFactorization` is for `Float64`. For single CSR systems,
+cuDSS LU enables matching on mostly zero diagonals, checks the residual and
+retries once with fresh matching if the result is nonfinite or inaccurate.
 
 While these sparse factorizations are based on implementations in other languages,
 and therefore constrained to standard number types (`Float64`,  `Float32` and
@@ -241,6 +252,28 @@ DirectLdiv!
 LinearSolveFunction
 LinearSolveAdjoint
 ```
+
+#### Unit-triangular solves with Reactant
+
+Inside `Reactant.@jit`, an explicit `DirectLdiv!()` on a
+`UnitLowerTriangular(A)` or `UnitUpperTriangular(A)` uses XLA's triangular solve.
+Pass the matrix and the vector or matrix right-hand side as dense traced arrays
+with matching `Float32` or `Float64` elements. Materialize transposes and views
+with `copy` inside the compiled function, then wrap the matrix there. This route
+supports the one-shot call with the default solve options and no initial guess.
+
+With Reactant 0.2.289 on Julia 1.12, return the solution array `.u` from the
+compiled function. Use Reactant 0.2.309 to return the full `LinearSolution` or to
+differentiate in forward mode with respect to the right-hand side. The implicit
+unit diagonal makes the matrix nonsingular, so the full solution reports
+`ReturnCode.Success`.
+
+Dense LU and QR requests use the selected LinearSolve implementation through
+Reactant's Julia callback. The callback supports one device on CPU or CUDA and
+requires CUDA.jl on CUDA. The same version guidance applies to the callback's
+return value. With Reactant 0.2.309, the full `LinearSolution` reports
+`ReturnCode.Success` even when the inner solve fails. Differentiation through
+the callback is unsupported.
 
 #### Low-rank updates of a factorized matrix
 
@@ -1175,3 +1208,10 @@ LinearSolvePyAMG.PyAMG
 LinearSolvePyAMG.PyAMG_RugeStuben
 LinearSolvePyAMG.PyAMG_SmoothedAggregation
 ```
+
+## Solver Metadata
+
+With a SciMLBase version that provides `alg_spec` and `LinearAlgSpec`, use
+`SciMLBase.alg_spec(LUFactorization)` for the LU descriptor. `SciMLBase.alg_spec(KrylovJL)`
+returns a tuple of registered variants. Querying a Krylov instance returns its descriptor,
+or `nothing` for an unregistered method.

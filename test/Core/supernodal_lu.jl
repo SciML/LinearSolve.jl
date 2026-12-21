@@ -3,9 +3,196 @@
 # The LinearSolve-level algorithm surface is covered in basictests.jl and
 # resolve.jl; these exercise the solver's own invariants.
 
-using LinearSolve, SparseArrays, LinearAlgebra, Random, Test
+using LinearSolve, SparseArrays, LinearAlgebra, Random, Test, OffsetArrays
+using StableRNGs
 using RecursiveFactorization        # activates the RF/TriangularSolve kernels
 const SNLU = LinearSolve.SupernodalLU
+
+@testset "SupernodalLU block-tridiagonal ordering" begin
+    blocks = 4
+    n = 6 * blocks
+    A = spdiagm(0 => fill(4.0, n))
+    for node in 1:blocks
+        offset = 6 * (node - 1)
+        for component in 1:3
+            A[offset + component, offset + component + 3] = 0.25
+            A[offset + component + 3, offset + component] = -0.5
+            if node < blocks
+                A[offset + component + 3, offset + component + 9] = 0.5
+                A[offset + component + 9, offset + component + 3] = -0.25
+            end
+        end
+    end
+    x = collect(range(-1.0, 1.0; length = n))
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, check_pattern = false)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    cache = init(LinearProblem(A, A * x), alg; assumptions)
+    @test solve!(cache).u ≈ x
+    chain = cache.cacheval.chain
+    @test chain !== nothing
+
+    cache.b = A * (-x)
+    @test solve!(cache).u ≈ -x
+    @test cache.cacheval.chain === chain
+    updated = copy(A)
+    nonzeros(updated) .*= 2.0
+    cache.A = updated
+    cache.b = updated * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === chain
+
+    r, c, v = findnz(updated)
+    moved = findfirst(k -> r[k] == 4 && c[k] == 10, eachindex(r))
+    r[moved] = n
+    off_band = sparse(r, c, v, n, n)
+    @test nnz(off_band) == nnz(updated)
+    @test off_band.colptr == updated.colptr
+    cache.A = off_band
+    cache.b = off_band * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === nothing
+
+    cache.A = A
+    cache.b = A * x
+    @test solve!(cache).u ≈ x
+    chain = cache.cacheval.chain
+    @test chain !== nothing
+    # One residual correction recovers an otherwise useful factorization.
+    chain.inverse[1] *= 1 + sqrt(eps(Float64))
+    cache.b = A * (-x)
+    @test norm(solve!(cache).u + x, Inf) < 1.0e-11
+    @test cache.cacheval.chain === chain
+    @test chain.active
+
+    # Force a finite inaccurate answer on an RHS-only solve. The residual must
+    # reject it, rebuild the stock factorization, and preserve the original RHS.
+    cache.cacheval.chain.inverse[1] = zero(eltype(cache.cacheval.chain.inverse))
+    rhs = A * (-x)
+    saved_rhs = copy(rhs)
+    cache.b = rhs
+    @test solve!(cache).u ≈ -x
+    @test cache.b == saved_rhs
+    @test rhs == saved_rhs
+    @test cache.cacheval.chain === chain
+    @test !chain.active
+    cache.b = A * x
+    @test solve!(cache).u ≈ x
+    @test !chain.active
+
+    # The full matrix is invertible when the first velocity block is zero:
+    # its coupling to the next node permits a pivot across the block boundary.
+    needs_pivot = copy(A)
+    for i in 4:6
+        needs_pivot[i, i] = 0.0
+        needs_pivot[i, i - 3] = 0.0
+    end
+    @test needs_pivot.colptr == A.colptr
+    @test rowvals(needs_pivot) == rowvals(A)
+    cache.A = needs_pivot
+    cache.b = needs_pivot * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === chain
+    @test !chain.active
+
+    cache.A = A
+    cache.b = A * (-x)
+    @test solve!(cache).u ≈ -x
+    @test cache.cacheval.chain === chain
+    @test chain.active
+end
+
+@testset "SupernodalLU block inverse cancellation" begin
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    function check_solution(A, x)
+        b = A * x
+        bound = 8 * eps(Float64) * cond(Matrix(A), Inf) * norm(x, Inf)
+        cache = init(LinearProblem(A, b), alg)
+        for (mat, rhs, expected) in ((A, b, x), (A, -b, -x), (2A, 2b, x))
+            mat === A || (cache.A = mat)
+            cache.b = rhs
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test mat * sol.u ≈ rhs
+            @test norm(sol.u - expected, Inf) <= bound
+            @test sign(sol.u[end - 2]) == sign(expected[end - 2])
+        end
+    end
+    # Cancellation in the first block inverse can leave a large residual in
+    # row 4 or flip the sign of component 10, depending on the coupling.
+    for (m, d, k, h) in ((2.0^24, 1.0, 1.0, -1.0), (1.0, 2.0^-25, 8.0, 1.0))
+        A = spdiagm(0 => ones(12))
+        A[1, 1] = 2.0^-27
+        A[1, 4] = A[5, 11] = 1.0
+        A[4, 1] = A[4, 4] = m
+        A[10, 1] = k
+        A[10, 10] = d
+        x = ones(12)
+        x[4] = h
+        check_solution(A, x)
+    end
+
+    # A small backward error in the first block can be amplified downstream.
+    for n in (12, 18)
+        A = spdiagm(0 => ones(n))
+        A[1, 1] = 2.0^-22
+        A[1, 4] = A[4, 1] = A[5, 11] = A[10, 1] = 1.0
+        x = ones(n)
+        if n == 12
+            A[10, 10] = 2.0^-25
+            x[10] = 2.0^-20
+        else
+            A[10, 10] = A[16, 16] = 2.0^-22
+            A[11, 17] = 1.0
+            A[16, 10] = -2.0
+        end
+        check_solution(A, x)
+    end
+    # A row proportional to the leading row should cancel exactly in
+    # elimination. An explicit inverse can leave a small residual that
+    # is amplified by the subsequent diagonal blocks.
+    for (n, coupling) in ((12, 0.0), (18, -2.0), (18, -8.0))
+        A = spdiagm(0 => ones(n))
+        A[1, 4] = 1.5
+        A[4, 1] = 1.25
+        A[4, 4] = 1.8857421875
+        A[5, 11] = 1.0
+        A[10, 1] = 1.5
+        A[10, 4] = 2.25
+        x = ones(n)
+        if n == 12
+            A[10, 10] = 2.0^-25
+            x[10] = 2.0^-20
+        else
+            A[10, 10] = A[16, 16] = 2.0^-22
+            A[11, 17] = 1.0
+            A[16, 10] = coupling
+        end
+        check_solution(A, x)
+    end
+end
+
+@testset "SupernodalLU subnormal block solutions" begin
+    A = spdiagm(0 => fill(1024.0, 12))
+    A[4, 10] = A[10, 4] = 0.5
+    b = ones(12)
+    # The nearest Float64 to b[1] / 1024 leaves a residual of 511 subnormal
+    # units. Moving one representable step up would leave a residual of -513.
+    b[1] = (2.0^40 + 511) * eps(0.0)
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u[1] == 2.0^30 * eps(0.0)
+    @test b[1] - A[1, 1] * sol.u[1] == 511 * eps(0.0)
+    chain = cache.cacheval.chain
+    @test chain.active
+
+    # A subnormal residual larger than the rounding bound must still fail.
+    chain.inverse[1] = Base.setindex(chain.inverse[1], 0.0, 1, 1)
+    cache.b = -b
+    @test solve!(cache).u[1] == -2.0^30 * eps(0.0)
+    @test !chain.active
+end
 
 Random.seed!(42)
 
@@ -103,6 +290,120 @@ end
     @test SNLU._refine_steps(Fp, :auto) == 3
     bp = randn(size(Ap, 1))
     @test_throws ArgumentError SNLU.solve!(similar(bp), Fp, bp; refine = :bogus)
+end
+
+@testset "refinement never returns a worse answer" begin
+    # The pivot d^2 is replaced by d, so the first correction is about 1/d and raises the
+    # residual. It must be rejected and the unrefined answer returned bit for bit: undoing
+    # it by subtraction loses x[1] to cancellation, and with a large b gives NaN.
+    res(A, b, x) = norm(mul!(copy(b), A, x, -1, 1))
+    for (T, p, huge) in ((Float32, 14, 1.0f32), (Float64, 28, 1.0e300)), s in (1, huge)
+        d, c = T(2)^(-2p), T(2)^(-p)
+        A = sparse(T[d * d 0 c; 0 1 d; c d 1])
+        b = T(s) * T[d, 0, c]
+        F = SNLU.snlu(
+            A; ordering = :natural, matching = false, relax = false, maxsuper = 1,
+            eps_pivot = Float64(d)
+        )
+        x0 = SNLU.solve(F, b; refine = 0)
+        dx = SNLU.solve(F, mul!(copy(b), A, x0, -1, 1); refine = 0)
+        @test SNLU.nperturbed(F) > 0 && !(res(A, b, x0 + dx) <= res(A, b, x0))  # step is worse
+        for refine in (1, 3, :auto)
+            @test SNLU.solve(F, b; refine = refine) == x0
+        end
+    end
+
+    # x0 is finite but the norm of b - A*x0 overflows, so no step can be judged.
+    A = sparse([2.0^-44 -2.0^36; 0 2.0^-48])
+    b = [2.0^972, -2.0^1004]
+    F = SNLU.snlu(
+        A; ordering = :natural, matching = false, relax = false, maxsuper = 1,
+        eps_pivot = 2.0^-20, check = false
+    )
+    x0 = SNLU.solve(F, b; refine = 0)
+    @test all(isfinite, x0) && !isfinite(res(A, b, x0))
+    for refine in (1, 3, :auto)
+        @test SNLU.solve(F, b; refine = refine) == x0
+    end
+
+    # The first step is accepted and the second is worse: the first must be kept.
+    A = sparse([2.0^24 -2.0^8; 1 -16])
+    b = [-2.0^-4, 0]
+    F = SNLU.snlu(
+        A; ordering = :natural, matching = false, relax = false, maxsuper = 1,
+        eps_pivot = 2.0^-20, check = false
+    )
+    x0 = SNLU.solve(F, b; refine = 0)
+    x1 = SNLU.solve(F, b; refine = 1)
+    x2 = x1 + SNLU.solve(F, mul!(copy(b), A, x1, -1, 1); refine = 0)
+    @test SNLU.nperturbed(F) > 0 && res(A, b, x1) < res(A, b, x0) / 2
+    @test !(res(A, b, x2) < res(A, b, x1))
+    @test SNLU.solve(F, b; refine = 3) == x1
+
+    A = spdiagm(0 => [2.0^-100, 1.0])
+    b = [1.0, 0.0]
+    F = SNLU.snlu(A; matching = false, eps_pivot = 2.0^-20)
+    x0 = SNLU.solve(F, b; refine = 0)
+    candidate = x0 + SNLU.solve(F, mul!(copy(b), A, x0, -1, 1); refine = 0)
+    @test candidate != x0
+    @test res(A, b, candidate) == res(A, b, x0)
+    @test SNLU.solve(F, b; refine = 3) == x0
+
+    # Weak random diagonal -> perturbed pivots; refinement still converges.
+    function weakdiag(seed; N = 30)
+        rng = StableRNG(seed)
+        L1 = spdiagm(-1 => -ones(N - 1), 0 => 2 * ones(N), 1 => -ones(N - 1))
+        A0 = kron(sparse(I, N, N), L1) + kron(L1, sparse(I, N, N))
+        n = size(A0, 1)
+        A = A0 - Diagonal(diag(A0)) + Diagonal(10.0 .^ (-6 .* rand(rng, n))) +
+            0.5 * sprandn(rng, n, n, 3 / n)
+        return A, A * randn(rng, n)
+    end
+    relres(A, b, x) = norm(b - A * x) / norm(b)
+
+    A, b = weakdiag(1)
+    F = SNLU.snlu(A; eps_pivot = 1.0e-4, matching = false)
+    @test relres(A, b, SNLU.solve(F, b; refine = 10)) <= 1.0e-14
+
+    function refined_solve_allocations(x, F, b)
+        SNLU.solve!(x, F, b; refine = 3)
+        return @allocated SNLU.solve!(x, F, b; refine = 3)
+    end
+    @test refined_solve_allocations(similar(b), F, b) == 0
+end
+
+@testset "a stalled refinement cannot hide inaccurate rows" begin
+    # Two perturbed pivots leave rows 1 and 2 wrong and refinement makes them worse. The
+    # large b[3], in a row they don't touch, keeps the norm of the residual under the limit.
+    n, d = 1001, 1.0e-8
+    A = spdiagm(0 => [d / 8; d / 8; ones(n - 2)])
+    A[2, 1] = 7d / 8
+    for B in (2.0e6, 3.0e6)
+        b = [1.0; -1.0; B; zeros(n - 3)]
+        x_exact = [8 / d; -64 / d; B; zeros(n - 3)]
+        prob = LinearProblem(A, b)
+        sol = solve(prob, SupernodalLUFactorization())
+        @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+        sol = solve(prob)
+        @test sol.retcode == ReturnCode.Success
+        @test norm(sol.u - x_exact) / norm(x_exact) <= 1.0e-12
+    end
+end
+
+@testset "coupled rows with a rejected refinement" begin
+    n, d, B = 1001, 1.0e-8, 1.85e6
+    A = spdiagm(0 => [d / 8; d / 8; ones(n - 2)])
+    A[2, 1], A[1, 3], A[2, 3] = 7d / 8, 0.25, 0.5
+    b = [B / 4 + 1; B / 2 - 1; B; zeros(n - 3)]
+    x_exact = [8 / d; -64 / d; B; zeros(n - 3)]
+    prob = LinearProblem(A, b)
+    @test solve(prob, SupernodalLUFactorization()).retcode == ReturnCode.APosterioriSafetyFailure
+    cache = init(prob)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test cache.cacheval.fell_back_to_qr
+    # The infinity-norm condition number of A is 74 / d.
+    @test norm(sol.u - x_exact, Inf) / norm(x_exact, Inf) <= 8 * eps(Float64) * (74 / d)
 end
 
 @testset "residual check does not allocate a work vector" begin
@@ -360,6 +661,69 @@ end
     end
 end
 
+@testset "SupernodalLU rejects OffsetArray b and wrong-length cache.b" begin
+    A = poisson2d(10)
+    n = size(A, 1)
+    b = randn(n)
+    alg = SupernodalLUFactorization()
+    @test_throws ArgumentError solve(
+        LinearProblem(A, OffsetArray(copy(b), 0:(n - 1))), alg
+    )
+    cache = init(LinearProblem(copy(A), copy(b)), alg)
+    solve!(cache)
+    cache.b = rand(n - 20)
+    @test_throws DimensionMismatch solve!(cache)
+    cache = init(LinearProblem(copy(A), copy(b)), alg)
+    solve!(cache)
+    cache.b = rand(n + 20)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
+@testset "SupernodalLU validates matrix RHS and in-place ldiv! arguments" begin
+    n = 10
+    F = SNLU.snlu(spdiagm(0 => fill(10.0, n), 1 => ones(n - 1), -1 => ones(n - 1)))
+    Fp = SNLU.snlu(
+        spdiagm(0 => vcat([0.0], fill(10.0, n - 1)), 1 => ones(n - 1), -1 => ones(n - 1));
+        matching = false, relax = false, ordering = :natural
+    )
+    @test F.nperturbed == 0
+    @test Fp.nperturbed > 0
+
+    @testset "nperturbed = $(G.nperturbed)" for G in (F, Fp)
+        for ax in ((1:n, 0:1), (0:(n - 1), 1:2))
+            X = zeros(n, 2)
+            @test_throws ArgumentError SNLU.solve!(X, G, OffsetArray(ones(n, 2), ax...))
+            @test all(iszero, X)
+            B = OffsetArray(ones(n, 2), ax...)
+            @test_throws ArgumentError ldiv!(G, B)
+            @test all(isone, B)
+        end
+        @test_throws ArgumentError SNLU.solve!(
+            OffsetArray(zeros(n, 0), 0:(n - 1), 1:0), G, zeros(n, 0)
+        )
+        @test_throws DimensionMismatch SNLU.solve!(zeros(n - 3, 0), G, zeros(n - 3, 0))
+        @test_throws DimensionMismatch SNLU.solve!(zeros(n, 2), G, zeros(n, 3))
+
+        b = OffsetArray(ones(n), 0:(n - 1))
+        @test_throws ArgumentError ldiv!(G, b)
+        @test all(isone, b)
+        for rhs in (ones(n - 5), ones(n + 5), ones(n - 5, 2), ones(n + 5, 2))
+            fill!(G.btmp, 7.0)
+            @test_throws DimensionMismatch ldiv!(G, rhs)
+            @test all(isone, rhs)
+            @test all(==(7.0), G.btmp)
+        end
+        @test_throws DimensionMismatch ldiv!(G, zeros(n - 5, 0))
+    end
+
+    A = poisson2d(10)
+    cache = init(LinearProblem(A, randn(size(A, 1), 2)), SupernodalLUFactorization())
+    solve!(cache)
+    cache.b = randn(size(A, 1) - 20, 2)
+    @test_throws "size(B) = (80, 2), size(X) = (100, 2)" solve!(cache)
+    @test_throws DimensionMismatch solve!(cache)
+end
+
 # https://github.com/SciML/LinearSolve.jl/issues/1314
 @testset "refactorization refreshes a stale MC64 scaling" begin
     berr(A, x, b) = norm(A * x - b) / (opnorm(Matrix(A), 1) * norm(x) + norm(b))
@@ -402,4 +766,125 @@ end
     # reusing the analysis must not cost accuracy against factorizing A2 outright
     @test berr(A2, reused.u, b) <= 10 * berr(A2, fresh.u, b) + 1.0e-18
     @test berr(A2, reused.u, b) < n * eps(Float64)
+end
+
+@testset "in-place pattern edits of the caller's matrix are not mistaken for reuse" begin
+    # Saddle-point [K B'; B 0]: the factor must not share its recorded pattern with a
+    # matrix the caller later edits in place.
+    k = 12
+    T = spdiagm(-1 => -ones(k - 1), 0 => 2 * ones(k), 1 => -ones(k - 1))
+    K = kron(sparse(I, k, k), T) + kron(T, sparse(I, k, k)) + 0.1 * I
+    n = k * k
+    p = n ÷ 4
+    B = sparse(repeat(1:p, inner = 2), [mod1(4i + d, n) for i in 1:p for d in 0:1], 1.0, p, n)
+    A0 = [K B'; B spzeros(p, p)]
+    b = randn(size(A0, 1))
+    alg = SupernodalLUFactorization()
+    A_small = copy(A0)
+    A_small[1, 2] = 0.0
+    A_small[2, 1] = 0.0
+    dropzeros!(A_small)
+
+    for (edit!, dnnz) in (
+            (A -> (nonzeros(A)[7] = 0.0; dropzeros!(A)), -1),
+            (A -> (A[2, size(A, 2)] = 2.0), 1),
+            # drop one entry and insert another: only the structural comparison sees it
+            (A -> (nonzeros(A)[7] = 0.0; dropzeros!(A); A[2, size(A, 2)] = 2.0), 0),
+            # an in-place copy of a matrix with a smaller stored pattern, as a Newton
+            # matrix refreshed from a Jacobian does
+            (A -> copyto!(A, A_small), -2),
+        )
+        A = copy(A0)
+        cache = init(LinearProblem(A, b), alg)
+        solve!(cache)
+        F = cache.cacheval
+        edit!(A)
+        @test nnz(A) == nnz(A0) + dnnz
+        @test LinearSolve.pattern_changed(F, A)
+        cache.A = A
+        sol = solve!(cache)
+        @test cache.cacheval !== F
+        @test sol.retcode == ReturnCode.Success
+        @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+    end
+
+    # same stored pattern, new values still takes the numeric-only path
+    A = copy(A0)
+    cache = init(LinearProblem(A, b), alg)
+    solve!(cache)
+    F = cache.cacheval
+    nonzeros(A) .*= 1.5
+    @test !LinearSolve.pattern_changed(F, A)
+    cache.A = A
+    sol = solve!(cache)
+    @test cache.cacheval === F
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+
+    # move the last entry of one column of B' to the front of the next: `nnz` and the
+    # row indices are unchanged, only the column starts see it
+    A = copy(A0)
+    cache = init(LinearProblem(A, b), alg)
+    solve!(cache)
+    F = cache.cacheval
+    rows = copy(rowvals(A))
+    A.colptr[n + 2] -= 1
+    @test rowvals(A) == rows && nnz(A) == nnz(A0)
+    @test length(nzrange(A, n + 1)) == 1 && issorted(rowvals(A)[nzrange(A, n + 2)])
+    @test LinearSolve.pattern_changed(F, A)
+    cache.A = A
+    sol = solve!(cache)
+    @test cache.cacheval !== F
+    @test sol.retcode == ReturnCode.Success
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
+end
+
+@testset "in-place broadcast into a sparse W that drops an exactly cancelled entry" begin
+    # What OrdinaryDiffEq's `jacobian2W!` does for a singular mass matrix `M`:
+    # `@. W = muladd(-M, c, J)` rewrites W's arrays in place and drops exact zeros.
+    n = 6
+    J = sparse(Tridiagonal(fill(1.0, n - 1), fill(-2.0, n), fill(1.0, n - 1)))
+    M = sparse(Diagonal([1.0, 1, 1, 1, 0, 0]))
+    b = ones(n)
+    W = copy(J)
+    update_W!(W, c) = (@. W = muladd(-M, c, J); W)
+    update_W!(W, 0.5)
+    cache = init(LinearProblem(W, b), SupernodalLUFactorization())
+    solve!(cache)
+    F = cache.cacheval
+    nnz_before = nnz(W)
+    update_W!(W, -2.0)   # the diagonal entries of the four rows with M[i, i] = 1 cancel exactly
+    @test nnz(W) == nnz_before - 4
+    @test LinearSolve.pattern_changed(F, W)
+    cache.A = W
+    sol = solve!(cache)
+    @test cache.cacheval !== F
+    @test sol.retcode == ReturnCode.Success
+    @test norm(W * sol.u - b) < 1.0e-10 * norm(b)
+end
+
+@testset "pattern check column starts with empty columns" begin
+    pattern(colptr) = SparseMatrixCSC(3, 3, colptr, [1, 3], [1.0, 1.0])
+    F = SNLU.snlu(pattern([1, 2, 2, 3]); check = false)
+    @test !LinearSolve.pattern_changed(F, pattern([1, 2, 2, 3]))
+    @test LinearSolve.pattern_changed(F, pattern([1, 1, 2, 3]))   # into the empty column
+    @test LinearSolve.pattern_changed(F, pattern([1, 2, 3, 3]))
+
+    # emptying the last column in place leaves the row-index buffer untouched, so only
+    # the final column start differs
+    D = sparse(1.0I, 3, 3)
+    F = SNLU.snlu(D)
+    @test !LinearSolve.pattern_changed(F, D)
+    D.colptr[end] -= 1
+    @test nnz(D) == 2 && rowvals(D) == 1:3
+    @test LinearSolve.pattern_changed(F, D)
+end
+
+@testset "unchecked pattern reuse is validated against the supplied matrix" begin
+    # `check_pattern = false` with a different pattern of the same `nnz` factors the wrong
+    # matrix; the residual check on the perturbed factor has to catch that.
+    alg = SupernodalLUFactorization(check_pattern = false, matching = false)
+    cache = init(LinearProblem(sparse([1, 2], [1, 2], [1.0, 1.0e-10]), [1.0, 0.0]), alg)
+    solve!(cache)
+    cache.A = sparse([2, 2], [1, 2], [1.0, 1.0e-10], 2, 2)
+    @test solve!(cache).retcode == ReturnCode.APosterioriSafetyFailure
 end

@@ -219,10 +219,14 @@ S = μ M_{dd}^{-1}(J_{dd} - J_{da} J_{aa}^{-1} J_{ad})
 
 The solver reduces `S` and shifts it by `-μ/γ`. Each solve applies the same
 elimination to the right-hand side and recovers the algebraic variables.
-A large residual after Schur elimination triggers a retry on the original
-system, even with refinement disabled. If elimination is unsafe the solver
-uses the assembled matrix and repeats the reduction for every new shift. This
-can cost `O(n³)` per shift for a dense system. Multiple right-hand sides use the
+When a callback rounds the Jacobian product or the reciprocal of the shift,
+the solver checks the residual against the matrix in working precision.
+With refinement enabled it can apply one more correction using the cached
+factors. If the residual still fails, the solver retries that right-hand
+side on the assembled matrix. The residual check after Schur elimination
+can also trigger this retry with refinement disabled. If elimination is
+unsafe at setup, every new shift requires a fresh reduction. Either a retry
+or a fresh dense reduction can cost `O(n³)`. Multiple right-hand sides use the
 same reduction one column at a time. Changing the mass diagonal invalidates the scaling.
 Continue to call `SO.mark_jacobian_updated!(W)` after a change to `J` in place.
 When differentiating with respect to the right-hand side with ForwardDiff,

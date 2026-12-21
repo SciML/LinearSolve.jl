@@ -859,6 +859,13 @@ end
         @test (J - (2.0 * λ) * I) * solve!(c).u ≈ b
         @test op.calls == 1
     end
+    # The unsigned correction must not add allocations over an ordinary
+    # identity shift with refinement disabled or enabled.
+    for A in (J, sparse(J))
+        W = WOperator{true}(I, 0.5, A, zero(b))
+        U = WOperator{true}(UInt8(1) * I, 0.5, A, zero(b))
+        @test lhl_warm_bytes(W, b, 0) == lhl_warm_bytes(U, b, 1) == lhl_warm_bytes(W, b, 1)
+    end
 end
 
 @testset "LHL checks diagonal callback corrections at working precision" begin
@@ -920,6 +927,28 @@ end
         update_gamma!(c, 0.125)
         solve!(c)
         @test (@allocated solve!(c)) < sizeof(J)
+    end
+end
+
+@testset "LHL reuses diagonal factors with a narrower callback shift" begin
+    n = 64
+    J = randn(MersenneTwister(73), n, n) * (0.01 / sqrt(n)) - 0.01I
+    M = Diagonal(repeat(Float32[1, 2], n ÷ 2))
+    b = ones(n)
+    for refine in (0, 1)
+        W = WOperator{true}(M, 3.0f0, J, zero(b), J)
+        c = init(LinearProblem(W, b), LHLFactorization(; refine))
+        solve!(c)
+        for γ in (3.0f0, 6.0f0, 3.0f0)
+            update_gamma!(c, γ)
+            K = J - M / Float64(γ)
+            for _ in 1:2
+                @test (@allocated solve!(c)) < sizeof(J)
+                s = solve!(c)
+                @test SciMLBase.successful_retcode(s)
+                @test norm(K * s.u - b, Inf) < sqrt(eps(Float64))
+            end
+        end
     end
 end
 

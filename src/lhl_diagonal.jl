@@ -263,12 +263,19 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
         x .+= r
     end
     # Roundoff in the Schur complement can hide an exactly singular shift.
-    check_reduction = !isempty(c.scale)
-    # A callback may round J*x to state precision before subtracting the
-    # shift. Check against the matrix even for a constant diagonal.
-    check_callback = alg.refine > 0 && !c.assembled && !isnothing(A.jacvec)
-    if (check_reduction && !_lhl_accurate(_lhl_residual!(r, c, A, x, b), b)) ||
-            (check_callback && !_lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b))
+    accurate = isempty(c.scale) || _lhl_accurate(_lhl_residual!(r, c, A, x, b), b)
+    # A callback may round either J*x or inv(gamma). Check its correction
+    # against the matrix, including for constant diagonals. A failed
+    # callback check alone is not evidence that the reduction is unsafe.
+    if !c.assembled && !isnothing(A.jacvec) && (alg.refine > 0 || !accurate)
+        accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
+        if !accurate && alg.refine > 0
+            _lhl_diagonal_ldiv!(r, c)
+            x .+= r
+            accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
+        end
+    end
+    if !accurate
         rc = _lhl_retry!(x, c, b, alg)
         rc == ReturnCode.Success || return rc
     end

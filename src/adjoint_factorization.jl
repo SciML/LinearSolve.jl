@@ -295,18 +295,20 @@ end
     _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
 
 The part of the reverse-mode cotangent of `A` that the square-system formula `-lambda xᴴ`
-leaves out, as two pairs `(u, v)` whose outer products `u vᴴ` add up to that term, or
-`nothing` when there is nothing to add. Factored rather than multiplied out so a caller can
-accumulate it into a cotangent it already holds, without another `m` by `n` matrix.
+leaves out, as residual and null-space pairs `(u, v)` with outer products `u vᴴ`. An
+absent pair is `nothing`. The caller accumulates each pair without allocating another
+`m` by `n` matrix.
 
-For a non-square `A` the solve returns `x = A⁺b`. Where the rank of `A` is locally constant,
-its pullback carries two more terms:
+For a minimum-norm solve `x = A⁺b` with locally constant rank, its pullback carries two
+more terms:
 
   - from the residual `r = b - A x`:  `r (A \\ lambda)ᴴ`
   - from the null space of `A`:  `(Aᴴ \\ x) (dx - A \\ (A dx))ᴴ`
 
 A full-rank `A` makes the first zero when `m < n` and the second when `m > n`, but a
-rank-deficient one needs both.
+rank-deficient one needs both. Sparse column-pivoted QR gives a basic solution on its
+selected columns. For fixed pivots the active subproblem has full column rank, so only
+the residual term applies and its solve uses the stored pivot columns.
 
 Both are written as solves with `A` rather than through `AᴴA`/`AAᴴ` so the normal
 equations, and the squared condition number that comes with them, stay out of it. The solves
@@ -321,9 +323,15 @@ _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve) = nothing
 
 function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx, adjoint_solve)
     size(A, 1) == size(A, 2) && return nothing
-    alg = cache.alg
-    if alg isa DefaultLinearSolver && alg.alg === DefaultAlgorithmChoice.KrylovJL_LSMR
-        alg = KrylovJL_LSMR()
+    alg, cacheval = cache.alg, cache.cacheval
+    if alg isa DefaultLinearSolver
+        if cacheval.fell_back_to_qr
+            # The active slot holds the attempted factorization, so refactorize A.
+            alg = nothing
+        else
+            choice = Symbol(alg.alg)
+            alg, cacheval = algchoice_to_alg(choice), getproperty(cacheval, choice)
+        end
     end
     if alg isa KrylovJL
         opts = alg.kwargs
@@ -338,10 +346,30 @@ function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx,
             return nothing
         end
     end
-    return (
-        (b - A * x, _pinv_solve(cache, A, lambda)),
-        (adjoint_solve(x), dx - _pinv_solve(cache, A, A * dx)),
-    )
+    residual = b - A * x
+    residual_term = if iszero(residual)
+        nothing
+    else
+        residual_solve = _pullback_forward_solve(cache, alg, cacheval, A, lambda)
+        if all(isfinite, residual_solve)
+            (residual, residual_solve)
+        else
+            # Move a small residual's scale to the RHS if the unscaled solve overflowed.
+            scale = norm(residual, Inf)
+            if 0 < scale < 1
+                (residual ./ scale, _pullback_forward_solve(cache, alg, cacheval, A, scale * lambda, scale))
+            else
+                (residual, residual_solve)
+            end
+        end
+    end
+    nullspace_term = if alg isa SparseColumnPivotedQRFactorization
+        nothing
+    else
+        null_direction = dx - _pullback_forward_solve(cache, alg, cacheval, A, A * dx)
+        iszero(null_direction) ? nothing : (adjoint_solve(x), null_direction)
+    end
+    return residual_term, nullspace_term
 end
 
 # `A⁺y` through the forward factorization, the counterpart of `_adjoint_factorization_solve`.
@@ -358,15 +386,17 @@ function _pinv_factorization_solve(::_NormalAdjointFactorizationReuse, alg, cach
     return F === nothing ? nothing : F \ (A' * y)
 end
 
-function _pinv_solve(cache, A, y)
-    alg, cacheval = cache.alg, cache.cacheval
+function _pullback_forward_solve(cache, alg, cacheval, A, y, rhs_scale = 1)
     if alg isa AbstractKrylovSubspaceMethod
-        return solve(LinearProblem(A, y), alg; cache.abstol, cache.reltol, cache.verbose).u
-    elseif alg isa DefaultLinearSolver
-        # after a fallback the active slot no longer holds the factorization that was used
-        cacheval.fell_back_to_qr && return A \ y
-        choice = Symbol(alg.alg)
-        alg, cacheval = algchoice_to_alg(choice), getproperty(cacheval, choice)
+        sol = solve(
+            LinearProblem(A, y), alg;
+            abstol = rhs_scale * cache.abstol, cache.reltol, cache.maxiters, cache.verbose
+        )
+        SciMLBase.successful_retcode(sol) ||
+            error("Non-square pullback solve failed with return code $(sol.retcode).")
+        return sol.u
+    elseif alg isa SparseColumnPivotedQRFactorization
+        return _ldiv!(similar(cache.u), cacheval, y)
     end
     reused = alg isa AbstractFactorization ?
         _pinv_factorization_solve(
@@ -410,10 +440,16 @@ function _add_nonsquare_pullback!(
     )
     factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
     factors === nothing && return dA
-    (u1, v1), (u2, v2) = factors
-    ArrayInterface.can_setindex(dA) || return dA + u1 * adjoint(v1) + u2 * adjoint(v2)
-    mul!(dA, u1, adjoint(v1), true, true)
-    return mul!(dA, u2, adjoint(v2), true, true)
+    for pair in factors
+        pair === nothing && continue
+        u, v = pair
+        dA = if ArrayInterface.can_setindex(dA)
+            mul!(dA, u, adjoint(v), true, true)
+        else
+            dA + u * adjoint(v)
+        end
+    end
+    return dA
 end
 
 """

@@ -8,6 +8,192 @@ using StableRNGs
 using RecursiveFactorization        # activates the RF/TriangularSolve kernels
 const SNLU = LinearSolve.SupernodalLU
 
+@testset "SupernodalLU block-tridiagonal ordering" begin
+    blocks = 4
+    n = 6 * blocks
+    A = spdiagm(0 => fill(4.0, n))
+    for node in 1:blocks
+        offset = 6 * (node - 1)
+        for component in 1:3
+            A[offset + component, offset + component + 3] = 0.25
+            A[offset + component + 3, offset + component] = -0.5
+            if node < blocks
+                A[offset + component + 3, offset + component + 9] = 0.5
+                A[offset + component + 9, offset + component + 3] = -0.25
+            end
+        end
+    end
+    x = collect(range(-1.0, 1.0; length = n))
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, check_pattern = false)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    cache = init(LinearProblem(A, A * x), alg; assumptions)
+    @test solve!(cache).u ≈ x
+    chain = cache.cacheval.chain
+    @test chain !== nothing
+
+    cache.b = A * (-x)
+    @test solve!(cache).u ≈ -x
+    @test cache.cacheval.chain === chain
+    updated = copy(A)
+    nonzeros(updated) .*= 2.0
+    cache.A = updated
+    cache.b = updated * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === chain
+
+    r, c, v = findnz(updated)
+    moved = findfirst(k -> r[k] == 4 && c[k] == 10, eachindex(r))
+    r[moved] = n
+    off_band = sparse(r, c, v, n, n)
+    @test nnz(off_band) == nnz(updated)
+    @test off_band.colptr == updated.colptr
+    cache.A = off_band
+    cache.b = off_band * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === nothing
+
+    cache.A = A
+    cache.b = A * x
+    @test solve!(cache).u ≈ x
+    chain = cache.cacheval.chain
+    @test chain !== nothing
+    # One residual correction recovers an otherwise useful factorization.
+    chain.inverse[1] *= 1 + sqrt(eps(Float64))
+    cache.b = A * (-x)
+    @test norm(solve!(cache).u + x, Inf) < 1.0e-11
+    @test cache.cacheval.chain === chain
+    @test chain.active
+
+    # Force a finite inaccurate answer on an RHS-only solve. The residual must
+    # reject it, rebuild the stock factorization, and preserve the original RHS.
+    cache.cacheval.chain.inverse[1] = zero(eltype(cache.cacheval.chain.inverse))
+    rhs = A * (-x)
+    saved_rhs = copy(rhs)
+    cache.b = rhs
+    @test solve!(cache).u ≈ -x
+    @test cache.b == saved_rhs
+    @test rhs == saved_rhs
+    @test cache.cacheval.chain === chain
+    @test !chain.active
+    cache.b = A * x
+    @test solve!(cache).u ≈ x
+    @test !chain.active
+
+    # The full matrix is invertible when the first velocity block is zero:
+    # its coupling to the next node permits a pivot across the block boundary.
+    needs_pivot = copy(A)
+    for i in 4:6
+        needs_pivot[i, i] = 0.0
+        needs_pivot[i, i - 3] = 0.0
+    end
+    @test needs_pivot.colptr == A.colptr
+    @test rowvals(needs_pivot) == rowvals(A)
+    cache.A = needs_pivot
+    cache.b = needs_pivot * x
+    @test solve!(cache).u ≈ x
+    @test cache.cacheval.chain === chain
+    @test !chain.active
+
+    cache.A = A
+    cache.b = A * (-x)
+    @test solve!(cache).u ≈ -x
+    @test cache.cacheval.chain === chain
+    @test chain.active
+end
+
+@testset "SupernodalLU block inverse cancellation" begin
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    function check_solution(A, x)
+        b = A * x
+        bound = 8 * eps(Float64) * cond(Matrix(A), Inf) * norm(x, Inf)
+        cache = init(LinearProblem(A, b), alg)
+        for (mat, rhs, expected) in ((A, b, x), (A, -b, -x), (2A, 2b, x))
+            mat === A || (cache.A = mat)
+            cache.b = rhs
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test mat * sol.u ≈ rhs
+            @test norm(sol.u - expected, Inf) <= bound
+            @test sign(sol.u[end - 2]) == sign(expected[end - 2])
+        end
+    end
+    # Cancellation in the first block inverse can leave a large residual in
+    # row 4 or flip the sign of component 10, depending on the coupling.
+    for (m, d, k, h) in ((2.0^24, 1.0, 1.0, -1.0), (1.0, 2.0^-25, 8.0, 1.0))
+        A = spdiagm(0 => ones(12))
+        A[1, 1] = 2.0^-27
+        A[1, 4] = A[5, 11] = 1.0
+        A[4, 1] = A[4, 4] = m
+        A[10, 1] = k
+        A[10, 10] = d
+        x = ones(12)
+        x[4] = h
+        check_solution(A, x)
+    end
+
+    # A small backward error in the first block can be amplified downstream.
+    for n in (12, 18)
+        A = spdiagm(0 => ones(n))
+        A[1, 1] = 2.0^-22
+        A[1, 4] = A[4, 1] = A[5, 11] = A[10, 1] = 1.0
+        x = ones(n)
+        if n == 12
+            A[10, 10] = 2.0^-25
+            x[10] = 2.0^-20
+        else
+            A[10, 10] = A[16, 16] = 2.0^-22
+            A[11, 17] = 1.0
+            A[16, 10] = -2.0
+        end
+        check_solution(A, x)
+    end
+    # A row proportional to the leading row should cancel exactly in
+    # elimination. An explicit inverse can leave a small residual that
+    # is amplified by the subsequent diagonal blocks.
+    for (n, coupling) in ((12, 0.0), (18, -2.0), (18, -8.0))
+        A = spdiagm(0 => ones(n))
+        A[1, 4] = 1.5
+        A[4, 1] = 1.25
+        A[4, 4] = 1.8857421875
+        A[5, 11] = 1.0
+        A[10, 1] = 1.5
+        A[10, 4] = 2.25
+        x = ones(n)
+        if n == 12
+            A[10, 10] = 2.0^-25
+            x[10] = 2.0^-20
+        else
+            A[10, 10] = A[16, 16] = 2.0^-22
+            A[11, 17] = 1.0
+            A[16, 10] = coupling
+        end
+        check_solution(A, x)
+    end
+end
+
+@testset "SupernodalLU subnormal block solutions" begin
+    A = spdiagm(0 => fill(1024.0, 12))
+    A[4, 10] = A[10, 4] = 0.5
+    b = ones(12)
+    # The nearest Float64 to b[1] / 1024 leaves a residual of 511 subnormal
+    # units. Moving one representable step up would leave a residual of -513.
+    b[1] = (2.0^40 + 511) * eps(0.0)
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    cache = init(LinearProblem(A, b), alg)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u[1] == 2.0^30 * eps(0.0)
+    @test b[1] - A[1, 1] * sol.u[1] == 511 * eps(0.0)
+    chain = cache.cacheval.chain
+    @test chain.active
+
+    # A subnormal residual larger than the rounding bound must still fail.
+    chain.inverse[1] = Base.setindex(chain.inverse[1], 0.0, 1, 1)
+    cache.b = -b
+    @test solve!(cache).u[1] == -2.0^30 * eps(0.0)
+    @test !chain.active
+end
+
 Random.seed!(42)
 
 function poisson2d(k)

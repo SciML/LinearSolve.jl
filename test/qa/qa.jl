@@ -141,7 +141,7 @@ linearsolve_internal_accesses = (
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
     :__is_extension_loaded, :__nonstructural_zeros, :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
     :_default_adjoint_uses_forward_factors,
@@ -167,6 +167,7 @@ linearsolve_internal_accesses = (
     Symbol("_panel_upper_trsm!"), Symbol("_unit_lower_solve!"),
     Symbol("_upper_solve!"), :nperturbed, :snlu, Symbol("snlu!"),
     Symbol("solve!"),
+    :chain_plan, :chain_pattern_matches, Symbol("chain_refactor!"), Symbol("chain_solve!"),
 )
 
 # Non-public names of stdlib / backend packages accessed with a qualified path,

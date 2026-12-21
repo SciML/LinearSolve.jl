@@ -2310,8 +2310,19 @@ RecursiveFactorization/TriangularSolve automatically.
   - `check_pattern`: check whether the sparsity pattern changed before
     reusing the analysis. Defaults to `true`.
   - `ordering`: fill-reducing ordering, `:amd` (default), `:nd`
-    (pure-Julia nested dissection — best for large 3D meshes), or
-    `:natural`.
+    (pure-Julia nested dissection — best for large 3D meshes), `:natural`, or
+    `:block_tridiagonal`. The last option tries block elimination on Float64 CSC
+    matrices with consecutive six-variable nodes and diagonal leading 3×3 blocks.
+    It checks the stored pattern when the matrix is replaced and the backward
+    error after each solve, refining once when needed. Unsuitable layouts, rejected
+    block pivots, and failed residual checks use ordinary supernodal LU with
+    natural ordering. A numeric failure keeps the pattern plan so the next matrix
+    update can try block elimination again. This mode works with the full stored
+    pattern when using `NonstructuralZeros.None`.
+    For nearly singular systems a small backward error can still leave
+    individual solution components with the wrong sign.
+    Explicit matching, threading, a custom dense solver, or non-vector right-hand
+    sides select the ordinary supernodal path.
   - `matching`: maximum-weight matching + scaling preprocessing, `:auto`
     (default — enabled when the diagonal is structurally weak), `true`, or
     `false`.

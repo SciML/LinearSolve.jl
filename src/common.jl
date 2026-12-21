@@ -1051,7 +1051,10 @@ end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     alg = cache.alg
+    b = cache.b
     if cache.isfresh
+        # The forward setup solve writes cache.u before the adjoint uses b.
+        Base.mightalias(cache.u, b) && (b = copy(b))
         setup = solve!(cache, alg, args...; kwargs...)
         if cache.isfresh && !SciMLBase.successful_retcode(setup.retcode) &&
                 (
@@ -1061,10 +1064,10 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
             return setup
         end
     end
-    u, retcode = _adjoint_solve_result(cache, cache.b)
+    u, retcode = _adjoint_solve_result(cache, b)
     copyto!(cache.u, u)
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, cache; retcode
+        alg, cache.u, nothing, nothing; retcode
     )
 end
 

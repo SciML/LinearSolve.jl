@@ -94,7 +94,9 @@ end
 
 _lhl_scalar(m) = isempty(m) || all(==(first(m)), m)
 
-function _lhl_cancellation(J, m, γ, T = eltype(J))
+_lhl_cancellation(J, m, γ) = _lhl_cancellation(J, m, γ, eltype(J))
+
+function _lhl_cancellation(J, m, γ, ::Type{T}) where {T}
     tol = sqrt(eps(real(T)))
     for i in eachindex(m)
         iszero(m[i]) && continue

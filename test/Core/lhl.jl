@@ -972,6 +972,25 @@ end
     end
 end
 
+function lhl_shift_sum(c, γ)
+    update_gamma!(c, γ)
+    return sum(solve!(c).u)
+end
+
+@testset "LHL constant CSC shift and solve avoid per-row allocations" begin
+    n = 4096
+    J = spdiagm(-1 => ones(n - 1), 0 => fill(-5.0, n), 1 => ones(n - 1))
+    M = Diagonal(ones(n))
+    b = ones(n)
+    W = WOperator{true}(M, 2.0, J, zero(b))
+    c = init(LinearProblem(W, b), LHLFactorization())
+    lhl_shift_sum(c, 3.0)
+    lhl_shift_sum(c, 4.0)
+    @test (@allocated lhl_shift_sum(c, 5.0)) < sizeof(b)
+    @test (J - M / 5.0) * c.u ≈ b
+    @test !c.cacheval.assembled
+end
+
 @testset "LHL owns and reuses the scalar CSC pattern" begin
     J = sparse([-3.0 1; 2 -4])
     W = WOperator{true}(Diagonal(ones(2)), 0.5, J, zeros(2))

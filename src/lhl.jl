@@ -27,8 +27,10 @@ An explicit `LHLFactorization()` also accepts a `Diagonal` mass matrix. Nonzero
 rows are scaled by the smallest nonzero mass magnitude divided by their mass.
 For index-1 systems the algebraic rows are eliminated first with a Schur
 complement. Its factorization and the differential
-reduction are reused across shifts. Unsafe scaling or elimination falls back to the assembled
-system. Each new shift then requires a fresh reduction, which costs `O(n³)`
+reduction are reused across shifts. The solver assembles the system if scaling or elimination
+is unsafe, or if a shift nearly cancels a Jacobian diagonal entry. Cancellation can
+also occur with a constant `Diagonal` mass matrix.
+Each such shift requires a fresh reduction, which costs `O(n³)`
 for a dense matrix. Refinement uses the original, unscaled equations.
 
 Handed an ordinary matrix `A`, it solves `Ax = b` as `Z H⁻¹ Z⁻¹ b`; that works, but it is

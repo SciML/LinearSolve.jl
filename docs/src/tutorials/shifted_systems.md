@@ -206,8 +206,11 @@ still wants a Krylov method.
 Choose `LS.LHLFactorization()` explicitly for a `Diagonal` mass matrix. With
 nonzero diagonal entries, let `μ` be the smallest mass magnitude. The solver
 multiplies row `i` of both the Jacobian and the right-hand side by `μ/m[i]`.
-These multipliers have magnitude at most one. A constant diagonal needs only
-a shift of the original Jacobian.
+These multipliers have magnitude at most one. A constant diagonal normally
+needs only a shift of the original Jacobian. If a Jacobian diagonal entry
+nearly cancels the shift, the solver assembles and reduces the shifted
+matrix to preserve accuracy. This can cost `O(n³)` for a dense matrix.
+A subsequent safe shift can use the split form again.
 
 For a zero mass, the corresponding row imposes an algebraic constraint. Write
 `d` for the differential indices and `a` for the algebraic indices. When the

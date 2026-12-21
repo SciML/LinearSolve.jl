@@ -242,7 +242,7 @@ end
             A32_sing = sparse(Float32[1 1; 1 1])
             b32_sing = Float32[1, 2]
             @test solve(LinearProblem(A32_sing, b32_sing), KLUFactorization()).retcode ===
-                ReturnCode.Infeasible
+                ReturnCode.Singular
 
             A_bf = sparse(BigFloat.(sprand(rng, 10, 10, 0.3) + 10I))
             b_bf = rand(rng, BigFloat, 10)
@@ -437,11 +437,11 @@ end
         cache.A = X
         @test X * solve!(cache) ≈ b1
 
-        # numerically singular systems surface as Infeasible, not NaN Success
+        # numerically singular systems surface as Singular, not NaN Success
         Z = spzeros(4, 4)
         Z[1, 1] = 1.0
         zsol = solve(LinearProblem(Z, ones(4)), SupernodalLUFactorization())
-        @test zsol.retcode == ReturnCode.Infeasible
+        @test zsol.retcode == ReturnCode.Singular
     end
 
     @testset "Sparspak Factorization (Float64)" begin
@@ -1631,10 +1631,19 @@ end
     bc = rand(ComplexF64, size(Ac, 1))
     @test solve(LinearProblem(Ac, copy(bc)), LUFactorization()).u ≈ Matrix(Ac) \ bc
 
-    # A singular block reports failure rather than crashing.
+    # A singular block reports Singular rather than crashing.
     Asing = BlockDiagonal([zeros(3, 3), rand(3, 3) + 3I])
     sol_sing = solve(LinearProblem(Asing, rand(6)), LUFactorization())
-    @test sol_sing.retcode === ReturnCode.Failure
+    @test sol_sing.retcode === ReturnCode.Singular
+
+    Aperm = BlockDiagonal([[0.0 1.0; 1.0 0.0], [1.0 0.0; 0.0 1.0]])
+    prob = LinearProblem(Aperm, [1.0, 2.0, 3.0, 4.0])
+    @test solve(
+        prob, LUFactorization(; pivot = NoPivot()); alias = LinearAliasSpecifier(alias_A = false)
+    ).retcode === ReturnCode.Failure
+    sol_perm = solve(prob, LUFactorization())
+    @test sol_perm.retcode === ReturnCode.Success
+    @test sol_perm.u == [2.0, 1.0, 3.0, 4.0]
 
     # Rectangular blocks do not decompose into independent square subsystems,
     # so they keep the generic dense representation.

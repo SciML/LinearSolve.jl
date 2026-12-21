@@ -800,6 +800,7 @@ usemetal(x) = false
 const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
 error_no_cudss_lu(A) = nothing
 cudss_loaded(A) = false
+cudss_lu_instance(A) = nothing
 is_cusparse(A) = false
 is_cusparse_csr(A) = false
 

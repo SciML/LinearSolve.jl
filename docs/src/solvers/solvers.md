@@ -127,7 +127,9 @@ automatically use NVIDIA's cuDSS library. Alternatively, `CUSOLVERRFFactorizatio
 provides access to NVIDIA's cusolverRF library. Both offer significant performance
 improvements for sparse systems on CUDA-capable GPUs and are particularly effective
 for large sparse matrices that can benefit from GPU parallelization. `CUDSS` is more
-for `Float32` while `CUSOLVERRFFactorization` is for `Float64`.
+for `Float32` while `CUSOLVERRFFactorization` is for `Float64`. For single CSR systems,
+cuDSS LU enables matching on mostly zero diagonals, checks the residual and
+retries once with fresh matching if the result is nonfinite or inaccurate.
 
 While these sparse factorizations are based on implementations in other languages,
 and therefore constrained to standard number types (`Float64`,  `Float32` and

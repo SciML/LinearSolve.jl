@@ -606,6 +606,11 @@ sol_default_meta = LinearSolve._check_residual_safety(
 @test sol_default_meta.iters == 0
 @test sol_default_meta.resid === nothing
 
+# A nonfinite residual must not pass the comparison with the tolerance.
+@test LinearSolve._check_residual_safety(
+    cache_meta, cache_meta.alg, A_nearsing, fill(NaN, n)
+).retcode === ReturnCode.APosterioriSafetyFailure
+
 # Default LUFactorization() on near-singular matrix → ReturnCode.Success (no check)
 sol_lu_default = solve(
     LinearProblem(copy(A_nearsing), copy(b_nearsing)),

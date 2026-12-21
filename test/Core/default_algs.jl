@@ -88,11 +88,11 @@ solve(prob)
 A = spzeros(2, 2)
 # test that solving a singular problem doesn't error
 prob = LinearProblem(A, ones(2))
-@test solve(prob, UMFPACKFactorization()).retcode == ReturnCode.Infeasible
-@test solve(prob, KLUFactorization()).retcode == ReturnCode.Infeasible
-@test solve(prob, PureKLUFactorization()).retcode == ReturnCode.Infeasible
+@test solve(prob, UMFPACKFactorization()).retcode == ReturnCode.Singular
+@test solve(prob, KLUFactorization()).retcode == ReturnCode.Singular
+@test solve(prob, PureKLUFactorization()).retcode == ReturnCode.Singular
 # Column-pivoted sparse QR is rank-revealing: it returns a least-squares
-# solution (Success) rather than Infeasible on a singular system.
+# solution (Success) rather than Singular on a singular system.
 @test SciMLBase.successful_retcode(solve(prob, SparseColumnPivotedQRFactorization()).retcode)
 
 # Non-square sparse QR mirrors the KLU/UMFPACK structure split: less-structured
@@ -122,15 +122,19 @@ let As = sparse([1.0 0.0; 0.0 0.0]), bs = [1.0, 0.0]
     @test all(isfinite, sols.u)
 end
 
-# Singular matrix with an *explicit stored zero* pivot: KLU/PureKLU report
-# `KLU_OK` but produce a non-finite solution. The finiteness guard must surface
-# that as `Infeasible` rather than a silent `Success` with NaNs.
+# Both KLU backends detect singular factors even with an explicit stored zero.
 let A_ez = sparse([1, 2], [1, 2], [1.0, 0.0], 2, 2), b_ez = ones(2)
     klu_sol = solve(LinearProblem(A_ez, b_ez), KLUFactorization())
-    @test klu_sol.retcode == ReturnCode.Infeasible
+    @test klu_sol.retcode == ReturnCode.Singular
     @test !any(isnan, klu_sol.u)  # not a silent NaN Success
     @test solve(LinearProblem(A_ez, b_ez), PureKLUFactorization()).retcode ==
-        ReturnCode.Infeasible
+        ReturnCode.Singular
+end
+
+let A = sparse([1.0 0.0; 0.0 2.0]), b = [NaN, 1.0]
+    for alg in (KLUFactorization(), PureKLUFactorization())
+        @test solve(LinearProblem(A, b), alg).retcode == ReturnCode.Failure
+    end
 end
 
 # Generic (non-BLAS) element types such as BigFloat use the pure-Julia PureKLU as
@@ -391,7 +395,7 @@ sol = solve(
         LinearSolve.DefaultAlgorithmChoice.LUFactorization; safetyfallback = false
     )
 )
-@test sol.retcode === ReturnCode.Failure
+@test sol.retcode === ReturnCode.Singular
 @test sol.u == zeros(4)
 
 sol = solve(prob)
@@ -688,11 +692,11 @@ end
 # solver retries with sparse column-pivoted QR (SPQR).
 let
     # 1) Structurally singular small sparse matrix: direct KLU returns
-    # Infeasible; default solver falls back and returns Success.
+    # Singular; default solver falls back and returns Success.
     A_singular = spzeros(3, 3)
     b_singular = ones(3)
     @test solve(LinearProblem(A_singular, b_singular), KLUFactorization()).retcode ===
-        ReturnCode.Infeasible
+        ReturnCode.Singular
     sol = solve(LinearProblem(A_singular, b_singular))
     @test sol.retcode === ReturnCode.Success
     @test all(iszero, sol.u)  # least-squares solution of A = 0
@@ -708,12 +712,12 @@ let
     b_c = ComplexF64[1.0, 1.0]
     @test solve(LinearProblem(A_c, b_c)).retcode === ReturnCode.Success
 
-    # 4) safetyfallback = false ⇒ no fallback; LU's Infeasible propagates.
+    # 4) safetyfallback = false ⇒ no fallback; LU's Singular propagates.
     alg_nofallback = LinearSolve.DefaultLinearSolver(
         LinearSolve.DefaultAlgorithmChoice.KLUFactorization; safetyfallback = false
     )
     @test solve(LinearProblem(spzeros(3, 3), ones(3)), alg_nofallback).retcode ===
-        ReturnCode.Infeasible
+        ReturnCode.Singular
 
     # 5) Reuse path: after fallback, changing only b should reuse the cached QR.
     cache_sp = init(LinearProblem(spzeros(4, 4), ones(4)))
@@ -749,7 +753,7 @@ end
 # `KLUFactorization(; reuse_symbolic = false)` on a singular matrix used to
 # throw `LinearAlgebra.SingularException` because the `reuse_symbolic = false`
 # branch in `solve!(::LinearCache, ::KLUFactorization)` called `KLU.klu(A)`
-# without `check = false`. It now returns `ReturnCode.Infeasible` like the
+# without `check = false`. It now returns `ReturnCode.Singular` like the
 # `reuse_symbolic = true` branch.
 let
     Is = [1, 2, 4, 1, 5, 7, 9]
@@ -761,9 +765,9 @@ let
     ]
     A_991 = sparse(Is, Js, Vs, 10, 10)
     pr_991 = LinearProblem(A_991, rand(10))
-    @test solve(pr_991, KLUFactorization()).retcode === ReturnCode.Infeasible
+    @test solve(pr_991, KLUFactorization()).retcode === ReturnCode.Singular
     @test solve(pr_991, KLUFactorization(; reuse_symbolic = false)).retcode ===
-        ReturnCode.Infeasible
+        ReturnCode.Singular
     # Default solver path: should fall back to SPQR and succeed.
     @test solve(pr_991).retcode === ReturnCode.Success
 end
@@ -992,7 +996,7 @@ end
     A = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
     b = [1.0, 1.0, 1.0]
     @test solve(LinearProblem(copy(A), copy(b)), LUFactorization()).retcode ==
-        ReturnCode.Failure
+        ReturnCode.Singular
     sol = solve(LinearProblem(copy(A), copy(b)), QRFactorization(ColumnNorm()))
     @test sol.retcode == ReturnCode.Success
     @test Matrix(A) * sol.u ≈ b
@@ -1039,6 +1043,104 @@ end
     end
 end
 
+@testset "QR fallback survives a cache update that leaves A alone" begin
+    reinit! = LinearSolve.SciMLBase.reinit!
+    # rank deficient; the in-place LU "succeeds" and the residual check triggers the fallback
+    S = [1.0 2 3 4; 1 2 3 4; 2 1 5 3; 7 1 1 2]
+    S2 = [2.0 1 0 1; 2 1 0 1; 1 3 1 0; 0 1 4 1]
+    N = S + 3I
+    b = S * [1.0, 2, 3, 4]
+    b2 = S * [4.0, 3, 2, 1]
+    solves(cache, A, rhs) = solve!(cache).u ≈ pinv(A) * rhs
+    function fallen_back()
+        cache = init(LinearProblem(copy(S), copy(b), 1.0))
+        @test solves(cache, S, b)
+        @test cache.cacheval.fell_back_to_qr
+        return cache
+    end
+
+    for (update!, rhs) in (
+            (c -> (c.b = copy(b2)), b2),
+            (c -> reinit!(c; b = copy(b2)), b2),
+            (c -> reinit!(c; p = 2.0), b),
+            (c -> reinit!(c; u = zeros(4)), b),
+            (c -> reinit!(c), b),
+        )
+        cache = fallen_back()
+        update!(cache)
+        @test solves(cache, S, rhs)
+        @test cache.cacheval.fell_back_to_qr
+        @test solve!(cache; adjoint = true).u ≈ pinv(S') * rhs
+    end
+
+    set_A!(c, A) = (c.A = copy(A))
+    reinit_A!(c, A) = reinit!(c; A = copy(A))
+    set_b!(c, rhs) = (c.b = copy(rhs))
+    reinit_b!(c, rhs) = reinit!(c; b = copy(rhs))
+    function edit_A!(c, A)
+        c.A .= A
+        return c.isfresh = true # documented alternative to `cache.A = cache.A`
+    end
+    for (new_A!, new_b!) in ((set_A!, set_b!), (reinit_A!, reinit_b!), (edit_A!, set_b!))
+        for (A, singular) in ((N, false), (S2, true))
+            cache = fallen_back()
+            new_A!(cache, A)
+            @test solves(cache, A, b)
+            @test cache.cacheval.fell_back_to_qr == singular
+            new_b!(cache, b2)
+            @test solves(cache, A, b2)
+        end
+    end
+
+    # sparse LU leaves A alone, so only the refactorization was wasted here
+    As = sparse([1.0 0 0; 0 1 0; 0 0 0])
+    cache = init(LinearProblem(As, [1.0, 2, 0]))
+    solve!(cache)
+    @test cache.cacheval.fell_back_to_qr
+    reinit!(cache; b = [3.0, 4, 0])
+    @test cache.cacheval.fell_back_to_qr
+    @test solve!(cache).u ≈ [3.0, 4, 0]
+end
+
+@testset "sparse QR fallback is reused from the slot it filled" begin
+    # Dropping the stored zeros changes which sparse QR the structure heuristic picks.
+    n = 1024
+    A = spdiagm(0 => [1.0; zeros(n - 1)])
+    x = [1.0; zeros(n - 1)]
+    b = [1.0; 1.0; zeros(n - 2)]
+    assumptions = OperatorAssumptions(
+        true; nonstructural_zeros = LinearSolve.NonstructuralZeros.Present
+    )
+    for new_b! in (
+            (c, rhs) -> (c.b = rhs), (c, rhs) -> LinearSolve.SciMLBase.reinit!(c; b = rhs),
+        )
+        cache = init(LinearProblem(A, copy(b)); assumptions)
+        @test solve!(cache).u ≈ x
+        @test cache.cacheval.fell_back_to_qr
+        new_b!(cache, 2b)
+        @test solve!(cache).u ≈ 2x
+        @test solve!(cache; adjoint = true).u ≈ 2x
+    end
+end
+
+@testset "reinit! with p rebuilds preconditioners from precs" begin
+    reinit! = LinearSolve.SciMLBase.reinit!
+    built = Float64[]
+    precs = (A, p) -> (push!(built, p); (Diagonal(fill(p, size(A, 1))), I))
+    A = [4.0 1; 1 3]
+    cache = init(LinearProblem(A, [1.0, 2], 1.0), KrylovJL_GMRES(; precs))
+    solve!(cache)
+    reinit!(cache; b = [2.0, 1])
+    solve!(cache)
+    @test built == [1.0]
+    reinit!(cache; p = 2.0)
+    @test solve!(cache).u ≈ A \ [2.0, 1]
+    @test built == [1.0, 2.0]
+    reinit!(cache; p = 3.0, reuse_precs = true)
+    solve!(cache)
+    @test built == [1.0, 2.0]
+end
+
 @testset "__setfield! only writes fields that can hold the value" begin
     alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
     cacheval = init(LinearProblem([4.0 1.0; 1.0 3.0], [6.0, 7.0]), alg).cacheval
@@ -1055,4 +1157,26 @@ end
         hasfield(typeof(cacheval), name) &&
             typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
     end
+end
+
+@testset "default sparse LU survives in-place pattern changes of a saddle-point matrix" begin
+    # Large enough that the default picks the supernodal LU (n > 1000).
+    k = 30
+    T = spdiagm(-1 => -ones(k - 1), 0 => 2 * ones(k), 1 => -ones(k - 1))
+    K = kron(sparse(I, k, k), T) + kron(T, sparse(I, k, k)) + 0.1 * I
+    n = k * k
+    p = n ÷ 4
+    B = sparse(repeat(1:p, inner = 2), [mod1(4i + d, n) for i in 1:p for d in 0:1], 1.0, p, n)
+    A = [K B'; B spzeros(p, p)]
+    b = randn(size(A, 1))
+    cache = init(LinearProblem(A, b))
+    solve!(cache)
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.SupernodalLUFactorization
+    @test size(cache.cacheval.SupernodalLUFactorization) == size(A)
+    nonzeros(A)[7] = 0.0
+    dropzeros!(A)
+    cache.A = A
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
 end

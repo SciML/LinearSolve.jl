@@ -218,7 +218,9 @@ S = M_{dd}^{-1}(J_{dd} - J_{da} J_{aa}^{-1} J_{ad})
 The solver reduces `S` and shifts it by `-1/γ`. Each solve applies the same
 elimination to the right-hand side and recovers the algebraic variables.
 Refinement checks the original equations. If elimination is unsafe the solver
-uses the assembled matrix. Changing the mass diagonal invalidates the scaling.
+uses the assembled matrix and repeats the reduction for every new shift. This
+can cost `O(n³)` per shift for a dense system. Multiple right-hand sides use the
+same reduction one column at a time. Changing the mass diagonal invalidates the scaling.
 Continue to call `SO.mark_jacobian_updated!(W)` after a change to `J` in place.
 
 ```@example shifted

@@ -8,7 +8,7 @@ with partial pivoting — the *LHL factorization*, see
     J = Z H Z⁻¹,   Z = D·P·L
 
 with `L` unit lower triangular (multipliers bounded by 1), `P` a permutation and `D` the
-balancing diagonal, and then solve
+balancing diagonal. For scalar mass matrices `M = λI`, solve
 
     (J - M/γ) x = b   as   x = Z (H - M/γ)⁻¹ Z⁻¹ b.
 
@@ -26,8 +26,9 @@ reduction pays.  Automatic selection requires a scalar mass matrix.
 An explicit `LHLFactorization()` also accepts a `Diagonal` mass matrix. Nonzero
 rows are scaled by the diagonal. For index-1 systems the algebraic rows are
 eliminated first with a Schur complement. Its factorization and the differential
-reduction are reused across shifts. A singular algebraic block falls back to the
-assembled system. Refinement uses the original, unscaled equations.
+reduction are reused across shifts. Unsafe scaling or elimination falls back to the assembled
+system. Each new shift then requires a fresh reduction, which costs `O(n³)`
+for a dense matrix. Refinement uses the original, unscaled equations.
 
 Handed an ordinary matrix `A`, it solves `Ax = b` as `Z H⁻¹ Z⁻¹ b`; that works, but it is
 strictly worse than an LU and the algorithm has no reason to be chosen.
@@ -265,10 +266,10 @@ end
 Set the `gamma` of the cache's `WOperator` — making its system matrix `J - M/γ` — and make
 the cached factorization current for it again.
 
-With [`LHLFactorization`](@ref) this is the cheap path the algorithm exists for: `O(n²)`,
-re-using the reduction of `J`.  With any other algorithm that can consume a `WOperator` it
-simply invalidates the factorization, so the next `solve!` rebuilds from scratch — correct,
-just not cheap.  Callers may therefore use it without checking which algorithm is in play.
+With [`LHLFactorization`](@ref), reusing the dense reduction of `J` or the scaled
+or Schur-reduced matrix costs `O(n²)` per shift. The assembled fallback repeats
+the reduction and can cost `O(n³)`. For other algorithms the next `solve!`
+rebuilds the factorization.
 
 Changing the *contents* of `J` is a separate event; announce it with
 `SciMLOperators.mark_jacobian_updated!`.

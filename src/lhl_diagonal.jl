@@ -31,7 +31,8 @@ end
 # The assembled fallback can be complex even for a real Jacobian.
 function _lhl_matrix(J, T)
     if issparsematrixcsc(J)
-        return convert(SparseArrays.SparseMatrixCSC{T, eltype(J.rowval)}, J)
+        csc = make_SparseMatrixCSC(J)
+        return convert(SparseArrays.SparseMatrixCSC{T, eltype(csc.rowval)}, csc)
     end
     return convert(Matrix{T}, J)
 end
@@ -64,8 +65,18 @@ function _lhl_schur(J, mass)
         minimum(abs, F.diag) > tol || return nothing
         ldiv!(F, ad)
     else
-        F = lu!(Matrix(aa); check = false)
-        issuccess(F) && minimum(abs, LinearAlgebra.diag(F.U)) > tol || return nothing
+        # Unit pivots alone cannot exclude large inverse growth. Estimate
+        # 1 / norm(inv(aa), Inf) using the existing factors.
+        A = Matrix(aa)
+        anorm = LinearAlgebra.opnorm(A, Inf)
+        F = lu!(A; check = false)
+        issuccess(F) || return nothing
+        strength = if T <: LinearAlgebra.BlasFloat
+            anorm * LAPACK.gecon!('I', F.factors, anorm)
+        else
+            inv(LinearAlgebra.opnorm(inv(F), Inf))
+        end
+        strength > tol || return nothing
         ad = convert(typeof(ad), F \ Matrix(ad))
     end
     S = J[d, d] - da * ad
@@ -159,7 +170,14 @@ function _lhl_diagonal_ldiv!(x, c)
     return x
 end
 
-function _lhl_solve!(y, c::LHLDiagonalCache, A, b, refine)
+function _lhl_solve!(Y::AbstractMatrix, c::LHLDiagonalCache, A, B, refine)
+    for j in axes(Y, 2)
+        _lhl_solve!(view(Y, :, j), c, A, view(B, :, j), refine)
+    end
+    return Y
+end
+
+function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, refine)
     _lhl_diagonal_ldiv!(copyto!(y, b), c)
     r = c.residual
     for _ in 1:refine

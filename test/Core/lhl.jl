@@ -618,3 +618,50 @@ end
         @test solve!(cache).u ≈ (A - M / W.gamma) \ b
     end
 end
+
+struct LHLWrappedCSC{T, I} <: SparseArrays.AbstractSparseMatrixCSC{T, I}
+    data::SparseMatrixCSC{T, I}
+end
+
+Base.size(A::LHLWrappedCSC) = size(A.data)
+SparseArrays.getcolptr(A::LHLWrappedCSC) = SparseArrays.getcolptr(A.data)
+SparseArrays.rowvals(A::LHLWrappedCSC) = rowvals(A.data)
+SparseArrays.nonzeros(A::LHLWrappedCSC) = nonzeros(A.data)
+
+@testset "diagonal mass stability and multiple right-hand sides" begin
+    @testset "algebraic inverse growth with unit pivots" begin
+        n = 70
+        D = Matrix{Float64}(I, n, n)
+        U = diagm(0 => ones(n), 1 => fill(3.0, n - 1))
+        M = Diagonal([ones(n); zeros(n)])
+        b = randn(MersenneTwister(100), 2n)
+        J = [D D; D U]
+        for A in (J, sparse(J))
+            W = WOperator{true}(M, 1.0, A, zero(b))
+            c = init(LinearProblem(W, b), LHLFactorization())
+            for γ in (1.0, 0.9)
+                update_gamma!(c, γ)
+                x = solve!(c).u
+                @test c.cacheval.assembled
+                @test (J - M / γ) * x ≈ b
+                @test x ≈ (J - M / γ) \ b
+            end
+        end
+    end
+
+    J = [-4.0 1 0; 1 -3 1; 0 1 -5]
+    B = [1.0 4; 2 5; 3 6]
+    for A in (J, sparse(J), LHLWrappedCSC(sparse(J))), refine in (0, 1)
+        @testset "matrix right-hand sides, $(typeof(A)), refinement $refine" begin
+            for m in (0.0, 1.0)
+                M = Diagonal([2.0, m, 3])
+                W = WOperator{true}(M, 1.0, A, zeros(3))
+                c = init(LinearProblem(W, B), LHLFactorization(; refine))
+                for γ in (1.0, 0.25)
+                    update_gamma!(c, γ)
+                    @test solve!(c).u ≈ (J - M / γ) \ B
+                end
+            end
+        end
+    end
+end

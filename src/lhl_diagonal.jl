@@ -210,21 +210,24 @@ end
 
 function _lhl_residual!(r, c, A, x, b)
     if !isnothing(A.jacvec)
-        mul!(r, A, x)
+        # WOperator applies the mass with inv(gamma) at gamma's precision.
+        # Take just the Jacobian action and subtract the promoted shift below.
+        jx = _lhl_jacvec!(r, A.jacvec, x)
     elseif c.assembled
         mul!(r, c.effective, x, one(eltype(r)), zero(eltype(r)))
+        @. r = b - r
+        return r
     else
         mul!(r, _lhl_jacobian(A), x, one(eltype(r)), zero(eltype(r)))
-        if isempty(c.scale)
-            shift = c.μ / c.gamma
-            @. r = b - (r - shift * x)
-        else
-            T = eltype(r)
-            @. r = b - (r - (T(c.mass) / c.gamma) * x)
-        end
-        return r
+        jx = r
     end
-    @. r = b - r
+    if isempty(c.scale) && !c.assembled
+        shift = c.μ / c.gamma
+        @. r = b - (jx - shift * x)
+    else
+        T = eltype(r)
+        @. r = b - (jx - (T(c.mass) / c.gamma) * x)
+    end
     return r
 end
 

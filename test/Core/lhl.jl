@@ -735,13 +735,36 @@ end
 @testset "LHL promoted forward and adjoint shifts" begin
     m = Float32[1, 2]
     b = ones(2)
-    for form in (identity, sparse), refine in (0, 1), δ in (1.0e-8, 0.5)
+    for form in (identity, sparse), refine in (0, 1), δ in (5.0e-9, 1.0e-8, 0.5), callback in (false, true)
         J = form(diagm(Float64.(m) / 3 .+ δ))
-        W = WOperator{true}(Diagonal(m), 3.0f0, J, zero(b))
+        W = WOperator{true}(Diagonal(m), 3.0f0, J, zero(b), callback ? J : nothing)
         c = init(LinearProblem(W, b), LHLFactorization(; refine))
         K = BigFloat.(Matrix(J)) - Diagonal(BigFloat.(m)) / 3
         @test K * solve!(c).u ≈ b rtol = sqrt(eps(Float64))
         @test K' * solve!(c; adjoint = true).u ≈ b rtol = sqrt(eps(Float64))
+    end
+end
+
+mutable struct LHLStateProduct
+    calls::Int
+end
+
+function LinearAlgebra.mul!(r::Vector{T}, op::LHLStateProduct, x::Vector{T}) where {T}
+    op.calls += 1
+    @. r = -2 * x
+    return r
+end
+
+@testset "LHL keeps the WOperator state prototype for jacvec" begin
+    b = ones(32)
+    # Sparse LHL requires the factorization to hold the RHS precision.
+    for J in (diagm(fill(-2.0f0, 32)), spdiagm(fill(-2.0, 32))), default in (true, false), mass in (I, UInt8(1) * I, UInt8(0) * I)
+        op = LHLStateProduct(0)
+        W = WOperator{true}(mass, 0.5, J, zero(b), op)
+        p = LinearProblem(W, b)
+        s = default ? solve(p) : solve(p, LHLFactorization())
+        @test s.u == -b / (2 + 2 * Int(mass.λ))
+        @test op.calls == 1
     end
 end
 

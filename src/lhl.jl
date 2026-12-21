@@ -312,22 +312,32 @@ struct LHLShiftedProduct{J, T}
     σ::T
 end
 
+# A product can require matching input and output types, even when the
+# factorization's residual has a different precision or container.
+function _lhl_jacvec!(r, jac, x)
+    dest = typeof(r) === typeof(x) ? r : similar(x)
+    mul!(dest, jac, x)
+    return dest
+end
+
 function LinearAlgebra.mul!(r::AbstractVector, op::LHLShiftedProduct, x::AbstractVector)
     if op.jac isa Matrix
         mul!(r, op.jac, x, one(eltype(r)), zero(eltype(r)))
+        jx = r
     else
-        mul!(r, op.jac, x)
+        jx = _lhl_jacvec!(r, op.jac, x)
     end
-    @. r += op.σ * x
+    @. r = jx + op.σ * x
     return r
 end
 
 _lhl_refine_operator(A, ws) = A
-function _lhl_refine_operator(A::WOperator, ws)
-    # Apply the promoted shift, including when the mass is unsigned and
-    # a custom Jacobian product supports only three-argument mul!.
-    J = isnothing(A.jacvec) ? _lhl_jacobian(A) : A.jacvec
-    return LHLShiftedProduct(J, ws.σ)
+@inline function _lhl_refine_operator(A::WOperator, ws)
+    isnothing(A.jacvec) && return LHLShiftedProduct(_lhl_jacobian(A), ws.σ)
+    # Keep WOperator's state prototype for custom products, except when
+    # it would negate an unsigned coefficient before division.
+    A.mass_matrix isa UniformScaling{<:Unsigned} || return A
+    return LHLShiftedProduct(A.jacvec, ws.σ)
 end
 
 @inline function _lhl_solve!(y, c::LHLCache, A, b, alg)

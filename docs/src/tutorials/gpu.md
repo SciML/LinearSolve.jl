@@ -139,16 +139,22 @@ sol = LS.solve(prob, LS.LUFactorization())
     
     For now, CUDSS only supports CuSparseMatrixCSR type matrices.
 
-cuDSS's default analysis can return a NaN solution while reporting success when most
-of the diagonal of `A` is zero, as in a saddle-point or DAE Jacobian whose equations are
-not ordered like its unknowns. `LUFactorization` (and the default solver, which uses it
-here) therefore turns on cuDSS's matching when more than 10% of the diagonal entries
-are zero or missing. It also checks every solution and never returns a non-finite one as
-`Success`. A non-finite solution is recomputed once from a fresh analysis with matching
-of the current values, even if matching was already on, since its scalings depend on
-the values it was computed from. If the matrix is a uniform batch, or the recomputed
-solution is still not finite, the solve returns `ReturnCode.Failure`. Check
-`sol.retcode` before using `sol.u`.
+A saddle-point or DAE Jacobian can have a mostly zero diagonal when the equations
+and unknowns are ordered differently. On a single CSR system, `LUFactorization` and
+the default cuDSS solver count missing or zero diagonal entries on the GPU. They
+enable matching during analysis when more than 10% of the diagonal is zero or missing.
+
+Replacing values in the same CSR pattern can make an earlier analysis produce
+an inaccurate solution even when all entries of the solution are finite. The solver
+checks the residual against `abstol + reltol * norm(b)` on each solve. This costs a
+sparse matrix-vector product and norm reductions. If the solution is nonfinite or
+the residual check fails, the solver retries once with a fresh matched analysis
+of the current matrix. It keeps the new factors for subsequent right-hand sides.
+
+Check `sol.retcode` before using `sol.u`. A second nonfinite solution gives
+`ReturnCode.Failure`, and a failed residual check gives
+`ReturnCode.APosterioriSafetyFailure`. Uniform batches retain their usual cuDSS
+analysis and do not use the single-system retry.
 
 For high-performance sparse LU factorization on GPUs, you can also use CUSOLVERRF.jl:
 

@@ -60,11 +60,12 @@ function _copy_A_for_safety(cache::LinearCache)
 end
 
 """
-    _check_residual_safety(cache::LinearCache, alg, A_original, y; iters = 0, resid = nothing)
+    _check_residual_safety(cache::LinearCache, alg, A_original, y; iters = 0, resid = nothing, b = cache.b)
 
 Post-solve residual check for LU algorithms with `residualsafety=true`.
 Computes `‖A*y - b‖` and returns an `APosterioriSafetyFailure` solution if it
-exceeds `abstol + reltol * ‖b‖`. Returns `nothing` if the residual is acceptable.
+is nonfinite or exceeds `abstol + reltol * ‖b‖`. Returns `nothing` if the residual is
+acceptable. Pass the original `b` if the solution can overwrite the right-hand side.
 
 Iterative callers can pass their backend's convergence metadata through `iters`
 and `resid` so a failing check still reports it. The defaults keep the failure
@@ -76,9 +77,8 @@ When inside `DefaultLinearSolver`, uses the pre-allocated `residual_buf` from
 `DefaultLinearSolverInit` (non-allocating). For standalone use, allocates a buffer.
 """
 function _check_residual_safety(
-        cache::LinearCache, alg, A_original, y; iters::Int = 0, resid = nothing
+        cache::LinearCache, alg, A_original, y; iters::Int = 0, resid = nothing, b = cache.b
     )
-    b = cache.b
     if cache.alg isa DefaultLinearSolver
         buf = cache.cacheval.residual_buf
         if size(buf) != size(b)
@@ -94,7 +94,7 @@ function _check_residual_safety(
     res_norm = norm(buf)
     b_norm = norm(b)
     tol = cache.abstol + cache.reltol * b_norm
-    if res_norm > tol
+    if !isfinite(res_norm) || res_norm > tol
         @SciMLMessage(cache.verbose, :residual_safety) do
             # Only `String`s are interpolated, so `--trim=safe` can compile the message.
             return "Residual safety check failed: ‖A*x - b‖ = $(string(res_norm)), tol = $(string(tol)) (abstol = $(string(cache.abstol)), reltol = $(string(cache.reltol)), ‖b‖ = $(string(b_norm)), ratio = $(string(res_norm / tol)))"
@@ -740,13 +740,6 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
-# cuDSS can report a successful factorization and still solve to NaN. When the solution
-# is not finite, `_retry_lu!` refactors `A` more robustly, solves into `cache.u` and
-# returns `true`, or returns `false` when it has nothing more robust to try.
-_retry_lu!(cache, F, A) = false
-
-# A factorization that reuses nothing from the cache. The CUDSS extension makes it pick
-# matching the way `init` does, rather than take cuDSS's unmatched default.
 _lu_from_scratch(A) = lu(A, check = false)
 
 _checks_lu_pattern(alg) = false
@@ -875,17 +868,27 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     end
 
     F = @get_cacheval(cache, :LUFactorization)
-    y = _smart_lu_ldiv!(cache.u, F, cache.b)
-
-    if !_solution_allfinite(y) && !(_retry_lu!(cache, F, A) && _solution_allfinite(y))
+    result = _solve_lu!(cache, alg, A, F, A_original, check_safety)
+    if result.retcode === ReturnCode.Failure
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+    end
+    return result
+end
+
+function _solve_lu!(cache, alg, A, F, A_original, check_safety)
+    return _solve_lu_once!(cache, alg, F, A_original, cache.b, check_safety)
+end
+
+function _solve_lu_once!(cache, alg, F, A_original, b, check_safety)
+    y = _smart_lu_ldiv!(cache.u, F, b)
+    if !_solution_allfinite(y)
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
         )
     end
 
     if check_safety
-        failed = _check_residual_safety(cache, alg, A_original, y)
+        failed = _check_residual_safety(cache, alg, A_original, y; b)
         failed !== nothing && return failed
     end
 

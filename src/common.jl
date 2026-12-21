@@ -1049,6 +1049,17 @@ solution is written into `cache.u` as usual.
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
+function _batch_buffer!(cache, src)
+    u = cache.u
+    if u isa AbstractMatrix && src isa AbstractMatrix && axes(u) != axes(src)
+        dest = similar(u, axes(src))
+        dest isa typeof(u) || throw(DimensionMismatch("cannot resize the solution buffer"))
+        cache.u = dest
+        return dest
+    end
+    return u
+end
+
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     alg = cache.alg
     b = cache.b
@@ -1065,7 +1076,7 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
         end
     end
     u, retcode = _adjoint_solve_result(cache, b)
-    copyto!(cache.u, u)
+    copyto!(_batch_buffer!(cache, u), u)
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing; retcode
     )

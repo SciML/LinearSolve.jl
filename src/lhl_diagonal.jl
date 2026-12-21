@@ -110,9 +110,7 @@ end
 
 function _lhl_same_pattern(S, old)
     S === old && return true
-    size(S) == size(old) || return false
-    issparsematrixcsc(S) || return true
-    return getcolptr(S) == getcolptr(old) && rowvals(S) == rowvals(old)
+    return issparsematrixcsc(S) ? _same_structure(S, old) : size(S) == size(old)
 end
 
 function _lhl_plan(J, m, γ, old = nothing)
@@ -202,9 +200,9 @@ function _lhl_diagonal_ldiv!(x, c)
     return x
 end
 
-function _lhl_solve!(Y::AbstractMatrix, c::LHLDiagonalCache, A, B, refine)
+function _lhl_solve!(Y::AbstractMatrix, c::LHLDiagonalCache, A, B, alg)
     for j in axes(B, 2)
-        rc = _lhl_solve!(view(Y, :, j), c, A, view(B, :, j), refine)
+        rc = _lhl_solve!(view(Y, :, j), c, A, view(B, :, j), alg)
         rc == ReturnCode.Success || return rc
     end
     return ReturnCode.Success
@@ -221,7 +219,8 @@ function _lhl_residual!(r, c, A, x, b)
             shift = c.μ / c.gamma
             @. r = b - (r - shift * x)
         else
-            @. r = b - (r - (c.mass / c.gamma) * x)
+            T = eltype(r)
+            @. r = b - (r - (T(c.mass) / c.gamma) * x)
         end
         return r
     end
@@ -229,9 +228,10 @@ function _lhl_residual!(r, c, A, x, b)
     return r
 end
 
-function _lhl_retry!(x, c, b, refine)
+function _lhl_retry!(x, c, b, alg)
     K = _lhl_assembled(_lhl_matrix(c.jac, eltype(x)), c.mass, c.gamma)
-    s = solve(LinearProblem(K, b), LHLFactorization(; refine))
+    rhs = convert(Vector{eltype(x)}, b)
+    s = solve(LinearProblem(K, rhs), alg)
     SciMLBase.successful_retcode(s) || return s.retcode
     copyto!(x, s.u)
     mul!(c.residual, K, x)
@@ -244,18 +244,18 @@ function _lhl_accurate(r, b)
     return isfinite(err) && err <= sqrt(eps(real(eltype(r)))) * LinearAlgebra.norm(b, Inf)
 end
 
-function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, refine)
+function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
     x = eltype(y) === eltype(c.residual) ? y : c.solution
     _lhl_diagonal_ldiv!(copyto!(x, b), c)
     r = c.residual
-    for _ in 1:refine
+    for _ in 1:alg.refine
         _lhl_residual!(r, c, A, x, b)
         _lhl_diagonal_ldiv!(r, c)
         x .+= r
     end
     # Roundoff in the Schur complement can hide an exactly singular shift.
     if !isempty(c.scale) && !_lhl_accurate(_lhl_residual!(r, c, A, x, b), b)
-        rc = _lhl_retry!(x, c, b, refine)
+        rc = _lhl_retry!(x, c, b, alg)
         rc == ReturnCode.Success || return rc
     end
     x === y || copyto!(y, x)

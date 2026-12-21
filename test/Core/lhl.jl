@@ -682,6 +682,12 @@ end
             c.b = rhs
             @test solve!(c).u ≈ (J - 2M) \ rhs
         end
+        for rhs in (B, B[:, 1:1])
+            c.b = rhs
+            y = solve!(c; adjoint = true).u
+            @test axes(y) == axes(rhs)
+            @test (J - 2M)' * y ≈ rhs
+        end
         buf = reshape(collect(1.0:12.0), 3, 4)
         rhs = view(buf, :, 1:2)
         saved = copy(rhs)
@@ -726,6 +732,66 @@ end
     end
 end
 
+@testset "LHL promoted forward and adjoint shifts" begin
+    m = Float32[1, 2]
+    b = ones(2)
+    for form in (identity, sparse), refine in (0, 1), δ in (1.0e-8, 0.5)
+        J = form(diagm(Float64.(m) / 3 .+ δ))
+        W = WOperator{true}(Diagonal(m), 3.0f0, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization(; refine))
+        K = BigFloat.(Matrix(J)) - Diagonal(BigFloat.(m)) / 3
+        @test K * solve!(c).u ≈ b rtol = sqrt(eps(Float64))
+        @test K' * solve!(c; adjoint = true).u ≈ b rtol = sqrt(eps(Float64))
+    end
+end
+
+mutable struct LHLProductOnly
+    J::Matrix{Float64}
+    calls::Int
+end
+
+function LinearAlgebra.mul!(r::AbstractVector, op::LHLProductOnly, x::AbstractVector)
+    op.calls += 1
+    return mul!(r, op.J, x)
+end
+
+function lhl_warm_bytes(W, b, refine)
+    c = init(LinearProblem(W, b), LHLFactorization(; refine))
+    sum(solve!(c).u)
+    return @allocated sum(solve!(c).u)
+end
+
+@testset "LHL scalar refinement with a product-only Jacobian" begin
+    J = [-4.0 1 0; 1 -3 1; 0 2 -5]
+    b = ones(3)
+    for λ in UInt8[0, 1]
+        op = LHLProductOnly(J, 0)
+        W = WOperator{true}(λ * I, 0.5, J, zero(b), op)
+        c = init(LinearProblem(W, b), LHLFactorization())
+        @test (J - (2.0 * λ) * I) * solve!(c).u ≈ b
+        @test op.calls == 1
+    end
+    for A in (J, sparse(J))
+        W = WOperator{true}(I, 0.5, A, zero(b))
+        @test lhl_warm_bytes(W, b, 1) == lhl_warm_bytes(W, b, 0)
+    end
+end
+
+@testset "LHL checks mixed precision before rounding the output" begin
+    for form in (identity, sparse), refine in (0, 1)
+        J = form([-4.0 1 0; 1 -3 1; 0 2 -5])
+        M = Diagonal(Float32[2, 0, 3])
+        b = Float32[1, 2, 3]
+        W = WOperator{true}(M, 0.3f0, J, zero(b))
+        alg = LHLFactorization(; refine, balance = false, thread = false)
+        c = init(LinearProblem(W, b), alg)
+        sol = solve!(c)
+        K = Matrix(J) - Diagonal(Float64.(M.diag)) / Float64(W.gamma)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ K \ Float64.(b) rtol = 4eps(Float32)
+    end
+end
+
 @testset "LHL mixed precision does not rebuild on a warm shift" begin
     n = 64
     J = randn(MersenneTwister(78), Float32, n, n) - n * I
@@ -753,6 +819,17 @@ end
     @test (J - 2I) * solve!(c).u ≈ b
     @test c.cacheval.effective === owned
     @test owned == J
+
+    A = sparse([-3.0 0 0; 1 -4 0; 0 0 -5])
+    op = WOperator{true}(Diagonal(ones(3)), 0.5, A, zeros(3))
+    cache = init(LinearProblem(op, ones(3)), LHLFactorization())
+    old = cache.cacheval.ws
+    A[2, 1] = 0
+    dropzeros!(A)
+    A[3, 1] = 2
+    mark_jacobian_updated!(op)
+    @test (A - 2I) * solve!(cache).u ≈ ones(3)
+    @test cache.cacheval.ws !== old
 end
 
 @testset "LHL sparse refresh and recovery" begin
@@ -798,7 +875,8 @@ end
         M = Diagonal([29.0, 0])
         b = ones(2)
         W = WOperator{true}(M, 0.5, J, zero(b))
-        c = init(LinearProblem(W, b), LHLFactorization(; refine))
+        alg = LHLFactorization(; refine, balance = false, thread = false)
+        c = init(LinearProblem(W, b), alg)
         @test (J - M / W.gamma) * solve!(c).u ≈ b
         update_gamma!(c, 1.0)
         @test !SciMLBase.successful_retcode(solve!(c))

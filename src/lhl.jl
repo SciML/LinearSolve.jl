@@ -239,7 +239,7 @@ function _lhl_sync!(c::LHLCache, A, alg::LHLFactorization, isfresh::Bool)
     return ws
 end
 
-function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
+@inline function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
     A = cache.A
     (A isa AbstractMatrix || A isa WOperator) || throw(
         ArgumentError("LHLFactorization requires a matrix or a WOperator, got $(typeof(A))")
@@ -256,17 +256,13 @@ function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
             alg, cache.u, nothing, nothing; retcode
         )
     end
-    y = cache.u
     b = cache.b
     size(b, 1) == size(A, 1) || throw(DimensionMismatch("RHS and operator sizes differ"))
-    if axes(y) != axes(b)
-        y = similar(y, axes(b))
-        y isa typeof(cache.u) || throw(DimensionMismatch("cannot resize the solution buffer"))
-        cache.u = y
-    end
+    y = _batch_buffer!(cache, b)
+    axes(y) == axes(b) || throw(DimensionMismatch("solution and RHS axes differ"))
     # Solving one column can overwrite another before it has been read.
     rhs = Base.mightalias(y, b) ? copy(b) : b
-    retcode = _lhl_solve!(y, c, A, rhs, alg.refine)
+    retcode = _lhl_solve!(y, c, A, rhs, alg)
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 
@@ -311,15 +307,33 @@ function _update_gamma!(cache::LinearCache, c::LHLCache, A::WOperator)
     return cache
 end
 
-function _lhl_solve!(y, c::LHLCache, A, b, refine)
+struct LHLShiftedProduct{J, T}
+    jac::J
+    σ::T
+end
+
+function LinearAlgebra.mul!(r::AbstractVector, op::LHLShiftedProduct, x::AbstractVector)
+    if op.jac isa Matrix
+        mul!(r, op.jac, x, one(eltype(r)), zero(eltype(r)))
+    else
+        mul!(r, op.jac, x)
+    end
+    @. r += op.σ * x
+    return r
+end
+
+_lhl_refine_operator(A, ws) = A
+function _lhl_refine_operator(A::WOperator, ws)
+    # Apply the promoted shift, including when the mass is unsigned and
+    # a custom Jacobian product supports only three-argument mul!.
+    J = isnothing(A.jacvec) ? _lhl_jacobian(A) : A.jacvec
+    return LHLShiftedProduct(J, ws.σ)
+end
+
+@inline function _lhl_solve!(y, c::LHLCache, A, b, alg)
     copyto!(y, b)
     lhl_ldiv!(y, c.ws)
-    if refine > 0 && A isa WOperator && A.mass_matrix isa UniformScaling{<:Unsigned}
-        # WOperator negates the unsigned coefficient before division.
-        J = isnothing(A.jacvec) ? _lhl_jacobian(A) : A.jacvec
-        A = J + c.ws.σ * I
-    end
-    lhl_refine!(y, A, b, c.ws, refine)
+    lhl_refine!(y, _lhl_refine_operator(A, c.ws), b, c.ws, alg.refine)
     return ReturnCode.Success
 end
 

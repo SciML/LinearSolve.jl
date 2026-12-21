@@ -32,8 +32,8 @@ function _lhl_product(J)
             col += 1
         end
         push!(runs, LHLColumnRun(first, col - first + 1, ptr[first], w))
-        # Amortize loop setup over at least one SIMD vector per diagonal.
-        length(runs) * 8 > n && return nothing
+        # Amortize loop setup over at least four columns per diagonal.
+        length(runs) * 4 > n && return nothing
         col += 1
     end
     return LHLProduct(runs, similar(nonzeros(J)))

@@ -43,7 +43,7 @@ A non-square `A` is solved in the least-squares (tall `A`) or minimum-norm
 than a column-pivoted QR, and automatically re-solves with
 `QRFactorization(ColumnNorm())` when the factorization shows that `A` is
 rank-deficient — an unpivoted QR cannot solve a rank-deficient system, and would
-otherwise return either all zeros with `ReturnCode.Failure` or an overflowing
+otherwise return either all zeros with `ReturnCode.Singular` or an overflowing
 solution. The wide case always uses the column-pivoted QR.
 
 If you select an algorithm explicitly, pick one that can handle a rank-deficient
@@ -51,8 +51,13 @@ If you select an algorithm explicitly, pick one that can handle a rank-deficient
 the same rank truncation LAPACK's `xGELSY` and hence `A \ b` uses),
 `SVDFactorization()` (slowest, most robust), or the least-squares Krylov methods
 `KrylovJL_LSMR()` (tall) and `KrylovJL_CRAIGMR()` (wide). An explicitly requested
-`QRFactorization()` reports `ReturnCode.Failure` on an exactly rank-deficient
+`QRFactorization()` reports `ReturnCode.Singular` on an exactly rank-deficient
 matrix rather than falling back.
+
+Use `SciMLBase.successful_retcode(sol)` to decide whether to try another solver.
+Some algorithms now return the more specific `ReturnCode.Singular` for cases
+that previously returned `ReturnCode.Failure`. For example, a failed unpivoted
+QR solve can be retried with `QRFactorization(ColumnNorm())`.
 
 #### Mixed Precision Methods
 
@@ -71,6 +76,10 @@ Available mixed precision solvers:
 
 These methods automatically handle the precision conversion, making them easy drop-in replacements
 when reduced precision is acceptable for the factorization step.
+
+The CPU mixed-precision LU solvers return `ReturnCode.Failure` if the factorization
+breaks down after conversion to a different precision. With pivoting and an input
+already at the factorization precision, a zero pivot returns `ReturnCode.Singular`.
 
 !!! note
     
@@ -235,7 +244,7 @@ with matching `Float32` or `Float64` elements. Materialize transposes and views
 with `copy` inside the compiled function, then wrap the matrix there. This route
 supports the one-shot call with the default solve options and no initial guess.
 
-With Reactant 0.2.230 on Julia 1.12, return the solution array `.u` from the
+With Reactant 0.2.289 on Julia 1.12, return the solution array `.u` from the
 compiled function. Use Reactant 0.2.309 to return the full `LinearSolution` or to
 differentiate in forward mode with respect to the right-hand side. The implicit
 unit diagonal makes the matrix nonsingular, so the full solution reports
@@ -1181,3 +1190,10 @@ LinearSolvePyAMG.PyAMG
 LinearSolvePyAMG.PyAMG_RugeStuben
 LinearSolvePyAMG.PyAMG_SmoothedAggregation
 ```
+
+## Solver Metadata
+
+With a SciMLBase version that provides `alg_spec` and `LinearAlgSpec`, use
+`SciMLBase.alg_spec(LUFactorization)` for the LU descriptor. `SciMLBase.alg_spec(KrylovJL)`
+returns a tuple of registered variants. Querying a Krylov instance returns its descriptor,
+or `nothing` for an unregistered method.

@@ -39,7 +39,7 @@ end
     expected_singular = Float32[0.75, 0.75]
 
     lu_sol = solve(LinearProblem(A_singular, b_singular), LUFactorization())
-    @test lu_sol.retcode == ReturnCode.Failure
+    @test lu_sol.retcode == ReturnCode.Singular
     @test solve(LinearProblem(A_singular, b_singular)).u ≈ expected_singular
 
     A_singular_reactant = Reactant.to_rarray(A_singular)

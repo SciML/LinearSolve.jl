@@ -392,3 +392,44 @@ end
     @test Array(solve(LinearProblem(A_gpu, b_gpu), KrylovJL_GMRES(); maxiters = 400).u) ≈
         ref rtol = 1.0e-6
 end
+
+@testset "cuDSS symbolic reuse with a mutable CSR matrix" begin
+    # The first move changes only colVal. The next changes only rowPtr.
+    a = sparse([4.0 0 0 0; 0 4 1 0; 0 1 4 0; 0 0 0 4])
+    b = sparse([4.0 0 0 0; 0 4 0 1; 0 1 4 0; 0 0 0 4])
+    c = sparse([4.0 1 0 1; 0 4 0 0; 0 0 4 0; 0 0 0 4])
+    d = spdiagm(fill(4.0, 4))
+    x = [1.0, 2.0, 3.0, 4.0]
+    for Ti in (Int32, Int64), alg in (LUFactorization(), nothing)
+        function csr(M)
+            # Older cuSPARSE releases lack CSR-to-CSR index conversion.
+            Mt = copy(transpose(M))
+            return CuSparseMatrixCSR{Float64, Ti}(
+                CuArray(Ti.(Mt.colptr)), CuArray(Ti.(rowvals(Mt))),
+                CuArray(nonzeros(Mt)), size(M)
+            )
+        end
+        A = csr(a)
+        prob = LinearProblem(A, CuArray(a * x))
+        cache = init(prob, alg; alias = LinearSolve.LinearAliasSpecifier(alias_A = true))
+        factor() = alg === nothing ? cache.cacheval.LUFactorization : cache.cacheval
+        # Analysis already ran in init. Change the structure before the first solve.
+        for (M, reuse) in (
+                (b, false), (2b, true), (c, false), (2c, true),
+                (d, false), (a, false), (2a, true), (b, false), (a, false),
+            )
+            prior = factor()
+            copyto!(A, csr(M))
+            cache.A = A
+            cache.b = CuArray(M * x)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test Array(sol.u) ≈ x
+            @test (prior === factor()) == reuse
+        end
+        prior = factor()
+        cache.b = CuArray(a * (2x))
+        @test Array(solve!(cache).u) ≈ 2x
+        @test factor() === prior
+    end
+end

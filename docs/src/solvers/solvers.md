@@ -273,7 +273,10 @@ example.
 
 An implicit ODE/DAE solver factorizes `W = I - γJ` (or `J - M/(dt·γ)`) at every step, but
 `γ` changes with the step size far more often than `J` does. [`LHLFactorization`](@ref)
-reduces `J` to Hessenberg form once and absorbs each new `γ` in `O(n²)`.
+reuses a dense reduction of `J` or the scaled or Schur-reduced matrix for `O(n²)` shifts.
+The assembled fallback repeats the dense reduction at `O(n³)` per shift. A shift that
+nearly cancels a Jacobian diagonal entry can trigger this fallback even for a constant
+`Diagonal` mass matrix.
 
 Hand it the system matrix unassembled, as the `SciMLOperators.WOperator` that holds `J` and
 `γ` apart, and move the shift with [`update_gamma!`](@ref). The factorization itself lives
@@ -284,6 +287,7 @@ accuracy tradeoff, complex shifts, and the limits.
 
 ```@docs
 LHLFactorization
+LinearSolve.supports_diagonal_mass_matrix
 update_gamma!
 ```
 

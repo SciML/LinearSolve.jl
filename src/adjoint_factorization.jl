@@ -275,6 +275,13 @@ function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLCache,
     return adjoint(_lhl_system_matrix(σ, τ, J)) \ b
 end
 
+# Scaling and Schur elimination act on the right-hand side too. The
+# untransformed adjoint is the correct fallback for both dense and sparse J.
+function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLDiagonalCache, A, b)
+    J = _lhl_matrix(_lhl_jacobian(A), eltype(c.residual))
+    return adjoint(_lhl_assembled(J, A.mass_matrix.diag, A.gamma)) \ b
+end
+
 function _lhl_adjoint_reuse_solve!(x::AbstractVector, M, b, ws, refine::Int)
     lhl_ldivH!(x, ws)
     refine > 0 && lhl_refineH!(x, M, b, ws, refine)

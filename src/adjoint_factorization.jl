@@ -325,15 +325,17 @@ _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve) = nothing
 
 function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx, adjoint_solve)
     size(A, 1) == size(A, 2) && return nothing
-    alg, cacheval = cache.alg, cache.cacheval
-    if alg isa DefaultLinearSolver
-        if cacheval.fell_back_to_qr
+    forward_alg, forward_cacheval = cache.alg, cache.cacheval
+    alg, cacheval = if forward_alg isa DefaultLinearSolver
+        if forward_cacheval.fell_back_to_qr
             # The active slot holds the attempted factorization, so refactorize A.
-            alg = nothing
+            nothing, nothing
         else
-            choice = Symbol(alg.alg)
-            alg, cacheval = algchoice_to_alg(choice), getproperty(cacheval, choice)
+            choice = Symbol(forward_alg.alg)
+            algchoice_to_alg(choice), getproperty(forward_cacheval, choice)
         end
+    else
+        forward_alg, forward_cacheval
     end
     if alg isa KrylovJL
         opts = alg.kwargs

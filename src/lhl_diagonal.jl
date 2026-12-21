@@ -65,18 +65,11 @@ function _lhl_schur(J, mass)
         minimum(abs, F.diag) > tol || return nothing
         ldiv!(F, ad)
     else
-        # Unit pivots alone cannot exclude large inverse growth. Estimate
-        # 1 / norm(inv(aa), Inf) using the existing factors.
-        A = Matrix(aa)
-        anorm = LinearAlgebra.opnorm(A, Inf)
-        F = lu!(A; check = false)
+        F = lu!(Matrix(aa); check = false)
         issuccess(F) || return nothing
-        strength = if T <: LinearAlgebra.BlasFloat
-            anorm * LAPACK.gecon!('I', F.factors, anorm)
-        else
-            inv(LinearAlgebra.opnorm(inv(F), Inf))
-        end
-        strength > tol || return nothing
+        # Even unit pivots can hide exponential inverse growth. Check once
+        # per reduction and retain the factors for all solves.
+        LinearAlgebra.opnorm(inv(F), Inf) * tol < 1 || return nothing
         ad = convert(typeof(ad), F \ Matrix(ad))
     end
     S = J[d, d] - da * ad

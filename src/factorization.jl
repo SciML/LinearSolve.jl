@@ -346,10 +346,13 @@ Julia's built in `lu`. Equivalent to calling `lu!(A)`
   - On dense matrices, this uses the current BLAS implementation of the user's computer,
     which by default is OpenBLAS but will use MKL if the user does `using MKL` in their
     system.
-  - On sparse matrices, this will use UMFPACK from SparseArrays. With the default
+  - On sparse CSC matrices, this uses UMFPACK from SparseArrays. With the default
     `reuse_symbolic = true` the symbolic factorization is cached and reused across
     refactorizations (via `lu!` on the cached factorization) whenever the sparsity pattern
     is unchanged.
+  - On `CuSparseMatrixCSR` with CUDSS loaded, this uses cuDSS. Checked reuse
+    keeps a device copy of the analyzed row pointers and column indices so it
+    can detect changes even when the caller overwrites the matrix in place.
   - On CuMatrix, it will use a CUDA-accelerated LU from CuSolver.
   - On BandedMatrix and BlockBandedMatrix, it will use a banded LU.
 
@@ -365,12 +368,12 @@ overhead at those sizes; larger vectors and matrix right-hand sides use `ldiv!`
     `LinearAlgebra.NoPivot()`. Only the keyword form changes the pivoting: the legacy
     positional method `LUFactorization(pivot)` is kept for compatibility but ignores its
     argument and always constructs the `RowMaximum()` algorithm.
-  - `reuse_symbolic`: for sparse matrices, reuse the cached UMFPACK symbolic factorization
-    across solves when the sparsity pattern is unchanged. Defaults to `true`.
+  - `reuse_symbolic`: for sparse matrices, reuse the cached UMFPACK or cuDSS symbolic
+    factorization across solves when the sparsity pattern is unchanged. Defaults to `true`.
   - `check_pattern`: for sparse matrices, check whether the sparsity pattern changed before
     reusing the symbolic factorization, recomputing it from scratch if it did. Set to
-    `false` to skip the check (this may error if the pattern does change). Defaults to
-    `true`.
+    `false` only for a guaranteed fixed pattern. An unchecked change can return
+    an incorrect solution even when the solve reports success. Defaults to `true`.
   - `residualsafety`: after each fresh factorization, compute the residual `A*u - b`
     against a copy of the original `A` and return `ReturnCode.APosterioriSafetyFailure`
     if its norm exceeds `abstol + reltol * norm(b)`. Defaults to `false`.
@@ -737,6 +740,33 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
+_checks_lu_pattern(alg) = false
+_checks_lu_pattern(alg::LUFactorization) = alg.reuse_symbolic && alg.check_pattern
+_checks_lu_pattern(alg::DefaultLinearSolver) = alg.alg === DefaultAlgorithmChoice.LUFactorization
+
+# cuDSS stores pointers into A, which the caller may refill in place. Keep
+# independent copies of both index arrays on the device for checked reuse.
+struct _CSRPattern{V}
+    rowptr::V
+    colval::V
+end
+_CSRPattern(A) = _CSRPattern(copy(A.rowPtr), copy(A.colVal))
+
+_lu_pattern_changed(fact, A, state) = pattern_changed(fact, A)
+function _lu_pattern_changed(fact, A, state::_CSRPattern)
+    rows, cols = A.rowPtr, A.colVal
+    r0, c0 = state.rowptr, state.colval
+    nr, nc = length(rows), length(cols)
+    nr == length(r0) && nc == length(c0) || return true
+
+    # Compare both arrays in a single device reduction and read back one flag.
+    domain = nr > nc ? rows : cols
+    function changed(_, i)
+        @inbounds return (i <= nr && rows[i] != r0[i]) || (i <= nc && cols[i] != c0[i])
+    end
+    return mapreduce(changed, |, domain, eachindex(domain); init = false)
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
     _check_woperator_convertible(alg, A)
@@ -756,11 +786,13 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         local fact
         try
             if issparsematrix(A) && alg.reuse_symbolic
-                # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
-                # If SparseMatrixCSC, check if the pattern has changed
+                state = cache.sparse_reduction
                 if is_shared_placeholder(cacheval) ||
-                        alg.check_pattern && pattern_changed(cacheval, A)
+                        alg.check_pattern && _lu_pattern_changed(cacheval, A, state)
                     fact = lu(A, check = false)
+                    if state isa _CSRPattern
+                        cache.sparse_reduction = _CSRPattern(A)
+                    end
                 else
                     fact = lu!(cacheval, A, check = false)
                 end

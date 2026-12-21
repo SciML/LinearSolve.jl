@@ -251,7 +251,10 @@ end
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         )
-        PREALLOCATED_UMFPACK
+        if LinearSolve.is_cusparse(A)
+            return LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+        end
+        return PREALLOCATED_UMFPACK
     end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{T, Int64}, b, u,

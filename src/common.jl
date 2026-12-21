@@ -260,7 +260,7 @@ calling the constructor directly.
   - `verbose::Tlv`: Verbosity specification.
   - `assumptions::OperatorAssumptions{issq}`: Properties promised about `A`.
   - `sensealg::S`: Sensitivity algorithm associated with the solve.
-  - `sparse_reduction::Tred`: State for persistent sparse-pattern reduction, or `nothing`.
+  - `sparse_reduction::Tred`: Sparse reduction state, a checked cuDSS pattern, or `nothing`.
   - `alias_A::Bool`: Whether the solver may use the caller's coefficient matrix directly,
     including for in-place factorization when supported by the algorithm.
 
@@ -300,9 +300,8 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     verbose::Tlv
     assumptions::OperatorAssumptions{issq}
     sensealg::S
-    # Persistent-nonstructural-zero reduction state for standalone sparse
-    # factorizations (`nothing` otherwise; the default solver carries its own in
-    # `DefaultLinearSolverInit`). Set once at `init`; persists across `reinit!`.
+    # Standalone sparse reduction or a cuDSS analysis snapshot. The default
+    # solver carries its CSC reduction in `DefaultLinearSolverInit`.
     sparse_reduction::Tred
     # Resolved `LinearAliasSpecifier.alias_A` from `init` (defaults applied, so
     # never `nothing`). `true` means the user permitted overwriting `A`, which
@@ -915,10 +914,12 @@ function __init(
     isfresh = true
     precsisfresh = false
 
-    # Standalone sparse factorizations may drop persistent nonstructural zeros (the
-    # default carries its own reduction in DefaultLinearSolverInit, so skip it here).
-    sparse_reduction = alg isa AbstractSparseFactorization ?
-        init_sparse_reduction(A, assumptions) : nothing
+    sparse_reduction = if alg isa AbstractSparseFactorization
+        init_sparse_reduction(A, assumptions)
+    elseif _checks_lu_pattern(alg) && cudss_loaded(A)
+        # lu_instance has already run analysis before the first solve.
+        _CSRPattern(A)
+    end
 
     return _build_linear_cache(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,

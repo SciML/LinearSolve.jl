@@ -4,7 +4,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization
     AbstractKrylovSubspaceMethod, DefaultLinearSolver, OperatorAssumptions,
     NormalBunchKaufmanFactorization, NormalCholeskyFactorization,
     defaultalg, default_alias_A, LinearSolveAdjoint
-using SciMLBase: SciMLBase, LinearProblem, init, solve, solve!
+using SciMLBase: SciMLBase, LinearProblem, init, solve!
 using SciMLOperators: issquare
 using ChainRulesCore: ChainRulesCore, NoTangent
 
@@ -74,17 +74,13 @@ function CRC.rrule(
         adjoint_solve = if sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
-            y -> LinearSolve._adjoint_solve(cache, y, A_ === nothing ? cache.A : A_)
-        else
-            adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
-                sensealg.linsolve, sensealg, cache.Pl, cache.Pr
+            (y, scale) -> LinearSolve._adjoint_solve(
+                cache, y, A_ === nothing ? cache.A : A_; rhs_scale = scale
             )
-            y -> solve(
-                LinearProblem(adjoint(A_), y), sensealg.linsolve; # We cached `A`
-                cache.abstol, cache.reltol, cache.verbose, Pl = adj_Pl, Pr = adj_Pr
-            ).u
+        else
+            (y, scale) -> LinearSolve._adjoint_override_solve(cache, A_, y, scale)
         end
-        λ = adjoint_solve(∂u)
+        λ = adjoint_solve(∂u, 1)
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)

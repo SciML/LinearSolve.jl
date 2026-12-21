@@ -1406,6 +1406,10 @@ end
         λ[F.prow, :] = v
         return λ
     end
+
+    _is_basic_qr(::SparseArrays.SPQR.QRSparse) = true
+    _cached_factorization_adjoint_solve(F::SparseArrays.SPQR.QRSparse, b) =
+        _spqr_adjoint_solve(F, b)
 end # @static if Base.USE_GPL_LIBS
 
 function LinearSolve.pattern_changed(

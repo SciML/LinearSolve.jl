@@ -625,7 +625,11 @@ end
         @test sum(Zygote.gradient(weighted_loss, A_weighted)[1]) ≈ -0.8
 
         @testset "Sparse QR basic solution" begin
-            for alg in (nothing, SparseColumnPivotedQRFactorization())
+            algs = (nothing, SparseColumnPivotedQRFactorization())
+            if Base.USE_GPL_LIBS
+                algs = (algs..., QRFactorization())
+            end
+            for alg in algs
                 A = sparse([2.0 0.3])
                 dA, = Zygote.gradient(A) do matrix
                     sum(solve(LinearProblem(matrix, [1.0]), alg).u)
@@ -638,11 +642,23 @@ end
                 end
                 @test vec(dA) ≈ [-124, 88] / 289
             end
+            if Base.USE_GPL_LIBS
+                A = sparse([2.0 0.3])
+                sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR())
+                dA, = Zygote.gradient(A) do matrix
+                    dot(
+                        [2.0, 0.3],
+                        solve(LinearProblem(matrix, [1.0]), QRFactorization(); sensealg).u
+                    )
+                end
+                @test dA ≈ [-0.5 0.0]
+            end
         end
 
         @testset "Krylov correction iteration budget" begin
             A = [diagm(10.0 .^ range(0, -4; length = 6)); zeros(1, 6)]
             bvec = A[:, end]
+            bvec[end] = 1.0
             stopping = (axtol = 1.0e-14, btol = 1.0e-14, etol = 1.0e-14)
             alg = KrylovJL_LSMR(; stopping...)
             sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR(; stopping..., itmax = 200))
@@ -654,8 +670,22 @@ end
             )
             dA, = Zygote.gradient(A -> loss(A, 200), A)
             @test dA[6, 6] ≈ -1.0e4 rtol = 1.0e-6
+            @test dA[7, 6] ≈ 1.0e8 rtol = 1.0e-6
             @test loss(A, 1) ≈ 1.0
             @test_throws ErrorException Zygote.gradient(A -> loss(A, 1), A)
+
+            Aw = [A[1:6, :] zeros(6)]
+            bw = Aw * ones(7)
+            for mode in (LinearSolveAdjoint(), LinearSolveAdjoint(linsolve = alg))
+                dAw, = Zygote.gradient(Aw) do matrix
+                    solve(
+                        LinearProblem(matrix, bw), alg;
+                        abstol = 1.0e-12, reltol = 1.0e-12, maxiters = 200, sensealg = mode
+                    ).u[end]
+                end
+                @test dAw[6, 7] ≈ 1.0e4 rtol = 1.0e-6
+                @test dAw[1, 7] - 1.0e-4 * dAw[6, 7] ≈ 0.0 atol = 1.0e-6
+            end
         end
 
         @testset "Small Float32 least-squares residual" begin
@@ -676,6 +706,21 @@ end
                 end
                 @test dA[2, 1] ≈ 1.0f-38 rtol = 1.0f-5
             end
+
+            for alg in (SVDFactorization(), QRFactorization()),
+                    (a, b1) in ((1.0f-20, 1.0f0), (1.0f20, 1.0f20))
+                A = reshape(Float32[a, 0], 2, 1)
+                dA, = Zygote.gradient(A) do matrix
+                    a * solve(LinearProblem(matrix, Float32[b1, 0]), alg).u[1]
+                end
+                @test vec(dA) ≈ Float32[-b1 / a, 0] rtol = 1.0f-6
+            end
+
+            Aw = Float32[1.0e-20 0]
+            dAw, = Zygote.gradient(Aw) do matrix
+                1.0f-20 * solve(LinearProblem(matrix, Float32[1]), SVDFactorization()).u[2]
+            end
+            @test dAw ≈ Float32[0 1.0e20] rtol = 1.0f-6
         end
 
         # rank one along a direction that keeps it so: x[2] = t / (1 + t^2) for the tall

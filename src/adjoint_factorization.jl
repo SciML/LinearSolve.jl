@@ -154,6 +154,8 @@ _can_reuse_cache_factorization(::_AdjointFactorizationReuse, alg, cacheval) = fa
 
 _custom_can_reuse_adjoint_factorization(::AbstractFactorization, cacheval) = false
 _custom_adjoint_factorization_solve(::AbstractFactorization, cacheval, A, b) = nothing
+_cached_factorization_adjoint_solve(factorization, b) = factorization' \ b
+_is_basic_qr(factorization) = false
 
 """
     _adjoint_factorization_solve(alg, cacheval, A, b)
@@ -175,7 +177,7 @@ function _adjoint_factorization_solve(
         alg, cacheval, A, b
     )
     factorization = _cache_factorization(alg, cacheval)
-    return factorization === nothing ? nothing : factorization' \ b
+    return factorization === nothing ? nothing : _cached_factorization_adjoint_solve(factorization, b)
 end
 
 function _adjoint_factorization_solve(
@@ -196,10 +198,10 @@ _adjoint_factorization_solve(::_AdjointFactorizationReuse, alg, cacheval, A, b) 
 
 function _adjoint_krylov_solution(
         alg::AbstractKrylovSubspaceMethod, A, b; abstol, reltol, verbose,
-        Pl = nothing, Pr = nothing
+        maxiters = length(b), Pl = nothing, Pr = nothing
     )
     invprob = LinearProblem(adjoint(A), b)
-    return solve(invprob, alg; abstol, reltol, verbose, Pl, Pr)
+    return solve(invprob, alg; abstol, reltol, verbose, maxiters, Pl, Pr)
 end
 
 _adjoint_krylov_solve(alg::AbstractKrylovSubspaceMethod, A, b; kwargs...) =
@@ -303,7 +305,7 @@ For a minimum-norm solve `x = A⁺b` with locally constant rank, its pullback ca
 more terms:
 
   - from the residual `r = b - A x`:  `r (A \\ lambda)ᴴ`
-  - from the null space of `A`:  `(Aᴴ \\ x) (dx - A \\ (A dx))ᴴ`
+  - from the null space of `A`:  `(Aᴴ \\ x) (dx - Aᴴ lambda)ᴴ`
 
 A full-rank `A` makes the first zero when `m < n` and the second when `m > n`, but a
 rank-deficient one needs both. Sparse column-pivoted QR gives a basic solution on its
@@ -346,30 +348,30 @@ function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx,
             return nothing
         end
     end
-    residual = b - A * x
-    residual_term = if iszero(residual)
-        nothing
-    else
-        residual_solve = _pullback_forward_solve(cache, alg, cacheval, A, lambda)
-        if all(isfinite, residual_solve)
-            (residual, residual_solve)
-        else
-            # Move a small residual's scale to the RHS if the unscaled solve overflowed.
-            scale = norm(residual, Inf)
-            if 0 < scale < 1
-                (residual ./ scale, _pullback_forward_solve(cache, alg, cacheval, A, scale * lambda, scale))
-            else
-                (residual, residual_solve)
-            end
-        end
+    residual_term = _scaled_pullback_term(b - A * x, lambda) do rhs, scale
+        _pullback_forward_solve(cache, alg, cacheval, A, rhs, scale)
     end
-    nullspace_term = if alg isa SparseColumnPivotedQRFactorization
+    nullspace_term = if alg isa SparseColumnPivotedQRFactorization ||
+            (alg isa AbstractFactorization && _is_basic_qr(_cache_factorization(alg, cacheval)))
         nothing
     else
-        null_direction = dx - _pullback_forward_solve(cache, alg, cacheval, A, A * dx)
-        iszero(null_direction) ? nothing : (adjoint_solve(x), null_direction)
+        term = _scaled_pullback_term(adjoint_solve, dx - adjoint(A) * lambda, x)
+        term === nothing ? nothing : reverse(term)
     end
     return residual_term, nullspace_term
+end
+
+function _scaled_pullback_term(solve_factor, fixed_factor, rhs)
+    iszero(fixed_factor) && return nothing
+    solved_factor = solve_factor(rhs, 1)
+    if !all(isfinite, solved_factor)
+        # Move the fixed factor's scale to the RHS if the unscaled solve overflowed.
+        scale = norm(fixed_factor, Inf)
+        if 0 < scale < 1
+            return fixed_factor ./ scale, solve_factor(scale * rhs, scale)
+        end
+    end
+    return fixed_factor, solved_factor
 end
 
 # `A⁺y` through the forward factorization, the counterpart of `_adjoint_factorization_solve`.
@@ -392,8 +394,7 @@ function _pullback_forward_solve(cache, alg, cacheval, A, y, rhs_scale = 1)
             LinearProblem(A, y), alg;
             abstol = rhs_scale * cache.abstol, cache.reltol, cache.maxiters, cache.verbose
         )
-        SciMLBase.successful_retcode(sol) ||
-            error("Non-square pullback solve failed with return code $(sol.retcode).")
+        _check_pullback_retcode(sol.retcode)
         return sol.u
     elseif alg isa SparseColumnPivotedQRFactorization
         return _ldiv!(similar(cache.u), cacheval, y)
@@ -429,14 +430,15 @@ function _original_A(cache)
 end
 
 """
-    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx, adjoint_solve = y -> _adjoint_solve(cache, y, A))
+    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx, adjoint_solve)
 
 Accumulate [`_nonsquare_pullback_factors`](@ref) into `dA` in place, leaving it untouched
 when there is no correction to make. An immutable `dA`, such as an `SMatrix`, gets a new
 array instead, so callers use the returned value.
 """
 function _add_nonsquare_pullback!(
-        dA, cache, A, b, x, lambda, dx, adjoint_solve = y -> _adjoint_solve(cache, y, A)
+        dA, cache, A, b, x, lambda, dx,
+        adjoint_solve = (y, scale) -> _adjoint_solve(cache, y, A; rhs_scale = scale)
     )
     factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
     factors === nothing && return dA
@@ -462,7 +464,30 @@ Krylov, default-solver and generic routes otherwise.
 The reverse-mode rules use the solution array. The public `solve!(cache; adjoint = true)`
 also uses the return code from the same solve.
 """
-_adjoint_solve(cache::LinearCache, b, A = cache.A) = first(_adjoint_solve_result(cache, b, A))
+function _adjoint_solve(cache::LinearCache, b, A = cache.A; rhs_scale = 1)
+    u, retcode = _adjoint_solve_result(cache, b, A; rhs_scale)
+    A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(retcode)
+    return u
+end
+
+function _check_pullback_retcode(retcode)
+    SciMLBase.successful_retcode(retcode) ||
+        error("Non-square pullback solve failed with return code $(retcode).")
+    return nothing
+end
+
+function _adjoint_override_solve(cache, A, b, rhs_scale)
+    sensealg = cache.sensealg
+    alg = sensealg.linsolve
+    Pl, Pr = _adjoint_precs(alg, sensealg, cache.Pl, cache.Pr)
+    sol = solve(
+        LinearProblem(adjoint(A), b), alg;
+        abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+        maxiters = issquare(A) ? length(b) : cache.maxiters, Pl, Pr
+    )
+    A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(sol.retcode)
+    return sol.u
+end
 
 _default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
 function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
@@ -472,7 +497,7 @@ function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
     )
 end
 
-function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
+function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1)
     alg = cache.alg
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached, ReturnCode.Success
@@ -480,14 +505,18 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     sol = if alg isa AbstractKrylovSubspaceMethod
         Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
         _adjoint_krylov_solution(
-            alg, A, b; cache.abstol, cache.reltol, cache.verbose, Pl, Pr
+            alg, A, b; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+            maxiters = issquare(A) ? length(b) : cache.maxiters, Pl, Pr
         )
     elseif _default_adjoint_uses_forward_factors(alg)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
         invprob = LinearProblem(adjoint(A), b)
-        solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose)
+        solve(
+            invprob, alg; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+            maxiters = issquare(A) ? length(b) : cache.maxiters
+        )
     end
     return sol.u, sol.retcode
 end

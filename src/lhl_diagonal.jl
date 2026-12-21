@@ -17,7 +17,7 @@ struct LHLSchur{T, M}
     rhs_a::Vector{T}
 end
 
-mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
+mutable struct LHLDiagonalCache{WS, J, T, M, D, G, P}
     ws::WS
     jac::Union{Nothing, J}
     mass::D
@@ -29,6 +29,7 @@ mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     assembled::Bool
     residual::Vector{T}
     solution::Vector{T}
+    action::P
 end
 
 function _lhl_matrix(J, T)
@@ -53,9 +54,10 @@ function _lhl_diagonal_cache(original, A, u, alg)
     S, plan, scale, μ, assembled = _lhl_plan(J, m, A.gamma)
     ws = _lhl_reduction(S, alg)
     _lhl_load_shift!(ws, -(μ / A.gamma), one(T))
-    c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma)}(
+    action = isnothing(A.jacvec) ? nothing : _lhl_action(A)
+    c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma), typeof(action)}(
         ws, original, m, A.gamma, S, plan, scale, μ, assembled,
-        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m))
+        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m)), action
     )
     _lhl_claim!(A)
     return c
@@ -212,21 +214,20 @@ function _lhl_residual!(r, c, A, x, b)
     if !isnothing(A.jacvec)
         # WOperator applies the mass with inv(gamma) at gamma's precision.
         # Take just the Jacobian action and subtract the promoted shift below.
-        jx = _lhl_jacvec!(r, A.jacvec, x)
+        mul!(r, _lhl_unshifted!(c, A), x)
     elseif c.assembled
         mul!(r, c.effective, x, one(eltype(r)), zero(eltype(r)))
         @. r = b - r
         return r
     else
         mul!(r, _lhl_jacobian(A), x, one(eltype(r)), zero(eltype(r)))
-        jx = r
     end
     if isempty(c.scale) && !c.assembled
         shift = c.μ / c.gamma
-        @. r = b - (jx - shift * x)
+        @. r = b - (r - shift * x)
     else
         T = eltype(r)
-        @. r = b - (jx - (T(c.mass) / c.gamma) * x)
+        @. r = b - (r - (T(c.mass) / c.gamma) * x)
     end
     return r
 end

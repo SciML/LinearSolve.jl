@@ -109,14 +109,15 @@ unchanged). Keying on only one of them silently reuses a stale reduction.
 Jacobian's type is fixed for the life of the cache and only the `nothing` of the
 not-yet-reduced state widens it.
 """
-mutable struct LHLCache{WS, JT}
+mutable struct LHLCache{WS, JT, P}
     ws::WS
     jac::Union{Nothing, JT}
-    LHLCache{WS, JT}(ws, jac) where {WS, JT} = new{WS, JT}(ws, jac)
+    action::P
 end
 
-LHLCache(ws::WS, jac::JT) where {WS, JT} = LHLCache{WS, JT}(ws, jac)
-LHLCache(ws, ::Type{JT}) where {JT} = LHLCache{typeof(ws), JT}(ws, nothing)
+function LHLCache(ws, ::Type{JT}, action = nothing) where {JT}
+    return LHLCache{typeof(ws), JT, typeof(action)}(ws, nothing, action)
+end
 
 function init_cacheval(
         alg::LHLFactorization, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol,
@@ -128,7 +129,11 @@ function init_cacheval(
     if A isa WOperator && A.mass_matrix isa Diagonal
         return _lhl_diagonal_cache(J, A, u, alg)
     end
-    return LHLCache(_lhl_workspace(J, _lhl_shift_eltype(A, u), alg), typeof(J))
+    action = if A isa WOperator && A.mass_matrix isa UniformScaling && A.mass_matrix.λ isa Unsigned
+        T = promote_type(eltype(u), _lhl_shift_eltype(A, u))
+        _lhl_action(A, Vector{T}(undef, size(A, 1)))
+    end
+    return LHLCache(_lhl_workspace(J, _lhl_shift_eltype(A, u), alg), typeof(J), action)
 end
 
 function _lhl_workspace(J, TG, alg)
@@ -307,43 +312,44 @@ function _update_gamma!(cache::LinearCache, c::LHLCache, A::WOperator)
     return cache
 end
 
-struct LHLShiftedProduct{J, T}
-    jac::J
-    σ::T
+# Only WOperator knows the prototype required by the Jacobian product.
+# Isolate that action on a private copy when the shift needs different
+# arithmetic. Never change the caller's operator or access its scratch.
+function _lhl_action(A, buffer = nothing)
+    op = copy(A)
+    op.mass_matrix = zero(A.mass_matrix)
+    op.gamma = one(A.gamma)
+    return (; source = A, op, buffer)
 end
 
-# A product can require matching input and output types, even when the
-# factorization's residual has a different precision or container.
-function _lhl_jacvec!(r, jac, x)
-    dest = typeof(r) === typeof(x) ? r : similar(x)
-    mul!(dest, jac, x)
-    return dest
-end
-
-function LinearAlgebra.mul!(r::AbstractVector, op::LHLShiftedProduct, x::AbstractVector)
-    if op.jac isa Matrix
-        mul!(r, op.jac, x, one(eltype(r)), zero(eltype(r)))
-        jx = r
-    else
-        jx = _lhl_jacvec!(r, op.jac, x)
+function _lhl_unshifted!(c, A)
+    action = c.action
+    if action.source !== A
+        action = c.action = _lhl_action(A, action.buffer)
     end
-    @. r = jx + op.σ * x
-    return r
-end
-
-_lhl_refine_operator(A, ws) = A
-@inline function _lhl_refine_operator(A::WOperator, ws)
-    isnothing(A.jacvec) && return LHLShiftedProduct(_lhl_jacobian(A), ws.σ)
-    # Keep WOperator's state prototype for custom products, except when
-    # it would negate an unsigned coefficient before division.
-    A.mass_matrix isa UniformScaling{<:Unsigned} || return A
-    return LHLShiftedProduct(A.jacvec, ws.σ)
+    action.op.J = A.J
+    action.op.jacvec = A.jacvec
+    return action.op
 end
 
 @inline function _lhl_solve!(y, c::LHLCache, A, b, alg)
     copyto!(y, b)
     lhl_ldiv!(y, c.ws)
-    lhl_refine!(y, _lhl_refine_operator(A, c.ws), b, c.ws, alg.refine)
+    # WOperator negates the coefficient before division, which wraps for
+    # nonzero unsigned masses. Keep its original product for all other cases.
+    if !isnothing(c.action) && !iszero(A.mass_matrix.λ)
+        op = _lhl_unshifted!(c, A)
+        r = c.action.buffer
+        σ, _ = _lhl_shift_pair(A)
+        for _ in 1:alg.refine
+            mul!(r, op, y)
+            @. r = b - (r + σ * y)
+            lhl_ldiv!(r, c.ws)
+            y .+= r
+        end
+    else
+        lhl_refine!(y, A, b, c.ws, alg.refine)
+    end
     return ReturnCode.Success
 end
 

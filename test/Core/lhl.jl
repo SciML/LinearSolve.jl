@@ -745,6 +745,46 @@ end
     end
 end
 
+@testset "LHL preserves the state precision in scalar refinement" begin
+    b = fill(128.0, 32)
+    J = diagm(fill(Float16(512), 32))
+    W = WOperator{true}(I, 1 / 511, J, zero(b))
+    p = LinearProblem(W, b)
+    @test mul!(similar(b), W, b) == b
+    @test solve(p).u == b
+    @test solve(p, LHLFactorization()).u == b
+end
+
+mutable struct LHLOutput32
+    calls::Int
+end
+
+function LinearAlgebra.mul!(r::Vector{Float32}, op::LHLOutput32, x::AbstractVector)
+    op.calls += 1
+    @. r = -2 * x
+    return r
+end
+
+@testset "LHL callbacks use the operator's destination type" begin
+    J = diagm(fill(-2.0f0, 32))
+    for M in (I, UInt8(0) * I, UInt8(1) * I, Diagonal(repeat([1.0, 2.0], 16)))
+        b = M isa Diagonal ? ones(Float32, 32) : ones(32)
+        K = Float64.(J) - 2.0 * M
+        for alg in (nothing, LHLFactorization(), LHLFactorization(; refine = 0))
+            M isa Diagonal && alg === nothing && continue
+            op = LHLOutput32(0)
+            W = WOperator{true}(M, 0.5, J, zeros(Float32, 32), op)
+            p = LinearProblem(W, b)
+            c = alg === nothing ? init(p) : init(p, alg)
+            s = solve!(c)
+            @test SciMLBase.successful_retcode(s)
+            @test K * s.u ≈ b rtol = 4eps(Float32)
+            @test op.calls == (M isa Diagonal) + (alg === nothing || alg.refine > 0)
+            @test W.mass_matrix == M && W.gamma == 0.5
+        end
+    end
+end
+
 mutable struct LHLStateProduct
     calls::Int
 end
@@ -782,6 +822,31 @@ function lhl_warm_bytes(W, b, refine)
     c = init(LinearProblem(W, b), LHLFactorization(; refine))
     sum(solve!(c).u)
     return @allocated sum(solve!(c).u)
+end
+
+@testset "LHL reuses callback storage and follows product changes" begin
+    b = ones(32)
+    J = diagm(fill(-2.0f0, 32))
+    for M in (UInt8(1) * I, Diagonal(repeat([1.0, 2.0], 16)))
+        W = WOperator{true}(M, 0.5, J, zero(b), LHLStateProduct(0))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        solve!(c)
+        op = W.jacvec = LHLStateProduct(0)
+        @test (Float64.(J) - 2.0 * M) * solve!(c).u ≈ b
+        @test op.calls > 0
+        replacement = LHLStateProduct(0)
+        c.A = WOperator{true}(M, 0.25, J, zero(b), replacement)
+        # Keep the residual in the promoted precision through subtraction.
+        @test (Float64.(J) - 4.0 * M) * solve!(c).u ≈ b
+        if M isa UniformScaling
+            c.b = fill(3.0, 32)
+            @test (Float64.(J) - 4.0 * M) * solve!(c).u ≈ c.b
+            update_gamma!(c, 1 / 6)
+            @test solve!(c).u == fill(-3 / 8, 32)
+        end
+        @test replacement.calls > 0
+        @test lhl_warm_bytes(W, b, 1) == lhl_warm_bytes(W, b, 0)
+    end
 end
 
 @testset "LHL scalar refinement with a product-only Jacobian" begin

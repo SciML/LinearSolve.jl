@@ -720,3 +720,39 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test solve!(cache).u ≈ fill(0.25, n)
     end
 end
+
+@testset "Union growth allocates for the kept CSC entries" begin
+    function grow!(red, A)
+        return @allocated LinearSolve.reduce_operand!(red, A)
+    end
+    for Ti in (Int32, Int64)
+        n = 8192
+        A = SparseMatrixCSC{Float64, Ti}(
+            spdiagm(0 => ones(n), 1 => zeros(n - 1), -1 => zeros(n - 1), 2 => zeros(n - 2))
+        )
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+        red = LinearSolve.init_sparse_reduction(A, assumptions)
+        A[1, 2] = 2.0
+        grow!(red, A)
+        previous = red.reduced
+        A[n, n - 1] = -1.0
+        bytes = grow!(red, A)
+        # One more coupling needs a new, independent factor input. The reduced
+        # operand plus its index map is smaller than the full rows and values.
+        @test bytes < sizeof(rowvals(A)) + sizeof(nonzeros(A))
+        @test nnz(previous) == n + 1 && iszero(previous[n, n - 1])
+        @test red.reduced isa SparseMatrixCSC{Float64, Ti}
+        @test red.reduced == A && nnz(red.reduced) == n + 2
+        @test nonzeros(A)[red.keep] == nonzeros(red.reduced)
+        @test !Base.mightalias(nonzeros(red.reduced), nonzeros(previous))
+        @test !Base.mightalias(rowvals(red.reduced), rowvals(previous))
+        @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), SparseArrays.getcolptr(previous))
+    end
+end
+
+@testset "CSC buffers shared across fields" begin
+    indices = [1, 3]
+    A = SparseMatrixCSC(3, 1, indices, indices, [2.0, 0.0])
+    assumptions = OperatorAssumptions(false; nonstructural_zeros = NonstructuralZeros.Persistent)
+    @test_throws ArgumentError LinearSolve.init_sparse_reduction(A, assumptions)
+end

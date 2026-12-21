@@ -1587,28 +1587,42 @@ function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
     ) where {Ti, Tv}
-    _, k = size(A)
-    keep = Int[]
-    rcolptr = Vector{Ti}(undef, k + 1)
-    rrowval = Ti[]
-    rnzval = Tv[]
-    @inbounds for j in 1:k
-        rcolptr[j] = length(rrowval) + 1
+    n = size(A, 2)
+    # A growing union needs independent indices for symbolic reuse checks.
+    # Allocate only the retained entries, even if the prototype is much larger.
+    nkept = count(@view mask[1:(colptr[end] - 1)])
+    keep = Vector{Int}(undef, nkept)
+    rcolptr = Vector{Ti}(undef, n + 1)
+    rrowval = Vector{Ti}(undef, nkept)
+    rnzval = Vector{Tv}(undef, nkept)
+    k = 1
+    @inbounds for j in 1:n
+        rcolptr[j] = k
         for p in colptr[j]:(colptr[j + 1] - 1)
             if mask[p]
-                push!(keep, p)
-                push!(rrowval, rowval[p])
-                push!(rnzval, nzval[p])
+                keep[k] = p
+                rrowval[k] = rowval[p]
+                rnzval[k] = nzval[p]
+                k += 1
             end
         end
     end
-    rcolptr[k + 1] = length(rrowval) + 1
-    reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
-    copyto!(getcolptr(reduced), rcolptr)
-    resize!(rowvals(reduced), length(rrowval))
-    copyto!(rowvals(reduced), rrowval)
-    resize!(nonzeros(reduced), length(rnzval))
-    copyto!(nonzeros(reduced), rnzval)
+    rcolptr[n + 1] = k
+    # Supply the completed buffers to the existing type-stable CSC copy.
+    # Reconstructing via the sparse constructor pulls its diagnostic paths
+    # into inference for every KLU solve.
+    src = LinearSolve.make_SparseMatrixCSC(A)
+    copies = IdDict{Any, Any}()
+    copies[getcolptr(src)] = rcolptr
+    copies[rowvals(src)] = rrowval
+    copies[nonzeros(src)] = rnzval
+    # A single identity cannot map to two different output vectors.
+    length(copies) == 3 || throw(
+        ArgumentError(
+            "sparse reduction requires distinct column pointer, row index and value buffers"
+        )
+    )
+    reduced = specialized_deepcopy(src, copies)
     return keep, reduced
 end
 

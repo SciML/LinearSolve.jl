@@ -439,6 +439,20 @@ function SciMLBase.init(prob::DualBLinearProblem, alg::PureKLUFactorization, arg
     return __init(prob, alg, args...; kwargs...)
 end
 
+# PureKLU has a native mixed-type ldiv! for primal A against a Dual RHS
+# (PureKLUForwardDiffExt): keep A primal instead of promoting it to Dual.
+@inline function LinearSolve.__wants_eltype_promotion(
+        ::PureKLUFactorization, A::AbstractArray{<:Real}, b::AbstractArray{<:Dual}
+    )
+    TA = eltype(A)
+    Tb = eltype(b)
+    if isconcretetype(TA) && isconcretetype(Tb) && !(TA <: Dual) &&
+            TA === ForwardDiff.valtype(Tb)
+        return false
+    end
+    return true
+end
+
 # DualBLinearProblem's A slot is `Union{Number, AbstractArray}`, which a Dual-eltype A
 # also matches, so the b-only opt-out above would otherwise capture both-Dual problems
 # (`DualLinearProblem <: DualBLinearProblem`). Restore the direct dual path for them: a

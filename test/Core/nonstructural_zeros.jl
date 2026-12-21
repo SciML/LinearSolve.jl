@@ -754,5 +754,12 @@ end
     indices = [1, 3]
     A = SparseMatrixCSC(3, 1, indices, indices, [2.0, 0.0])
     assumptions = OperatorAssumptions(false; nonstructural_zeros = NonstructuralZeros.Persistent)
-    @test_throws ArgumentError LinearSolve.init_sparse_reduction(A, assumptions)
+    @test SparseArrays.getcolptr(A) === rowvals(A)
+    red = @inferred LinearSolve.init_sparse_reduction(A, assumptions)
+    @test red.reduced == A && nnz(red.reduced) == 1
+    @test SparseArrays.getcolptr(red.reduced) == [1, 2]
+    @test rowvals(red.reduced) == [1]
+    @test indices == [1, 3]
+    @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), rowvals(red.reduced))
+    @test !Base.mightalias(rowvals(red.reduced), indices)
 end

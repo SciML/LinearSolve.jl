@@ -1583,6 +1583,20 @@ _same_structure(A::SparseMatrixCSC, B::SparseMatrixCSC) =
     size(A) == size(B) && nnz(A) == nnz(B) &&
     getcolptr(A) == getcolptr(B) && rowvals(A) == rowvals(B)
 
+# Only called with the dimensions of a valid CSC and its freshly packed
+# subset. As in SpecializedDeepcopy, keep sparse constructor diagnostics
+# out of the compiled KLU path. Fall back if the storage layout changes.
+@generated function _reduced_csc(
+        fields::Tuple{Int, Int, Vector{Ti}, Vector{Ti}, Vector{Tv}}
+    ) where {Ti, Tv}
+    T = SparseMatrixCSC{Tv, Ti}
+    if fieldnames(T) == (:m, :n, :colptr, :rowval, :nzval) &&
+            fieldtypes(T) == fieldtypes(fields)
+        return Expr(:splatnew, T, :fields)
+    end
+    return :(SparseMatrixCSC(fields...))
+end
+
 function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
@@ -1608,21 +1622,7 @@ function _persistent_reduced(
         end
     end
     rcolptr[n + 1] = k
-    # Supply the completed buffers to the existing type-stable CSC copy.
-    # Reconstructing via the sparse constructor pulls its diagnostic paths
-    # into inference for every KLU solve.
-    src = LinearSolve.make_SparseMatrixCSC(A)
-    copies = IdDict{Any, Any}()
-    copies[getcolptr(src)] = rcolptr
-    copies[rowvals(src)] = rrowval
-    copies[nonzeros(src)] = rnzval
-    # A single identity cannot map to two different output vectors.
-    length(copies) == 3 || throw(
-        ArgumentError(
-            "sparse reduction requires distinct column pointer, row index and value buffers"
-        )
-    )
-    reduced = specialized_deepcopy(src, copies)
+    reduced = _reduced_csc((size(A)..., rcolptr, rrowval, rnzval))
     return keep, reduced
 end
 

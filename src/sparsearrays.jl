@@ -1627,32 +1627,46 @@ _same_structure(A::SparseMatrixCSC, B::SparseMatrixCSC) =
     size(A) == size(B) && nnz(A) == nnz(B) &&
     getcolptr(A) == getcolptr(B) && rowvals(A) == rowvals(B)
 
+# Only called with the dimensions of a valid CSC and its freshly packed
+# subset. As in SpecializedDeepcopy, keep sparse constructor diagnostics
+# out of the compiled KLU path. Fall back if the storage layout changes.
+@generated function _reduced_csc(
+        fields::Tuple{Int, Int, Vector{Ti}, Vector{Ti}, Vector{Tv}}
+    ) where {Ti, Tv}
+    T = SparseMatrixCSC{Tv, Ti}
+    if fieldnames(T) == (:m, :n, :colptr, :rowval, :nzval) &&
+            fieldtypes(T) == fieldtypes(fields)
+        return Expr(:splatnew, T, :fields)
+    end
+    return :(SparseMatrixCSC(fields...))
+end
+
 function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
     ) where {Ti, Tv}
-    _, k = size(A)
-    keep = Int[]
-    rcolptr = Vector{Ti}(undef, k + 1)
-    rrowval = Ti[]
-    rnzval = Tv[]
-    @inbounds for j in 1:k
-        rcolptr[j] = length(rrowval) + 1
+    m, n = Int.(size(A))
+    # A growing union needs independent indices for symbolic reuse checks.
+    # Allocate only the retained entries, even if the prototype is much larger.
+    nkept = count(@view mask[1:(colptr[end] - 1)])
+    keep = Vector{Int}(undef, nkept)
+    rcolptr = Vector{Ti}(undef, n + 1)
+    rrowval = Vector{Ti}(undef, nkept)
+    rnzval = Vector{Tv}(undef, nkept)
+    k = 1
+    @inbounds for j in 1:n
+        rcolptr[j] = k
         for p in colptr[j]:(colptr[j + 1] - 1)
             if mask[p]
-                push!(keep, p)
-                push!(rrowval, rowval[p])
-                push!(rnzval, nzval[p])
+                keep[k] = p
+                rrowval[k] = rowval[p]
+                rnzval[k] = nzval[p]
+                k += 1
             end
         end
     end
-    rcolptr[k + 1] = length(rrowval) + 1
-    reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
-    copyto!(getcolptr(reduced), rcolptr)
-    resize!(rowvals(reduced), length(rrowval))
-    copyto!(rowvals(reduced), rrowval)
-    resize!(nonzeros(reduced), length(rnzval))
-    copyto!(nonzeros(reduced), rnzval)
+    rcolptr[n + 1] = k
+    reduced = _reduced_csc((m, n, rcolptr, rrowval, rnzval))
     return keep, reduced
 end
 

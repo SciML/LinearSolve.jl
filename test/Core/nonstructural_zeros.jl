@@ -720,3 +720,62 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test solve!(cache).u ≈ fill(0.25, n)
     end
 end
+
+@testset "Union growth allocates for the kept CSC entries" begin
+    function grow!(red, A)
+        return @allocated LinearSolve.reduce_operand!(red, A)
+    end
+    for Ti in (Int32, Int64)
+        n = 8192
+        A = SparseMatrixCSC{Float64, Ti}(
+            spdiagm(0 => ones(n), 1 => zeros(n - 1), -1 => zeros(n - 1), 2 => zeros(n - 2))
+        )
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+        red = LinearSolve.init_sparse_reduction(A, assumptions)
+        A[1, 2] = 2.0
+        grow!(red, A)
+        previous = red.reduced
+        A[n, n - 1] = -1.0
+        bytes = grow!(red, A)
+        # One more coupling needs a new, independent factor input. The reduced
+        # operand plus its index map is smaller than the full rows and values.
+        @test bytes < sizeof(rowvals(A)) + sizeof(nonzeros(A))
+        @test nnz(previous) == n + 1 && iszero(previous[n, n - 1])
+        @test red.reduced isa SparseMatrixCSC{Float64, Ti}
+        @test red.reduced == A && nnz(red.reduced) == n + 2
+        @test nonzeros(A)[red.keep] == nonzeros(red.reduced)
+        @test !Base.mightalias(nonzeros(red.reduced), nonzeros(previous))
+        @test !Base.mightalias(rowvals(red.reduced), rowvals(previous))
+        @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), SparseArrays.getcolptr(previous))
+    end
+end
+
+@testset "CSC buffers shared across fields" begin
+    indices = [1, 3]
+    A = SparseMatrixCSC(3, 1, indices, indices, [2.0, 0.0])
+    assumptions = OperatorAssumptions(false; nonstructural_zeros = NonstructuralZeros.Persistent)
+    @test SparseArrays.getcolptr(A) === rowvals(A)
+    red = @inferred LinearSolve.init_sparse_reduction(A, assumptions)
+    @test red.reduced == A && nnz(red.reduced) == 1
+    @test SparseArrays.getcolptr(red.reduced) == [1, 2]
+    @test rowvals(red.reduced) == [1]
+    @test indices == [1, 3]
+    @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), rowvals(red.reduced))
+    @test !Base.mightalias(rowvals(red.reduced), indices)
+end
+
+@testset "CSC wrapper with Int32 dimensions" begin
+    struct Int32SizeCSC{Tv} <: SparseArrays.AbstractSparseMatrixCSC{Tv, Int32}
+        csc::SparseMatrixCSC{Tv, Int32}
+    end
+    Base.size(A::Int32SizeCSC) = Int32.(size(A.csc))
+    SparseArrays.getcolptr(A::Int32SizeCSC) = SparseArrays.getcolptr(A.csc)
+    SparseArrays.rowvals(A::Int32SizeCSC) = rowvals(A.csc)
+    SparseArrays.nonzeros(A::Int32SizeCSC) = nonzeros(A.csc)
+
+    # The stored zero activates Auto without changing the diagonal system.
+    A = Int32SizeCSC(SparseMatrixCSC(2, 2, Int32[1, 3, 4], Int32[1, 2, 2], [2.0, 0.0, 4.0]))
+    for alg in (KLUFactorization(), PureKLUFactorization())
+        @test solve(LinearProblem(A, [4.0, 12.0]), alg).u ≈ [2.0, 3.0]
+    end
+end

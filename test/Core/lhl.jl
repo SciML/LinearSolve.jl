@@ -1104,3 +1104,55 @@ end
         @test solve!(c).u ≈ -ones(2)
     end
 end
+
+@testset "LHL refinement streams repeated sparse diagonals" begin
+    rng = MersenneTwister(33)
+    n = 96
+    for T in (Float32, Float64), Ti in (Int32, Int64)
+        J = spdiagm(-2 => randn(rng, T, n - 2), 0 => fill(T(4), n), 1 => randn(rng, T, n - 1))
+        J = convert(SparseMatrixCSC{T, Ti}, J)
+        m = Diagonal(fill(T(-1), n))
+        b, x = randn(rng, T, n), randn(rng, T, n)
+        W = WOperator{true}(m, T(0.1), J, zeros(T, n))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        function check_product()
+            @test (J - m / W.gamma) * solve!(cache).u ≈ b
+            c = cache.cacheval
+            @test c.product !== nothing
+            expected = mul!(similar(x), W, x)
+            LinearSolve._lhl_residual!(c.residual, c, W, x, b)
+            @test c.residual ≈ b - expected
+        end
+        check_product()
+        packed = cache.cacheval.product
+        update_gamma!(cache, T(0.2))
+        check_product()
+        @test cache.cacheval.product === packed
+        nonzeros(J) .*= T(0.75)
+        mark_jacobian_updated!(W)
+        check_product()
+        @test cache.cacheval.product === packed
+        # Same nnz, different positions and run boundaries.
+        J[3, 1] = 0
+        dropzeros!(J)
+        J[5, 1] = T(0.25)
+        mark_jacobian_updated!(W)
+        check_product()
+        @test cache.cacheval.product !== packed
+        # Losing and regaining the original dimension requires repacking.
+        m.diag[2] = zero(T)
+        @test (J - m / W.gamma) * solve!(cache).u ≈ b
+        @test cache.cacheval.product === nothing
+        m.diag[2] = -one(T)
+        check_product()
+        plain = init(LinearProblem(W, b), LHLFactorization(refine = 0))
+        solve!(plain)
+        @test plain.cacheval.product === nothing
+    end
+    J = sprand(rng, n, n, 0.1) + 10I
+    W = WOperator{true}(Diagonal(ones(n)), 0.01, J, zeros(n))
+    b = randn(rng, n)
+    cache = init(LinearProblem(W, b), LHLFactorization())
+    @test (J - 100I) * solve!(cache).u ≈ b
+    @test cache.cacheval.product === nothing
+end

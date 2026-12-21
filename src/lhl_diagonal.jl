@@ -17,6 +17,8 @@ struct LHLSchur{T, M}
     rhs_a::Vector{T}
 end
 
+include("lhl_product.jl")
+
 mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     ws::WS
     jac::Union{Nothing, J}
@@ -29,6 +31,7 @@ mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     assembled::Bool
     residual::Vector{T}
     solution::Vector{T}
+    product::Union{Nothing, LHLProduct{T}}
 end
 
 function _lhl_matrix(J, T)
@@ -55,8 +58,9 @@ function _lhl_diagonal_cache(original, A, u, alg)
     _lhl_load_shift!(ws, -(μ / A.gamma), one(T))
     c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma)}(
         ws, original, m, A.gamma, S, plan, scale, μ, assembled,
-        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m))
+        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m)), nothing
     )
+    _lhl_refresh_product!(c, A, alg, true)
     _lhl_claim!(A)
     return c
 end
@@ -175,7 +179,9 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
         else
             _lhl_do_reduce!(c.ws, S, alg)
         end
+        analyze = invalid || new_pattern || c.assembled || c.schur !== nothing
         c.effective, c.schur, c.scale, c.μ, c.assembled = S, plan, scale, μ, assembled
+        _lhl_refresh_product!(c, A, alg, analyze)
     elseif changed
         c.μ = first(m)
     end
@@ -230,7 +236,12 @@ function _lhl_matrix_residual!(r, c, A, x, b)
         @. r = b - r
         return r
     else
-        mul!(r, _lhl_jacobian(A), x, one(eltype(r)), zero(eltype(r)))
+        p = c.product
+        if p !== nothing && x isa Vector{eltype(r)} && b isa Vector{eltype(r)}
+            _lhl_product_mul!(r, p, rowvals(c.effective), x)
+        else
+            mul!(r, _lhl_jacobian(A), x, one(eltype(r)), zero(eltype(r)))
+        end
     end
     if isempty(c.scale)
         shift = c.μ / c.gamma

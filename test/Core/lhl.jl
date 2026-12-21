@@ -153,7 +153,7 @@ end
     J = randn(MersenneTwister(15), n, n)
     b = randn(MersenneTwister(16), n)
     # A general mass matrix would need a Hessenberg–triangular reduction of the pencil.
-    Wm = WOperator{true}(Diagonal(collect(1.0:n)), 0.1, J, zeros(n))
+    Wm = WOperator{true}(Tridiagonal(ones(n - 1), ones(n), ones(n - 1)), 0.1, J, zeros(n))
     @test_throws ArgumentError solve(LinearProblem(Wm, b), LHLFactorization())
     @test_throws ArgumentError update_gamma!(
         init(LinearProblem(rand(3, 3), rand(3)), LHLFactorization()), 0.1
@@ -529,4 +529,92 @@ end
     mark_jacobian_updated!(W)
     @test (@allocated solve!(cache)) == plain
     @test copy(cache.u) == ref
+end
+
+@testset "diagonal mass and index-1 elimination" begin
+    rng = MersenneTwister(118)
+    n = 9
+    b = randn(rng, n)
+    J0 = randn(rng, n, n) - 7I
+    for J in (J0, sparse(J0)), refine in (0, 1)
+        M = Diagonal(collect(1.0:n))
+        W = WOperator{true}(M, 0.1, J, zeros(n))
+        cache = init(LinearProblem(W, b), LHLFactorization(; refine))
+        for idx in (Int[], [2, 5], [1, 3, 5], Int[])
+            M.diag .= 1:n
+            M.diag[idx] .= 0
+            @test solve!(cache).u ≈ (J - M / W.gamma) \ b
+            c = cache.cacheval
+            old = c.ws
+            schur = c.schur
+            @test (schur === nothing) == isempty(idx)
+            @test !jacobian_stale(W)
+            for γ in (0.03, -0.5, 0.4)
+                update_gamma!(cache, γ)
+                x = solve!(cache).u
+                @test x ≈ (J - M / γ) \ b rtol = 1.0e-10
+                @test old === c.ws && schur === c.schur
+                @test solve!(cache; adjoint = true).u ≈ (J - M / γ)' \ b rtol = 1.0e-10
+            end
+            J[1, 1] -= 0.2
+            mark_jacobian_updated!(W)
+            @test solve!(cache).u ≈ (J - M / W.gamma) \ b
+        end
+    end
+end
+
+@testset "singular algebraic block and recovery" begin
+    b = [1.0, -2.0]
+    for J in ([0.0 1.0; 1.0 0.0], sparse([0.0 1.0; 1.0 0.0]))
+        M = Diagonal([1.0, 0.0])
+        W = WOperator{true}(M, 1.0, J, zeros(2))
+        cache = init(LinearProblem(W, b), LHLFactorization(; refine = 0))
+        for pivot in (0.0, 1.0e-25, -2.0)
+            J[2, 2] = pivot
+            mark_jacobian_updated!(W)
+            for γ in (1.0, 0.3)
+                update_gamma!(cache, γ)
+                @test solve!(cache).u ≈ (J - M / γ) \ b
+                @test cache.cacheval.assembled == (pivot != -2.0)
+            end
+        end
+        fill!(M.diag, 2.0)
+        @test solve!(cache).u ≈ (J - M / W.gamma) \ b
+        fill!(M.diag, 0.0)
+        @test solve!(cache).u ≈ J \ b
+    end
+end
+
+@testset "complex diagonal shifts and interleaved algebraic rows" begin
+    J = [-4.0 1 1 2; 1 -3 2 1; 0 1 -4 1; 1 0 1 -5]
+    M = Diagonal([0.0, 1.0, 0.0, 2.0])
+    b = ComplexF64[1, 2im, 3, 4]
+    for A in (J, sparse(J))
+        W = WOperator{true}(M, 0.5 + 0.1im, A, zero(b))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+        update_gamma!(cache, -0.5im)
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+    end
+end
+
+@testset "singular differential shift" begin
+    J = [2.0 0.0; 0.0 -3.0]
+    W = WOperator{true}(Diagonal([2.0, 0.0]), 1.0, J, zeros(2))
+    cache = init(LinearProblem(W, ones(2)), LHLFactorization())
+    @test !LinearSolve.SciMLBase.successful_retcode(solve!(cache))
+    update_gamma!(cache, 0.1)
+    @test solve!(cache).u ≈ (J - W.mass_matrix / W.gamma) \ ones(2)
+end
+
+@testset "assembled fallback preserves complex shifts" begin
+    for A in ([0.0 1.0; 1.0 0.0], sparse([0.0 1.0; 1.0 0.0]))
+        M = Diagonal([1.0, 0.0])
+        b = ComplexF64[1, 2im]
+        W = WOperator{true}(M, 0.25im, A, zero(b))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+        update_gamma!(cache, 1.0im)
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+    end
 end

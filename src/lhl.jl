@@ -21,7 +21,13 @@ Give it the system matrix unassembled, as a `SciMLOperators.WOperator` — the s
 `J - M/γ` an implicit solver already builds — and move the shift with
 [`update_gamma!`](@ref).  A `WOperator` whose Jacobian is a dense matrix or matrix-backed
 operator is also what `defaultalg` selects this algorithm for, at sizes where the
-reduction pays.  The mass matrix must be a multiple of `I`.
+reduction pays.  Automatic selection requires a scalar mass matrix.
+
+An explicit `LHLFactorization()` also accepts a `Diagonal` mass matrix. Nonzero
+rows are scaled by the diagonal. For index-1 systems the algebraic rows are
+eliminated first with a Schur complement. Its factorization and the differential
+reduction are reused across shifts. A singular algebraic block falls back to the
+assembled system. Refinement uses the original, unscaled equations.
 
 Handed an ordinary matrix `A`, it solves `Ax = b` as `Z H⁻¹ Z⁻¹ b`; that works, but it is
 strictly worse than an LU and the algorithm has no reason to be chosen.
@@ -117,13 +123,18 @@ function init_cacheval(
     (A isa AbstractMatrix || A isa WOperator) ||
         return LHLCache(LHLWorkspace{eltype(u)}(0), Nothing)
     J = _lhl_jacobian(A)
+    if A isa WOperator && A.mass_matrix isa Diagonal
+        return _lhl_diagonal_cache(J, A, u, alg)
+    end
+    return LHLCache(_lhl_workspace(J, _lhl_shift_eltype(A, u), alg), typeof(J))
+end
+
+function _lhl_workspace(J, TG, alg)
     if issparsematrixcsc(J)
         # The sparse extension chooses its per-block factorization during analysis.
-        F = lhl(J; shift = _lhl_shift_eltype(A, u), thread = _lhl_unwrap(_lhl_thread(alg)))
-        return LHLCache(F, typeof(J))
+        return lhl(J; shift = TG, thread = _lhl_unwrap(_lhl_thread(alg)))
     end
-    ws = LHLWorkspace{eltype(J)}(size(A, 1); shift = _lhl_shift_eltype(A, u))
-    return LHLCache(ws, typeof(J))
+    return LHLWorkspace{eltype(J)}(size(J, 1); shift = TG)
 end
 
 _lhl_do_reduce!(ws::LHLWorkspace, J, alg::LHLFactorization) =
@@ -232,11 +243,10 @@ function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
         ArgumentError("LHLFactorization requires a matrix or a WOperator, got $(typeof(A))")
     )
     c = LinearSolve.@get_cacheval(cache, :LHLFactorization)
-    ws = c.ws
     # Sync unconditionally rather than only on `isfresh`: the checks are a pointer and a
     # scalar compare, free next to the solve, and it makes an in-place `J .= …` followed by
     # `mark_jacobian_updated!` enough on its own, with no `reinit!`.
-    _lhl_sync!(c, A, alg, cache.isfresh)
+    ws = _lhl_sync!(c, A, alg, cache.isfresh)
     cache.isfresh = false
     if ws.info != 0
         retcode = ws.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
@@ -245,9 +255,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LHLFactorization; kwargs...)
         )
     end
     y = cache.u
-    copyto!(y, cache.b)
-    lhl_ldiv!(y, ws)
-    lhl_refine!(y, A, cache.b, ws, alg.refine)
+    _lhl_solve!(y, c, A, cache.b, alg.refine)
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 
@@ -291,3 +299,11 @@ function _update_gamma!(cache::LinearCache, c::LHLCache, A::WOperator)
     end
     return cache
 end
+
+function _lhl_solve!(y, c::LHLCache, A, b, refine)
+    copyto!(y, b)
+    lhl_ldiv!(y, c.ws)
+    return lhl_refine!(y, A, b, c.ws, refine)
+end
+
+include("lhl_diagonal.jl")

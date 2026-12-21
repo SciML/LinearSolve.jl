@@ -284,6 +284,7 @@ accuracy tradeoff, complex shifts, and the limits.
 
 ```@docs
 LHLFactorization
+LinearSolve.supports_diagonal_mass_matrix
 update_gamma!
 ```
 

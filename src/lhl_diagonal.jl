@@ -116,6 +116,11 @@ end
 function _lhl_plan(J, m, γ, old = nothing)
     length(m) == size(J, 1) || throw(DimensionMismatch("mass and Jacobian sizes differ"))
     T = eltype(J)
+    # Even a constant shift can make J*x and M*x/γ cancel to a spurious
+    # zero residual. Subtract the coefficients before multiplying instead.
+    if _lhl_cancellation(J, m, γ)
+        return _lhl_assembled(J, m, γ), nothing, T[], zero(T), true
+    end
     if _lhl_scalar(m)
         # Sparse LHL retains its input. Own its structure across dropzeros!(J).
         S = J
@@ -131,7 +136,7 @@ function _lhl_plan(J, m, γ, old = nothing)
     end
     d = filter(!iszero, convert.(T, m))
     lo, hi = extrema(abs, d)
-    if lo > sqrt(eps(real(T))) * hi && !_lhl_cancellation(J, m, γ)
+    if lo > sqrt(eps(real(T))) * hi
         result = length(d) == length(m) ? (copy(J), nothing) : _lhl_schur(J, m)
         if result !== nothing
             S, plan = result
@@ -155,9 +160,7 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     fresh || changed || c.gamma != γ || return c.ws
     T = eltype(c.residual)
     rebuild = fresh || c.assembled || (changed && (!isempty(c.scale) || length(m) != length(c.mass) || !_lhl_scalar(m)))
-    if !rebuild && !isempty(c.scale)
-        rebuild = _lhl_cancellation(original, m, γ, T)
-    end
+    rebuild = rebuild || _lhl_cancellation(original, m, γ, T)
     # A failed reduction or shift must force fresh analysis on the next solve.
     invalid = c.jac === nothing
     c.jac = nothing

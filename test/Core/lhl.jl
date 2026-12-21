@@ -886,6 +886,26 @@ end
     end
 end
 
+@testset "LHL checks cancellation before splitting a constant diagonal" begin
+    for form in (identity, sparse), callback in (true, false), (a, m, rhs) in (
+                (5.0000000000179785, 5.0, 2.0^-36),
+                (2.9375112f0, 2.9375f0, 2.0f0^-16),
+            )
+        J = form(diagm(fill(a, 2)))
+        M = Diagonal(fill(m, 2))
+        b = fill(rhs, 2)
+        W = WOperator{true}(M, one(a), J, zeros(Float32, 2), callback ? J : nothing)
+        c = init(LinearProblem(W, b), LHLFactorization())
+        for γ in (one(a), oftype(a, 2), one(a))
+            update_gamma!(c, γ)
+            s = solve!(c)
+            @test SciMLBase.successful_retcode(s)
+            @test norm((J - M / γ) * s.u - b, Inf) <= sqrt(eps(typeof(a))) * norm(b, Inf)
+            @test c.cacheval.assembled == isone(γ)
+        end
+    end
+end
+
 @testset "LHL leaves view and range masses intact" begin
     b = ones(2)
     J = diagm([-3.0, -2.0])

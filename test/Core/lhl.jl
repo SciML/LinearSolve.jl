@@ -740,6 +740,21 @@ end
     end
 end
 
+@testset "LHL owns and reuses the scalar CSC pattern" begin
+    J = sparse([-3.0 1; 2 -4])
+    W = WOperator{true}(Diagonal(ones(2)), 0.5, J, zeros(2))
+    b = ones(2)
+    c = init(LinearProblem(W, b), LHLFactorization())
+    solve!(c)
+    owned = c.cacheval.effective
+    @test owned !== J
+    nonzeros(J) .*= 2
+    mark_jacobian_updated!(W)
+    @test (J - 2I) * solve!(c).u ≈ b
+    @test c.cacheval.effective === owned
+    @test owned == J
+end
+
 @testset "LHL sparse refresh and recovery" begin
     J = sparse(Float32[0 1 1; 1 -1 0; 1 0 0])
     M = Diagonal(ones(Float32, 3))

@@ -108,12 +108,27 @@ function _lhl_assembled(J, m, γ)
     return convert(typeof(J), J - Diagonal(convert.(eltype(J), m) ./ γ))
 end
 
-function _lhl_plan(J, m, γ)
+function _lhl_same_pattern(S, old)
+    S === old && return true
+    size(S) == size(old) || return false
+    issparsematrixcsc(S) || return true
+    return getcolptr(S) == getcolptr(old) && rowvals(S) == rowvals(old)
+end
+
+function _lhl_plan(J, m, γ, old = nothing)
     length(m) == size(J, 1) || throw(DimensionMismatch("mass and Jacobian sizes differ"))
     T = eltype(J)
     if _lhl_scalar(m)
         # Sparse LHL retains its input. Own its structure across dropzeros!(J).
-        S = issparsematrixcsc(J) ? copy(J) : J
+        S = J
+        if issparsematrixcsc(J)
+            if old !== nothing && _lhl_same_pattern(J, old)
+                copyto!(nonzeros(old), nonzeros(J))
+                S = old
+            else
+                S = copy(J)
+            end
+        end
         return S, nothing, T[], isempty(m) ? zero(T) : T(first(m)), false
     end
     d = filter(!iszero, convert.(T, m))
@@ -150,12 +165,8 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     c.jac = nothing
     if rebuild
         J = _lhl_matrix(original, T)
-        S, plan, scale, μ, assembled = _lhl_plan(J, m, γ)
-        old = c.effective
-        new_pattern = size(S) != size(old) || (
-            issparsematrixcsc(S) &&
-                (getcolptr(S) != getcolptr(old) || rowvals(S) != rowvals(old))
-        )
+        S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective)
+        new_pattern = !_lhl_same_pattern(S, c.effective)
         if invalid || new_pattern
             c.ws = _lhl_reduction(S, alg)
         else

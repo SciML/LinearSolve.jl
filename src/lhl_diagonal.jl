@@ -17,7 +17,7 @@ struct LHLSchur{T, M}
     rhs_a::Vector{T}
 end
 
-mutable struct LHLDiagonalCache{WS, J, T, M, D, G, P}
+mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     ws::WS
     jac::Union{Nothing, J}
     mass::D
@@ -29,7 +29,6 @@ mutable struct LHLDiagonalCache{WS, J, T, M, D, G, P}
     assembled::Bool
     residual::Vector{T}
     solution::Vector{T}
-    action::P
 end
 
 function _lhl_matrix(J, T)
@@ -54,10 +53,9 @@ function _lhl_diagonal_cache(original, A, u, alg)
     S, plan, scale, μ, assembled = _lhl_plan(J, m, A.gamma)
     ws = _lhl_reduction(S, alg)
     _lhl_load_shift!(ws, -(μ / A.gamma), one(T))
-    action = isnothing(A.jacvec) ? nothing : _lhl_action(A)
-    c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma), typeof(action)}(
+    c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma)}(
         ws, original, m, A.gamma, S, plan, scale, μ, assembled,
-        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m)), action
+        zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m))
     )
     _lhl_claim!(A)
     return c
@@ -211,18 +209,25 @@ function _lhl_solve!(Y::AbstractMatrix, c::LHLDiagonalCache, A, B, alg)
 end
 
 function _lhl_residual!(r, c, A, x, b)
-    if !isnothing(A.jacvec)
-        # WOperator applies the mass with inv(gamma) at gamma's precision.
-        # Take just the Jacobian action and subtract the promoted shift below.
-        mul!(r, _lhl_unshifted!(c, A), x)
-    elseif c.assembled
+    if !c.assembled && !isnothing(A.jacvec)
+        # Preserve the callback's output prototype, including for a view
+        # or range as mass storage. Verify its correction separately below.
+        mul!(r, A, x)
+        @. r = b - r
+        return r
+    end
+    return _lhl_matrix_residual!(r, c, A, x, b)
+end
+
+function _lhl_matrix_residual!(r, c, A, x, b)
+    if c.assembled
         mul!(r, c.effective, x, one(eltype(r)), zero(eltype(r)))
         @. r = b - r
         return r
     else
         mul!(r, _lhl_jacobian(A), x, one(eltype(r)), zero(eltype(r)))
     end
-    if isempty(c.scale) && !c.assembled
+    if isempty(c.scale)
         shift = c.μ / c.gamma
         @. r = b - (r - shift * x)
     else
@@ -258,7 +263,12 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
         x .+= r
     end
     # Roundoff in the Schur complement can hide an exactly singular shift.
-    if !isempty(c.scale) && !_lhl_accurate(_lhl_residual!(r, c, A, x, b), b)
+    check_reduction = !isempty(c.scale)
+    # A callback may round J*x to state precision before subtracting the
+    # shift. Check against the matrix even for a constant diagonal.
+    check_callback = alg.refine > 0 && !c.assembled && !isnothing(A.jacvec)
+    if (check_reduction && !_lhl_accurate(_lhl_residual!(r, c, A, x, b), b)) ||
+            (check_callback && !_lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b))
         rc = _lhl_retry!(x, c, b, alg)
         rc == ReturnCode.Success || return rc
     end

@@ -315,7 +315,7 @@ end
 # Only WOperator knows the prototype required by the Jacobian product.
 # Isolate that action on a private copy when the shift needs different
 # arithmetic. Never change the caller's operator or access its scratch.
-function _lhl_action(A, buffer = nothing)
+function _lhl_action(A, buffer)
     op = copy(A)
     op.mass_matrix = zero(A.mass_matrix)
     op.gamma = one(A.gamma)

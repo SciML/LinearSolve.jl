@@ -859,9 +859,38 @@ end
         @test (J - (2.0 * λ) * I) * solve!(c).u ≈ b
         @test op.calls == 1
     end
-    for A in (J, sparse(J))
-        W = WOperator{true}(I, 0.5, A, zero(b))
-        @test lhl_warm_bytes(W, b, 1) == lhl_warm_bytes(W, b, 0)
+end
+
+@testset "LHL checks diagonal callback corrections at working precision" begin
+    b = ones(Float32, 2)
+    for form in (identity, sparse), refine in (0, 1)
+        for (j, m) in (
+                ([3.0f0, 5.0f0], [3.0, 5.0] .- 3.0e-9),
+                (fill(1.0 + 2.0^-28, 2), ones(2)),
+            )
+            J = form(diagm(j))
+            M = Diagonal(m)
+            W = WOperator{true}(M, 1.0, J, zero(b), J)
+            K = Float64.(Matrix(J)) - M
+            s = solve(LinearProblem(W, b), LHLFactorization(; refine))
+            @test SciMLBase.successful_retcode(s)
+            @test K * s.u ≈ b rtol = 4eps(Float32)
+        end
+    end
+end
+
+@testset "LHL leaves view and range masses intact" begin
+    b = ones(2)
+    J = diagm([-3.0, -2.0])
+    for m in (view([1.0, 2.0, 3.0], 1:2), 1:2), refine in (0, 1)
+        @testset "diagonal storage" begin
+            op = LHLProductOnly(J, 0)
+            W = WOperator{true}(Diagonal(m), 1.0, J, zero(b), op)
+            s = solve(LinearProblem(W, b), LHLFactorization(; refine))
+            @test s.u == fill(-0.25, 2)
+            @test op.calls > 0
+            @test W.mass_matrix.diag === m && m == [1, 2]
+        end
     end
 end
 

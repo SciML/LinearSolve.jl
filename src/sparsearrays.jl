@@ -1601,7 +1601,7 @@ function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
     ) where {Ti, Tv}
-    n = size(A, 2)
+    m, n = Int.(size(A))
     # A growing union needs independent indices for symbolic reuse checks.
     # Allocate only the retained entries, even if the prototype is much larger.
     nkept = count(@view mask[1:(colptr[end] - 1)])
@@ -1622,7 +1622,7 @@ function _persistent_reduced(
         end
     end
     rcolptr[n + 1] = k
-    reduced = _reduced_csc((size(A)..., rcolptr, rrowval, rnzval))
+    reduced = _reduced_csc((m, n, rcolptr, rrowval, rnzval))
     return keep, reduced
 end
 

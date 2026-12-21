@@ -763,3 +763,19 @@ end
     @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), rowvals(red.reduced))
     @test !Base.mightalias(rowvals(red.reduced), indices)
 end
+
+@testset "CSC wrapper with Int32 dimensions" begin
+    struct Int32SizeCSC{Tv} <: SparseArrays.AbstractSparseMatrixCSC{Tv, Int32}
+        csc::SparseMatrixCSC{Tv, Int32}
+    end
+    Base.size(A::Int32SizeCSC) = Int32.(size(A.csc))
+    SparseArrays.getcolptr(A::Int32SizeCSC) = SparseArrays.getcolptr(A.csc)
+    SparseArrays.rowvals(A::Int32SizeCSC) = rowvals(A.csc)
+    SparseArrays.nonzeros(A::Int32SizeCSC) = nonzeros(A.csc)
+
+    # The stored zero activates Auto without changing the diagonal system.
+    A = Int32SizeCSC(SparseMatrixCSC(2, 2, Int32[1, 3, 4], Int32[1, 2, 2], [2.0, 0.0, 4.0]))
+    for alg in (KLUFactorization(), PureKLUFactorization())
+        @test solve(LinearProblem(A, [4.0, 12.0]), alg).u ≈ [2.0, 3.0]
+    end
+end

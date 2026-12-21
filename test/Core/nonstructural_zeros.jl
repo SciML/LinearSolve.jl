@@ -615,6 +615,33 @@ reduction(cache) = cache.cacheval.sparse_reduction
     end
 
     # The reduction pattern check compares against the operand that was last factorized.
+    @testset "a warm solve preserves the union until the matrix is fresh ($initial)" for initial in (1.0, 0.0)
+        A = sparse(triu(ones(5, 5)))
+        A[diagind(A)] .= 4.0
+        A[1, 2:5] .= 0
+        B = copy(A)
+        B[1, 3:5] .= 1
+        B[2, 3:5] .= 0
+        @test nnz(A) == nnz(B) == 15
+        prototype = copy(A)
+        nonzeros(prototype) .= initial
+        x = collect(1.0:5.0)
+        cache = init(LinearProblem(prototype, A * x), PureKLUFactorization(check_pattern = false))
+        cache.A = copy(A)
+        @test solve!(cache).u ≈ x
+        red = cache.sparse_reduction
+        @test red.active && red.cache_union
+        # Only reassigning A makes the edited values visible to the factorization.
+        copyto!(nonzeros(cache.A), nonzeros(B))
+        cache.b = 2 .* (A * x)
+        @test solve!(cache).u ≈ 2x
+        @test red.cache_union
+        cache.A = cache.A
+        cache.b = B * x
+        @test solve!(cache).u ≈ x
+        @test !red.cache_union && red.structure_changed
+    end
+
     @testset "a warm solve leaves the reduction pattern check intact" begin
         A = sparse(Float64[4 1 1 1; 1 4 1 1; 1 1 4 1; 1 1 1 4])
         A[1, 2] = 0.0

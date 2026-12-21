@@ -1672,11 +1672,10 @@ _reduction_changed(::Nothing) = false
 _reduction_changed(red::SparseReduction) =
     red.active && !red.cache_union && red.structure_changed
 
-# A warm solve skips prototype scans and per-solve copies. An active union
-# still refreshes the buffer that a factorization may alias.
+# Only advance the reduction when updating the factors. A warm solve must
+# leave the previous pattern intact for the next symbolic reuse check.
 function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
-    !isfresh && (!red.active || !red.cache_union) && return A
-    return LinearSolve.reduce_operand!(red, A)
+    return isfresh ? LinearSolve.reduce_operand!(red, A) : A
 end
 
 function LinearSolve.reduce_operand!(red::SparseReduction, A)

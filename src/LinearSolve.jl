@@ -797,6 +797,14 @@ useblis(x) = false
 usecuda(x) = false
 usemetal(x) = false
 
+const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
+error_no_cudss_lu(A) = nothing
+cudss_loaded(A) = false
+is_cusparse(A) = false
+is_cusparse_csr(A) = false
+
+is_cusparse_csc(A) = false
+
 # Formerly ext/LinearSolveSparseArraysExt.jl; kept as one excisable unit, see its
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
@@ -819,14 +827,6 @@ PrecompileTools.@compile_workload begin
     bblocked = rand(80)
     sol = solve(LinearProblem(Ablocked, bblocked), GenericLUFactorization())
 end
-
-const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
-error_no_cudss_lu(A) = nothing
-cudss_loaded(A) = false
-is_cusparse(A) = false
-is_cusparse_csr(A) = false
-
-is_cusparse_csc(A) = false
 
 PrecompileTools.@compile_workload begin
     Asparse = SparseArrays.sprand(4, 4, 0.3) + I

@@ -610,8 +610,11 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test solve!(cache).u ≈ Matrix(A) \ cache.b
         @test red.reduced !== reduced
         @test nnz(red.reduced) == n + 1
+        updated = red.reduced
         reinit!(cache; A = 2A)
         @test solve!(cache).u ≈ Matrix(2A) \ cache.b
+        @test red.reduced === updated
+        @test !red.structure_changed
     end
 
     # The reduction pattern check compares against the operand that was last factorized.

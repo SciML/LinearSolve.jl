@@ -1672,6 +1672,30 @@ _reduction_changed(::Nothing) = false
 _reduction_changed(red::SparseReduction) =
     red.active && !red.cache_union && red.structure_changed
 
+# Preserve the previous CSC indices for symbolic reuse. On a mismatch the
+# caller replaces the entire operand, so a partially written prefix is fine.
+function _refresh_reduced_values!(workspace, A::SparseMatrixCSC)
+    size(workspace) == size(A) || return false
+    Base.mightalias(nonzeros(workspace), nonzeros(A)) && return false
+    rows, values = rowvals(A), nonzeros(A)
+    compact_rows, compact_values = rowvals(workspace), nonzeros(workspace)
+    @inbounds for j in axes(A, 2)
+        compact_range = nzrange(workspace, j)
+        k = first(compact_range)
+        for p in nzrange(A, j)
+            if !iszero(values[p])
+                if k > last(compact_range) || rows[p] != compact_rows[k]
+                    return false
+                end
+                compact_values[k] = values[p]
+                k += 1
+            end
+        end
+        k <= last(compact_range) && return false
+    end
+    return true
+end
+
 # Only advance the reduction when updating the factors. A warm solve must
 # leave the previous pattern intact for the next symbolic reuse check.
 function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
@@ -1702,6 +1726,11 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
     # per-solve dropzeros: drop this matrix's own zeros and let the inner solver
     # re-analyze when the pattern changes (no cross-solve union assumed).
     if !red.cache_union
+        if A isa SparseMatrixCSC && _refresh_reduced_values!(red.reduced, A)
+            red.structure_changed = false
+            red.nrefactor += 1
+            return red.reduced
+        end
         new_reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
         dropzeros!(new_reduced)
         # Dropping entries that were being dropped anyway changes the stored pattern and

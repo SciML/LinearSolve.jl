@@ -200,7 +200,7 @@ lualgs = (
     RFLUFactorization(),
     NormalCholeskyFactorization(),
 )
-@testset "Failure" begin
+@testset "Singular" begin
     for alg in lualgs
         @show alg
         A = [1.0 1.0; 1.0 1.0]
@@ -214,8 +214,50 @@ lualgs = (
             @test SciMLBase.successful_retcode(sol.retcode)
         else
             @test !SciMLBase.successful_retcode(sol.retcode)
+            @test sol.retcode === ReturnCode.Singular
         end
     end
+end
+
+@testset "Unpivoted direct solver failures" begin
+    A = [0.0 1.0; 1.0 0.0]
+    b = [1.0, 2.0]
+    alias = LinearAliasSpecifier(alias_A = true)
+    for alg in (
+            LUFactorization(; pivot = NoPivot()), GenericLUFactorization(NoPivot()),
+            RFLUFactorization(; pivot = Val(false)),
+            GenericFactorization(A -> lu(A, NoPivot(); check = false)),
+        )
+        @test solve(LinearProblem(copy(A), b), alg; alias).retcode == ReturnCode.Failure
+    end
+    sol = solve(LinearProblem(copy(A), b), LUFactorization())
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u == [2.0, 1.0]
+
+    prob32 = LinearProblem(Float32.(A), Float32.(b))
+    @test solve(prob32, RF32MixedLUFactorization(; pivot = Val(false))).retcode === ReturnCode.Failure
+    sol32 = solve(prob32, RF32MixedLUFactorization(; pivot = Val(true)))
+    @test sol32.retcode === ReturnCode.Success
+    @test sol32.u == Float32[2.0, 1.0]
+
+    A = [1.0 0.0; 1.0 0.0; 0.0 0.0]
+    b = [2.0, 2.0, 0.0]
+    sol = solve(LinearProblem(copy(A), b), QRFactorization())
+    @test sol.retcode == ReturnCode.Singular
+    if !SciMLBase.successful_retcode(sol)
+        sol = solve(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+    end
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [2.0, 0.0]
+end
+
+@testset "Normal equations can lose rank on full-rank input" begin
+    A = [1.0 1.0; 0.0 2.0^-30; 0.0 0.0]
+    b = [2.0, 2.0^-30, 0.0]
+    @test solve(LinearProblem(copy(A), b), NormalCholeskyFactorization()).retcode == ReturnCode.Failure
+    sol = solve(LinearProblem(copy(A), b), QRFactorization(ColumnNorm()))
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [1.0, 1.0]
 end
 
 rankdeficientalgs = (
@@ -291,24 +333,31 @@ staticarrayalgs = (
     @test_broken sol = solve(prob1, QRFactorization()) # Needs StaticArrays `qr` fix
 end
 
-@testset "Non-finite or singular factorization reports Failure (#1349)" begin
+@testset "Failure and singular return codes for invalid factorizations" begin
     b = [1.0, 2.0]
+    singular = ones(2, 2)
     algs = (
         LUFactorization(), GenericLUFactorization(), GESVFactorization(),
         GenericFactorization(lu!), GenericFactorization(lu),
         GenericFactorization(qr), GenericFactorization(),
     )
-    for A in ([1.0 NaN; 2.0 3.0], [1.0 Inf; 2.0 3.0], [1.0 1.0; 1.0 1.0])
+    for A in ([1.0 NaN; 2.0 3.0], [1.0 Inf; 2.0 3.0], singular)
         for alg in algs
             # `GenericFactorization()` (`factorize`) factorizes eagerly in
             # `init_cacheval`, so a singular matrix still throws at `init`;
             # its `solve!`-time behaviour is covered by the refactorization
             # cases below.
-            if A == [1.0 1.0; 1.0 1.0] && alg isa GenericFactorization{typeof(factorize)}
+            if A === singular && alg isa GenericFactorization{typeof(factorize)}
                 continue
             end
             sol = solve(LinearProblem(copy(A), copy(b)), alg)
-            @test sol.retcode == ReturnCode.Failure
+            reports_singular = alg isa Union{
+                LUFactorization, GenericLUFactorization, GESVFactorization,
+                GenericFactorization{typeof(qr)},
+            }
+            expected = A === singular && reports_singular ?
+                ReturnCode.Singular : ReturnCode.Failure
+            @test sol.retcode == expected
         end
     end
 
@@ -318,8 +367,8 @@ end
         @test sol.retcode == ReturnCode.Failure
     end
 
-    # Refactorization onto a bad matrix (the ODE W-matrix case) must report
-    # Failure through the retcode so the caller can reject the step.
+    # Refactorization must report an unsuccessful retcode so the caller can
+    # reject the step (for example, on an invalid ODE W-matrix).
     for alg in (
             LUFactorization(), GenericLUFactorization(),
             GenericFactorization(lu!), GenericFactorization(lu),
@@ -329,8 +378,9 @@ end
         @test solve!(cache).retcode == ReturnCode.Success
         cache.A = [1.0 NaN; 2.0 3.0]
         @test solve!(cache).retcode == ReturnCode.Failure
-        cache.A = [1.0 1.0; 1.0 1.0]
-        @test solve!(cache).retcode == ReturnCode.Failure
+        cache.A = copy(singular)
+        expected = alg isa GenericFactorization ? ReturnCode.Failure : ReturnCode.Singular
+        @test solve!(cache).retcode == expected
     end
 
     # A wrapped factorization that throws on failure (`PosDefException` from
@@ -374,10 +424,10 @@ end
             @test sol.u isa (rhs isa SVector ? SVector : SMatrix)
             @test sol.u ≈ pinv(Matrix(A)) * (rhs isa SVector ? Vector(rhs) : Matrix(rhs))
 
-            # Explicit LUFactorization reports Failure without throwing,
+            # Explicit LUFactorization reports Singular without throwing,
             # matching the dense LUFactorization behavior on singular input.
             sole = solve(LinearProblem(A, rhs), LUFactorization())
-            @test sole.retcode == ReturnCode.Failure
+            @test sole.retcode == ReturnCode.Singular
             @test all(isfinite, sole.u)
         end
     end
@@ -408,7 +458,7 @@ end
     end
 
     # GESVFactorization on static problems: the static analog of the dense
-    # gesv driver — one-shot solve, Failure through the retcode on singular,
+    # gesv driver — one-shot solve, Singular through the retcode on singular,
     # no SVD rescue.
     for (A, b) in ((A2n, SA[1.0, 2.0]), (A4n, SVector{4}(1.0:4.0)))
         sol = solve(LinearProblem(A, b), GESVFactorization())
@@ -421,7 +471,7 @@ end
     As4 = SMatrix{4, 4}([1.0 2.0 3.0 4.0; 2.0 4.0 6.0 8.0; 0.0 0.0 1.0 0.0; 0.0 0.0 0.0 1.0])
     for (As, b) in ((As2, SA[1.0, 2.0]), (As4, SVector{4}(1.0:4.0)))
         sol = solve(LinearProblem(As, b), GESVFactorization())
-        @test sol.retcode == ReturnCode.Failure
+        @test sol.retcode == ReturnCode.Singular
         @test all(iszero, sol.u)
     end
     @test_throws ArgumentError solve(

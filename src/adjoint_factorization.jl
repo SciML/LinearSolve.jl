@@ -311,6 +311,13 @@ function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
     )
 end
 
+_adjoint_operand(alg, A) = adjoint(A)
+function _adjoint_operand(::SupernodalLUFactorization, A)
+    # SupernodalLU accesses CSC storage directly, which a lazy adjoint lacks.
+    mat = convert(AbstractMatrix, A)
+    return issparsematrixcsc(mat) ? copy(adjoint(mat)) : adjoint(A)
+end
+
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
     if _is_direct_ldiv(alg)
@@ -334,7 +341,7 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
-        invprob = LinearProblem(adjoint(A), b)
+        invprob = LinearProblem(_adjoint_operand(alg, A), b)
         solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose)
     end
     return sol.u, sol.retcode

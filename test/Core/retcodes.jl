@@ -538,12 +538,11 @@ end
     end
 end
 
-@testset "DirectLdiv! reports a singular matrix as Failure (#1443)" begin
+@testset "DirectLdiv! reports a singular matrix as Singular (#1443)" begin
     # rows 1 and 2 are equal
     T = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
     b = [1.0, 1.0, 1.0]
     mats = Any[
-        SymTridiagonal([1.0, 0.0, 1.0], [0.0, 0.0]),
         Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], :U),
         UpperTriangular([1.0 1.0 1.0; 0.0 0.0 1.0; 0.0 0.0 1.0]),
     ]
@@ -552,18 +551,29 @@ end
     for A in mats
         for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
             sol = solve(LinearProblem(copy(A), copy(b)), alg)
-            @test sol.retcode == ReturnCode.Failure
+            @test sol.retcode == ReturnCode.Singular
         end
     end
     # `DirectLdiv!` is the default for a square `Tridiagonal` on Julia 1.11 and later
     @static if VERSION >= v"1.11"
-        @test solve(LinearProblem(copy(T), copy(b))).retcode == ReturnCode.Failure
-        @test solve!(init(LinearProblem(copy(T), copy(b)))).retcode == ReturnCode.Failure
+        @test solve(LinearProblem(copy(T), copy(b))).retcode == ReturnCode.Singular
+        @test solve!(init(LinearProblem(copy(T), copy(b)))).retcode == ReturnCode.Singular
         # a nonsingular matrix still solves
         A = Tridiagonal([1.0, 1.0], [4.0, 4.0, 4.0], [1.0, 1.0])
         sol = solve(LinearProblem(copy(A), copy(b)), DirectLdiv!())
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ Matrix(A) \ b
+    end
+end
+
+@testset "DirectLdiv! reports a zero LDLt pivot as Failure (#1443)" begin
+    # The LDLt of a `SymTridiagonal` is unpivoted, so a zero pivot does not mean that the
+    # matrix is singular: the first one here is invertible.
+    for A in (SymTridiagonal([0.0, 1.0], [1.0]), SymTridiagonal([1.0, 0.0, 1.0], [0.0, 0.0]))
+        for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+            sol = solve(LinearProblem(copy(A), ones(size(A, 1))), alg)
+            @test sol.retcode == ReturnCode.Failure
+        end
     end
 end
 
@@ -577,9 +587,9 @@ end
             (DirectLdiv!(), DirectLdiv!(Val(false)))
         for alg in algs
             @test solve(LinearProblem(copy(S), [1.0, 2.0, 3.0]), alg).retcode ==
-                ReturnCode.Failure
+                ReturnCode.Singular
             cache = init(LinearProblem(copy(S), [1.0, 2.0, 3.0]), alg)
-            @test solve!(cache).retcode == ReturnCode.Failure
+            @test solve!(cache).retcode == ReturnCode.Singular
             # the same cache recovers once given a nonsingular matrix
             cache.A = copy(A)
             cache.b = A * x
@@ -592,13 +602,13 @@ end
             # a matrix right-hand side
             X = [x 2x]
             sol = solve(LinearProblem(copy(S), [1.0 1.0; 2.0 2.0; 3.0 3.0]), alg)
-            @test sol.retcode == ReturnCode.Failure
+            @test sol.retcode == ReturnCode.Singular
             sol = solve(LinearProblem(copy(A), A * X), alg)
             @test sol.retcode == ReturnCode.Success
             @test sol.u ≈ X
             # a larger system
             L = Bidiagonal([ones(20); 0.0; ones(19)], ones(39), uplo)
-            @test solve(LinearProblem(L, ones(40)), alg).retcode == ReturnCode.Failure
+            @test solve(LinearProblem(L, ones(40)), alg).retcode == ReturnCode.Singular
             L = Bidiagonal(fill(4.0, 40), ones(39), uplo)
             sol = solve(LinearProblem(L, L * (1:40)), alg)
             @test sol.retcode == ReturnCode.Success
@@ -614,7 +624,7 @@ end
         S = Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0])
         A = Tridiagonal([1.0, -1.0], [4.0, 5.0, 6.0], [2.0, 1.0])
         cache = init(LinearProblem(copy(S), [1.0, 1.0, 1.0]), DirectLdiv!(Val(false)))
-        @test solve!(cache).retcode == ReturnCode.Failure
+        @test solve!(cache).retcode == ReturnCode.Singular
         cache.A = copy(A)
         cache.b = A * x
         sol = solve!(cache)
@@ -623,9 +633,9 @@ end
         # the copying default keeps `cache.A`, so it solves the same system again
         for alg in (nothing, DirectLdiv!())
             cache = init(LinearProblem(copy(S), [1.0, 1.0, 1.0]), alg)
-            @test solve!(cache).retcode == ReturnCode.Failure
+            @test solve!(cache).retcode == ReturnCode.Singular
             @test cache.A == S
-            @test solve!(cache).retcode == ReturnCode.Failure
+            @test solve!(cache).retcode == ReturnCode.Singular
             cache.A = copy(A)
             cache.b = A * x
             sol = solve!(cache)
@@ -661,7 +671,7 @@ end
 @testset "DirectLdiv! lets an illegal-argument LAPACK status propagate (#1443)" begin
     for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
         @test solve(LinearProblem(LAPACKStatusMatrix(2), [1.0, 1.0]), alg).retcode ==
-            ReturnCode.Failure
+            ReturnCode.Singular
         @test_throws LinearAlgebra.LAPACKException solve(
             LinearProblem(LAPACKStatusMatrix(-3), [1.0, 1.0]), alg
         )
@@ -682,7 +692,7 @@ function LinearAlgebra.ldiv!(u::AbstractVector, A::SparseLUOperator, b::Abstract
     return ldiv!(u, A.F, b)
 end
 
-@testset "DirectLdiv! reports SingularException(0) as Failure (#1443)" begin
+@testset "DirectLdiv! reports SingularException(0) as Singular (#1443)" begin
     # rows 1 and 2 are equal, so `S * u = rhs` has no solution
     S = SparseLUOperator(sparse([1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0]))
     rhs = [1.0, 2.0, 3.0]
@@ -690,9 +700,9 @@ end
     A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
     x = [1.0, -2.0, 3.0]
     for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
-        @test solve(LinearProblem(S, copy(rhs)), alg).retcode == ReturnCode.Failure
+        @test solve(LinearProblem(S, copy(rhs)), alg).retcode == ReturnCode.Singular
         cache = init(LinearProblem(S, copy(rhs)), alg)
-        @test solve!(cache).retcode == ReturnCode.Failure
+        @test solve!(cache).retcode == ReturnCode.Singular
         sol = solve(LinearProblem(A, A.A * x), alg)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ x
@@ -769,13 +779,14 @@ end
         )
         for (A, i) in singular
             # the status is the index `ldiv!` reports, and a size mismatch still throws
-            @test LinearSolve._ldiv_status!(zeros(T, 3), copy(A), ones(T, 3)) == i
+            @test LinearSolve._ldiv_status!(zeros(T, 3), copy(A), ones(T, 3)) ==
+                (ReturnCode.Singular, i)
             @test_throws DimensionMismatch LinearSolve._ldiv_status!(
                 zeros(T, 2), copy(A), ones(T, 2)
             )
             for alg in algs
                 @test solve(LinearProblem(copy(A), ones(T, 3)), alg).retcode ==
-                    ReturnCode.Failure
+                    ReturnCode.Singular
             end
         end
     end

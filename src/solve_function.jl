@@ -101,12 +101,14 @@ alg = DirectLdiv!(Val(false))  # never copy (ldiv! may mutate A)
 - Best used for small to medium problems or when `A` has special structure
 - For `Tridiagonal` and `SymTridiagonal`, `ldiv!` performs in-place LU factorization
   which mutates the matrix. Keep the default `Val(true)` to preserve `cache.A`.
-- A singular `A` (a zero pivot or a zero on the diagonal) returns `ReturnCode.Failure`.
+- A singular `A` (e.g. a zero on the diagonal) returns `ReturnCode.Singular`. A zero pivot
+  of the unpivoted `SymTridiagonal` LDLt returns `ReturnCode.Failure`, as `A` can still be
+  invertible.
   With `Val(false)` and a `Tridiagonal` matrix, assign a fresh matrix to `cache.A`
-  before retrying, including after `ReturnCode.Failure`. A failed factorization can
+  before retrying, including after `ReturnCode.Singular`. A failed factorization can
   leave the matrix partially overwritten.
 - `solve!(cache; adjoint = true)` solves with `adjoint(cache.A)` directly, as there is
-  no factorization to reuse, and also returns `ReturnCode.Failure` when it is singular.
+  no factorization to reuse, and reports a failure with the same return codes.
 - Only the `Val(...)` positional argument selects the mode; there is no `cache`
   keyword argument.
 """
@@ -116,22 +118,23 @@ struct DirectLdiv!{cache} <: AbstractSolveFunction
     end
 end
 
-# `ldiv!` reports a singular `A` (e.g. a zero pivot of the `Tridiagonal` LU or the
+# `ldiv!` reports a breakdown (e.g. a zero pivot of the `Tridiagonal` LU or the
 # `SymTridiagonal` LDLt) by throwing. `_ldiv_status!(u, A, b)` solves `A u = b` and
-# returns `nothing`, or the exception's `info` when `A` is singular, so `DirectLdiv!`
-# can return `ReturnCode.Failure` as the LU factorizations do. The `info` can be `0`
-# (UMFPACK reports no pivot index), so success is `nothing` rather than `0`. A negative
-# LAPACK status is an illegal argument, not a singular matrix, and propagates like any
-# other exception.
+# returns `nothing`, or the return code for the breakdown and the exception's `info`.
+# As for the factorizations, a singular `A` is `ReturnCode.Singular`, while a zero pivot
+# of the unpivoted LDLt is `ReturnCode.Failure`: `A` can still be invertible. The `info`
+# can be `0` (UMFPACK reports no pivot index). A negative LAPACK status is an illegal
+# argument, not a singular matrix, and propagates like any other exception.
 function _ldiv_status!(u, A, b)
     try
         ldiv!(u, A, b)
     catch e
         # One test per type, so that `e.info` is read from a concrete type: the caught
         # value is untyped, and reading it through the combined test is a runtime dispatch.
-        e isa LinearAlgebra.SingularException && return Int(e.info)
-        e isa LinearAlgebra.ZeroPivotException && return Int(e.info)
-        e isa LinearAlgebra.LAPACKException && e.info > 0 && return Int(e.info)
+        e isa LinearAlgebra.SingularException && return ReturnCode.Singular, Int(e.info)
+        e isa LinearAlgebra.ZeroPivotException && return ReturnCode.Failure, Int(e.info)
+        e isa LinearAlgebra.LAPACKException && e.info > 0 &&
+            return ReturnCode.Singular, Int(e.info)
         rethrow()
     end
     return nothing
@@ -165,14 +168,15 @@ function _has_zero_diagonal(A::Union{UpperTriangular, LowerTriangular})
 end
 
 function _direct_ldiv!(cache::LinearCache, alg::DirectLdiv!, u, A, b)
-    if _ldiv_status!(u, A, b) === nothing
+    status = _ldiv_status!(u, A, b)
+    if status === nothing
         return SciMLBase.build_linear_solution(
             alg, u, nothing, nothing; retcode = ReturnCode.Success
         )
     end
     @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
     return SciMLBase.build_linear_solution(
-        alg, u, nothing, nothing; retcode = ReturnCode.Failure
+        alg, u, nothing, nothing; retcode = first(status)
     )
 end
 

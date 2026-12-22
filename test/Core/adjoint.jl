@@ -674,7 +674,7 @@ end
     end
 end
 
-@testset "A direct adjoint solve reports a singular matrix as Failure (#1443)" begin
+@testset "A direct adjoint solve reports a singular matrix as Singular (#1443)" begin
     rhs = [1.0, 2.0, 3.0]
     # In each `adjoint(A)` row 2 is the sum of rows 1 and 3 (or equal to row 1), so
     # `adjoint(A) * u = rhs` has no solution.
@@ -698,7 +698,7 @@ end
     for A in singular, alg in algs
         cache = init(LinearProblem(copy(A), copy(rhs)), alg)
         sol = solve!(cache; adjoint = true)
-        @test sol.retcode == ReturnCode.Failure
+        @test sol.retcode == ReturnCode.Singular
         # the vector-returning path the reverse-mode rules use throws instead of
         # handing a wrong vector to the pullback
         cache = init(LinearProblem(copy(A), copy(rhs)), alg)
@@ -726,7 +726,7 @@ end
         LinearSolve.DefaultAlgorithmChoice.DirectLdiv!
     for alg in (nothing, DirectLdiv!())
         cache = init(LinearProblem(copy(U), copy(rhs)), alg)
-        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Singular
         cache = init(LinearProblem(copy(U), copy(rhs)), alg)
         @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
             cache, copy(rhs)
@@ -741,6 +741,19 @@ end
         sol = solve!(cache; adjoint = true)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ x
+    end
+end
+
+@testset "A direct adjoint solve reports a zero LDLt pivot as Failure (#1443)" begin
+    # invertible, but the unpivoted LDLt of a `SymTridiagonal` meets a zero pivot
+    A = SymTridiagonal([0.0, 1.0], [1.0])
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        cache = init(LinearProblem(copy(A), [1.0, 2.0]), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        cache = init(LinearProblem(copy(A), [1.0, 2.0]), alg)
+        @test_throws LinearAlgebra.ZeroPivotException LinearSolve._adjoint_solve(
+            cache, [1.0, 2.0]
+        )
     end
 end
 
@@ -764,7 +777,7 @@ function LinearAlgebra.ldiv!(
     return ldiv!(u, adjoint(parent(A).F), b)
 end
 
-@testset "A direct adjoint solve reports SingularException(0) as Failure (#1443)" begin
+@testset "A direct adjoint solve reports SingularException(0) as Singular (#1443)" begin
     # rows 1 and 2 of `adjoint(S)` are equal, so `adjoint(S) * u = rhs` has no solution
     S = SparseLUOperator(sparse([1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0]))
     rhs = [1.0, 2.0, 3.0]
@@ -773,7 +786,7 @@ end
     x = [1.0, -2.0, 3.0]
     for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
         cache = init(LinearProblem(S, copy(rhs)), alg)
-        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Singular
         # the vector-returning path the reverse-mode rules use throws
         cache = init(LinearProblem(S, copy(rhs)), alg)
         @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(

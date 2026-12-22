@@ -321,13 +321,15 @@ end
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
     if _is_direct_ldiv(alg)
-        # The reverse-mode rules take a vector, so a singular `adjoint(A)` throws here
-        # rather than handing the pullback a meaningless one.
+        # The reverse-mode rules take a vector, so a breakdown throws here rather than
+        # handing the pullback a meaningless one.
         T = promote_type(eltype(A), eltype(b))
         x = similar(b, T, (size(A, 1), Base.tail(size(b))...))
-        info = _direct_adjoint_ldiv!(x, A, b)
-        info === nothing || throw(LinearAlgebra.SingularException(info))
-        return x, ReturnCode.Success
+        status = _direct_adjoint_ldiv!(x, A, b)
+        status === nothing && return x, ReturnCode.Success
+        retcode, info = status
+        retcode === ReturnCode.Singular && throw(LinearAlgebra.SingularException(info))
+        throw(LinearAlgebra.ZeroPivotException(info))
     end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached, ReturnCode.Success

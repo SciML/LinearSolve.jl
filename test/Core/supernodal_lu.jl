@@ -204,6 +204,31 @@ end
     end
 end
 
+@testset "SupernodalLU refreshes stale scaling before RHS reuse" begin
+    A = spdiagm(0 => ones(12))
+    A[4, 10] = A[10, 4] = 0.01
+    B = copy(A)
+    A[5, 5] = B[6, 6] = 1.3e-8
+    for perm in (1:12, vec(permutedims(reshape(1:12, 6, 2)))),
+            matching in (:auto, true), small in (0.0, 1.0e-7)
+        alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching)
+        first_matrix, second_matrix = A[perm, perm], B[perm, perm]
+        cache = init(LinearProblem(first_matrix, first_matrix * ones(12)), alg)
+        # Reusing the first matrix's scaling perturbs the new small pivot.
+        # The first RHS on the new matrix can hide it completely.
+        for (mat, t) in ((nothing, 1.0), (second_matrix, small), (nothing, 1.0))
+            mat === nothing || (cache.A = mat)
+            x = ones(12)
+            x[6] = t
+            expected = x[perm]
+            cache.b = cache.A * expected
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ expected
+        end
+    end
+end
+
 @testset "SupernodalLU block inverse cancellation" begin
     alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
     function check_solution(A, x)

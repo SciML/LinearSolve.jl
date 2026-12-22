@@ -2334,7 +2334,8 @@ RecursiveFactorization/TriangularSolve automatically.
     sides select the ordinary supernodal path.
   - `matching`: maximum-weight matching + scaling preprocessing, `:auto`
     (default — enabled when the diagonal is structurally weak), `true`, or
-    `false`.
+    `false`. If a numeric update with reused matching perturbs pivots, the
+    solver repeats the analysis once with the current matrix values.
   - `eps_pivot`: static pivoting perturbation threshold (relative to
     `‖A‖`). Defaults to `1e-8`.
   - `threaded`: opt-in supernodal-elimination-tree parallel factorization

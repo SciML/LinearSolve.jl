@@ -1039,8 +1039,11 @@ function SciMLBase.solve!(
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)
             fact = SNLU.snlu!(cacheval, As)
-            reused = true
-        else
+            # Old matching scales can perturb a new pivot even when this RHS
+            # is zero on that row. Refresh once before solving any RHS.
+            reused = !fact.matched || iszero(SNLU.nperturbed(fact))
+        end
+        if !reused
             # `check = false`: static pivoting never aborts — numerically
             # singular systems surface through the finiteness check below.
             fact = SNLU.snlu(

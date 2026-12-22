@@ -501,7 +501,9 @@ end
 
 @testset "Structured factorization finiteness" begin
     @testset "Active SymTridiagonal storage" begin
-        for padding in (NaN, Inf, -Inf), n in (1, 2, 4)
+        # Julia 1.14 no longer allows an unused trailing off-diagonal entry
+        paddings = VERSION < v"1.14.0-DEV" ? ([NaN], [Inf], [-Inf]) : (Float64[],)
+        for padding in paddings, n in (1, 2, 4)
             A = SymTridiagonal(fill(2.0, n), [fill(-0.5, n - 1); padding])
             b = ones(n)
             for alg in (GenericFactorization(), GenericFactorization(ldlt))

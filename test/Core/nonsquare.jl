@@ -423,5 +423,5 @@ end
     @test solve!(cache).u ≈ A \ bc
 
     cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
-    @test solve!(cache).retcode == ReturnCode.Failure
+    @test solve!(cache).retcode == ReturnCode.Singular
 end

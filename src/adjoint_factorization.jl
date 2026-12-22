@@ -194,13 +194,16 @@ end
 _adjoint_factorization_solve(::_AdjointFactorizationReuse, alg, cacheval, A, b) =
     nothing
 
-function _adjoint_krylov_solve(
+function _adjoint_krylov_solution(
         alg::AbstractKrylovSubspaceMethod, A, b; abstol, reltol, verbose,
         Pl = nothing, Pr = nothing
     )
     invprob = LinearProblem(adjoint(A), b)
-    return solve(invprob, alg; abstol, reltol, verbose, Pl, Pr).u
+    return solve(invprob, alg; abstol, reltol, verbose, Pl, Pr)
 end
+
+_adjoint_krylov_solve(alg::AbstractKrylovSubspaceMethod, A, b; kwargs...) =
+    _adjoint_krylov_solution(alg, A, b; kwargs...).u
 
 _custom_can_reuse_adjoint_factorization(::SimpleLUFactorization, ::LUSolver) = true
 
@@ -272,6 +275,13 @@ function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLCache,
     return adjoint(_lhl_system_matrix(σ, τ, J)) \ b
 end
 
+# Scaling and Schur elimination act on the right-hand side too. The
+# untransformed adjoint is the correct fallback for both dense and sparse J.
+function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLDiagonalCache, A, b)
+    J = _lhl_matrix(_lhl_jacobian(A), eltype(c.residual))
+    return adjoint(_lhl_assembled(J, A.mass_matrix.diag, A.gamma)) \ b
+end
+
 function _lhl_adjoint_reuse_solve!(x::AbstractVector, M, b, ws, refine::Int)
     lhl_ldivH!(x, ws)
     refine > 0 && lhl_refineH!(x, M, b, ws, refine)
@@ -295,26 +305,42 @@ Solve `adjoint(A) x = b` for the cache's current `A`, reusing the factorization 
 cache already holds when the algorithm has opted into that, and falling back to the
 Krylov, default-solver and generic routes otherwise.
 
-This is the one place that decides how an adjoint solve is carried out, so the public
-`solve!(cache; adjoint = true)` and the reverse-mode rules take the same path.
+The reverse-mode rules use the solution array. The public `solve!(cache; adjoint = true)`
+also uses the return code from the same solve.
 """
-function _adjoint_solve(cache::LinearCache, b, A = cache.A)
+_adjoint_solve(cache::LinearCache, b, A = cache.A) = first(_adjoint_solve_result(cache, b, A))
+
+_default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
+function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
+    return alg.alg ∉ (
+        DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
+        DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
+    )
+end
+
+_adjoint_operand(alg, A) = adjoint(A)
+function _adjoint_operand(::SupernodalLUFactorization, A)
+    # SupernodalLU accesses CSC storage directly, which a lazy adjoint lacks.
+    mat = convert(AbstractMatrix, A)
+    return issparsematrixcsc(mat) ? copy(adjoint(mat)) : adjoint(A)
+end
+
+function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
-    cached === nothing || return cached
+    cached === nothing || return cached, ReturnCode.Success
 
-    if alg isa AbstractKrylovSubspaceMethod
+    sol = if alg isa AbstractKrylovSubspaceMethod
         Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
-        return _adjoint_krylov_solve(
+        _adjoint_krylov_solution(
             alg, A, b; cache.abstol, cache.reltol, cache.verbose, Pl, Pr
         )
-    elseif alg isa DefaultLinearSolver
-        return defaultalg_adjoint_eval(cache, b)
+    elseif _default_adjoint_uses_forward_factors(alg)
+        return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
+    else
+        # A may be the copy preserved by the reverse rules before an in-place factorization.
+        invprob = LinearProblem(_adjoint_operand(alg, A), b)
+        solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose)
     end
-
-    # No cached factorization to reuse, so factorize the adjoint directly. `A` is a
-    # parameter because a factorization may have overwritten `cache.A`, and the reverse
-    # rules keep the copy that was preserved before that happened.
-    invprob = LinearProblem(adjoint(A), b)
-    return solve(invprob, alg; cache.abstol, cache.reltol, cache.verbose).u
+    return sol.u, sol.retcode
 end

@@ -187,6 +187,144 @@ end
     sol = solve(prob)
 end
 
+# cuDSS's default analysis returned NaN with `info = 0` on this kind of matrix: a
+# well-conditioned saddle-point system [M + hK B'; B 0] whose rows are permuted, so
+# almost every diagonal entry is zero.
+function saddle_permuted(m; h = 1.0e-2, rng = StableRNG(1))
+    L1 = spdiagm(-1 => fill(-1.0, m - 1), 0 => fill(2.0, m), 1 => fill(-1.0, m - 1))
+    Id = sparse(1.0I, m, m)
+    K = kron(Id, L1) + kron(L1, Id)
+    n = m * m
+    nc = n ÷ 4
+    B = sparse(1:nc, 4 .* (1:nc), ones(nc), nc, n) -
+        sparse(1:nc, 4 .* (1:nc) .- 1, ones(nc), nc, n)
+    A = [sparse(1.0I, n, n) + h * K B'; B spzeros(nc, nc)]
+    return A[sortperm(rand(rng, size(A, 1))), :], rand(rng, size(A, 1))
+end
+
+@testset "CUDSS: mostly zero diagonal gives a finite solution" begin
+    if !CUDACore.functional()
+        @info "CUDA not functional, skipping the cuDSS zero-diagonal test"
+        @test_skip false
+    else
+        A, b = saddle_permuted(60)
+        @test count(iszero, diag(A)) > 0.9 * size(A, 1)
+        relres(x) = norm(A * Array(x) - b) / norm(b)
+        dA = CuSparseMatrixCSR{Float64, Int32}(A)
+        db = CuVector(b)
+        function matched(solver)
+            return pkgversion(CUDSS) < v"0.8" ? CUDSS.cudss_get(solver, "use_matching") == 1 :
+                CUDSS.cudss_get(solver, "matching_alg") != 0
+        end
+
+        @testset "$name" for (name, alg) in (("default", nothing), ("LUFactorization", LUFactorization()))
+            cache = init(LinearProblem(dA, db), alg)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test all(isfinite, Array(sol.u))
+            @test relres(sol.u) < 1.0e-10
+            # Same pattern, new values: the refactorization keeps the matched analysis.
+            cache.A = CuSparseMatrixCSR{Float64, Int32}(2 * A)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test norm(2 * A * Array(sol.u) - b) / norm(b) < 1.0e-10
+        end
+
+        @testset "value updates can invalidate matching with identical indices" begin
+            for Ti in (Int32, Int64), alg in (nothing, LUFactorization())
+                S, rhs = saddle_permuted(8)
+                shifted = copy(transpose(S + 5.0I))
+                M = CuSparseMatrixCSR{Float64, Ti}(
+                    CuArray(Ti.(shifted.colptr)), CuArray(Ti.(rowvals(shifted))),
+                    CuArray(nonzeros(shifted)), size(S)
+                )
+                cache = init(
+                    LinearProblem(M, CuArray(rhs)), alg;
+                    alias = LinearAliasSpecifier(alias_A = true)
+                )
+                @test cache.A === M
+                @test SciMLBase.successful_retcode(solve!(cache))
+                # Restore the original diagonal without dropping stored zeros.
+                for i in axes(S, 1)
+                    shifted[i, i] = S[i, i]
+                end
+                copyto!(M.nzVal, nonzeros(shifted))
+                cache.A = M
+                sol = solve!(cache)
+                @test SciMLBase.successful_retcode(sol)
+                @test norm(S * Array(sol.u) - rhs) / norm(rhs) < 1.0e-10
+                cache.b = CuArray(2rhs)
+                sol = solve!(cache)
+                @test SciMLBase.successful_retcode(sol)
+                @test norm(S * Array(sol.u) - 2rhs) / norm(2rhs) < 1.0e-10
+            end
+        end
+
+        @testset "matching with an aliased right-hand side" begin
+            bu = CuArray(b)
+            cache = init(
+                LinearProblem(dA, bu; u0 = bu), LUFactorization();
+                alias = LinearAliasSpecifier(alias_b = true)
+            )
+            @test cache.u === cache.b
+            cache.cacheval = LinearSolve.ArrayInterface.lu_instance(dA)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test relres(sol.u) < 1.0e-10
+        end
+
+        @testset "zero diagonal threshold" begin
+            ext = Base.get_extension(LinearSolve, :LinearSolveCUDSSExt)
+            D = spdiagm(ones(10))
+            D[1, 1] = 0.0
+            @test !ext.needs_matching(CuSparseMatrixCSR(D))
+            D[2, 2] = 0.0
+            @test ext.needs_matching(CuSparseMatrixCSR(D))
+            dropzeros!(D)
+            @test ext.needs_matching(CuSparseMatrixCSR(D))
+        end
+
+        @testset "the analysis is matched up front" begin
+            cache = init(LinearProblem(dA, db), LUFactorization())
+            @test matched(cache.cacheval)
+        end
+
+        # Whether the unmatched analysis gives NaN on this matrix depends on the GPU and the
+        # cuDSS version (it was reported with CUDSS.jl 0.8.1 on an H100), so only the end
+        # result is asserted here; the next testset forces the retry.
+        @testset "an unmatched analysis ends with a finite solution" begin
+            cache = init(LinearProblem(dA, db), LUFactorization())
+            cache.cacheval = LinearSolve.ArrayInterface.lu_instance(dA)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test all(isfinite, Array(sol.u))
+            @test relres(sol.u) < 1.0e-10
+        end
+
+        # A NaN in `b` makes every solve non-finite, so the retry is certain to run and
+        # certain to fail: it must leave a matched factorization and report Failure.
+        @testset "a non-finite solution is retried with matching, then fails" begin
+            b_nan = copy(b)
+            b_nan[1] = NaN
+            cache = init(LinearProblem(dA, CuVector(b_nan)), LUFactorization())
+            cache.cacheval = LinearSolve.ArrayInterface.lu_instance(dA)
+            @test !matched(cache.cacheval)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Failure
+            @test matched(cache.cacheval)
+
+            # Matching already on is redone too: its scalings may be stale.
+            cache = init(LinearProblem(dA, CuVector(b_nan)), LUFactorization())
+            previous = cache.cacheval
+            @test matched(previous)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Failure
+            @test cache.cacheval !== previous
+            @test matched(cache.cacheval)
+        end
+    end
+end
+
 # Include CUSOLVERRF tests if available
 if Base.find_package("CUSOLVERRF") !== nothing
     @testset "CUSOLVERRF" begin
@@ -310,4 +448,45 @@ end
     # Only the preconditioner slot is affected; the same type as `A` still solves.
     @test Array(solve(LinearProblem(A_gpu, b_gpu), KrylovJL_GMRES(); maxiters = 400).u) ≈
         ref rtol = 1.0e-6
+end
+
+@testset "cuDSS symbolic reuse with a mutable CSR matrix" begin
+    # The first move changes only colVal. The next changes only rowPtr.
+    a = sparse([4.0 0 0 0; 0 4 1 0; 0 1 4 0; 0 0 0 4])
+    b = sparse([4.0 0 0 0; 0 4 0 1; 0 1 4 0; 0 0 0 4])
+    c = sparse([4.0 1 0 1; 0 4 0 0; 0 0 4 0; 0 0 0 4])
+    d = spdiagm(fill(4.0, 4))
+    x = [1.0, 2.0, 3.0, 4.0]
+    for Ti in (Int32, Int64), alg in (LUFactorization(), nothing)
+        function csr(M)
+            # Older cuSPARSE releases lack CSR-to-CSR index conversion.
+            Mt = copy(transpose(M))
+            return CuSparseMatrixCSR{Float64, Ti}(
+                CuArray(Ti.(Mt.colptr)), CuArray(Ti.(rowvals(Mt))),
+                CuArray(nonzeros(Mt)), size(M)
+            )
+        end
+        A = csr(a)
+        prob = LinearProblem(A, CuArray(a * x))
+        cache = init(prob, alg; alias = LinearSolve.LinearAliasSpecifier(alias_A = true))
+        factor() = alg === nothing ? cache.cacheval.LUFactorization : cache.cacheval
+        # Analysis already ran in init. Change the structure before the first solve.
+        for (M, reuse) in (
+                (b, false), (2b, true), (c, false), (2c, true),
+                (d, false), (a, false), (2a, true), (b, false), (a, false),
+            )
+            prior = factor()
+            copyto!(A, csr(M))
+            cache.A = A
+            cache.b = CuArray(M * x)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test Array(sol.u) ≈ x
+            @test (prior === factor()) == reuse
+        end
+        prior = factor()
+        cache.b = CuArray(a * (2x))
+        @test Array(solve!(cache).u) ≈ 2x
+        @test factor() === prior
+    end
 end

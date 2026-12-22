@@ -244,6 +244,20 @@ const UMFPACKELTYPES = Union{Float64, ComplexF64}
         return _umfpack_wrapper_lu(alg, A, b, u) ? SparseMatrixCSC(A) : A
     end
 
+    # UMFPACK cannot factorize an empty matrix, and the empty solve needs no factor
+    function LinearSolve._skips_empty_lu(alg::LUFactorization, A::UMFPACKHermOrSym, b, u)
+        isempty(A) && _umfpack_wrapper_lu(alg, A, b, u) || return false
+        size(b, 1) == 0 && size(u) == size(b) || throw(
+            DimensionMismatch(
+                "A has size $(size(A)), b has size $(size(b)) and u has size $(size(u))"
+            )
+        )
+        return true
+    end
+    function LinearSolve._skips_empty_lu(alg::LUFactorization, A::MatrixOperator, b, u)
+        return LinearSolve._skips_empty_lu(alg, A.A, b, u)
+    end
+
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::UMFPACKHermOrSym, b, u, Pl, Pr,
             maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
@@ -251,9 +265,9 @@ const UMFPACKELTYPES = Union{Float64, ComplexF64}
         )
         _umfpack_wrapper_lu(alg, A, b, u) ||
             return ArrayInterface.lu_instance(convert(AbstractMatrix, A))
+        # only the types matter here, so there is no need to fill in the other triangle
         return LinearSolve.init_cacheval(
-            alg, SparseMatrixCSC(A), b, u, Pl, Pr, maxiters, abstol, reltol, verbose,
-            assumptions
+            alg, parent(A), b, u, Pl, Pr, maxiters, abstol, reltol, verbose, assumptions
         )
     end
 

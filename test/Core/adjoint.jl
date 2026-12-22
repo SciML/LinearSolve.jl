@@ -20,6 +20,19 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::UpperTriangularOn
     return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
 end
 
+# records whether each solve got the adjoint, and reports `Failure` for it
+struct OperandRecordingSolver <: LinearSolve.SciMLLinearSolveAlgorithm
+    adjoints::Vector{Bool}
+end
+
+LinearSolve.needs_concrete_A(::OperandRecordingSolver) = true
+
+function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::OperandRecordingSolver; kwargs...)
+    push!(alg.adjoints, cache.A isa Adjoint)
+    retcode = cache.A isa Adjoint ? ReturnCode.Failure : ReturnCode.Success
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
+end
+
 struct UpperTriangularOnlyFactors{T}
     A::T
 end
@@ -106,6 +119,13 @@ end
 
         cache.A = Matrix(A')
         @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+    end
+
+    @testset "a right-hand side with no columns still calls the solver" begin
+        alg = OperandRecordingSolver(Bool[])
+        cache = init(LinearProblem(A, zeros(2, 0)), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        @test alg.adjoints == [false, true]
     end
 end
 

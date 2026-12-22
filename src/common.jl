@@ -1064,10 +1064,12 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
             return setup
         end
     end
-    # An empty solution needs no solve, and sparse LU leaves an empty `A` unfactorized
-    isempty(cache.u) && return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
-    )
+    # The forward setup left no factor to reuse, and the solution is empty
+    if _skips_empty_lu(alg, cache.A, b, cache.u)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
+        )
+    end
     u, retcode = _adjoint_solve_result(cache, b)
     copyto!(cache.u, u)
     return SciMLBase.build_linear_solution(

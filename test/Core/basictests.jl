@@ -1457,15 +1457,21 @@ end
         linres = @inferred solve!(linsolve)
     end
 
+    # Since Julia 1.14 `lu` of a sparse `Symmetric`/`Hermitian` calls UMFPACK, whose factor
+    # does not fit in the slot of the generic path, so that path only works before it
+    has_generic_wrapper_lu = VERSION < v"1.14.0-"
+
     @testset "LUFactorization on sparse Symmetric/Hermitian uses sparse LU" begin
         n = 200
         S = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1))
         S[1, n] = S[n, 1] = 0.5
         Sc = sparse(ComplexF64.(S))
         Sc[1, n] = 0.5im
+        dirty = copy(Sc)
+        dirty[n, 1] = 7.0 # the stored lower triangle is not part of `Hermitian(dirty)`
         for (wrap, A) in (
                 (Symmetric, S), (Hermitian, S),
-                (M -> Symmetric(M, :L), S), (Hermitian, Sc),
+                (M -> Symmetric(M, :L), S), (Hermitian, Sc), (Hermitian, dirty),
             )
             W = wrap(A)
             b = rand(eltype(A), n)
@@ -1479,7 +1485,7 @@ end
             @test solve!(cache).u ≈ (2 * Matrix(W)) \ b
         end
         # element types UMFPACK does not support keep the generic path
-        for T in (Float32, BigFloat)
+        has_generic_wrapper_lu && for T in (Float32, BigFloat)
             W = Symmetric(T.(S[1:50, 1:50]))
             b = rand(T, 50)
             sol = solve(LinearProblem(W, b), LUFactorization())
@@ -1518,7 +1524,7 @@ end
         W = Symmetric(sparse([3.0 1.0; 1.0 5.0]))
         H = Hermitian(sparse(ComplexF64[3 1 + im; 1 - im 5]))
         # right-hand sides and outputs UMFPACK cannot take keep the generic path
-        for (A, b, u0, T) in (
+        has_generic_wrapper_lu && for (A, b, u0, T) in (
                 (W, Float32[4, 6], nothing, Float32),
                 (W, BigFloat[4, 6], nothing, BigFloat),
                 (H, ComplexF32.(Matrix(H) * ones(2)), nothing, ComplexF32),
@@ -1551,6 +1557,7 @@ end
         for A in (
                 Symmetric(spzeros(0, 0)),
                 Hermitian(spzeros(ComplexF64, Int32, 0, 0)),
+                MatrixOperator(Symmetric(spzeros(0, 0))),
             )
             T = eltype(A)
             for adjoint in (false, true)
@@ -1563,14 +1570,49 @@ end
                 end
             end
         end
+
+        # the shapes still have to match
+        W = Symmetric(spzeros(0, 0))
+        for (b, u0) in (([17.0], [99.0]), (Float64[], [99.0]), (zeros(0, 2), zeros(0, 1)))
+            @test_throws DimensionMismatch solve(LinearProblem(W, b; u0), LUFactorization())
+        end
+
+        # a cache can go from empty to nonempty and back
+        S = sparse(ComplexF64[4 1im; 0 5])
+        prob = LinearProblem(Hermitian(spzeros(ComplexF64, 0, 0)), ComplexF64[])
+        cache = init(prob, LUFactorization())
+        for M in (spzeros(ComplexF64, 0, 0), S, spzeros(ComplexF64, 0, 0), 2S)
+            cache.A = Hermitian(M)
+            cache.b = ones(ComplexF64, size(M, 1))
+            cache.u = zeros(ComplexF64, size(M, 1))
+            for adjoint in (false, true)
+                sol = solve!(cache; adjoint)
+                @test sol.retcode == ReturnCode.Success
+                @test Matrix(Hermitian(M)) * sol.u ≈ cache.b
+            end
+        end
+
+        # a right-hand side with no columns does not make the system empty
+        prob = LinearProblem(Symmetric(sparse([4.0 1.0; 1.0 5.0])), zeros(2, 0))
+        cache = init(prob, LUFactorization())
+        for adjoint in (false, true)
+            sol = solve!(cache; adjoint)
+            @test sol.retcode == ReturnCode.Success
+            @test size(sol.u) == (2, 0)
+        end
+        @test LinearSolve.@get_cacheval(cache, :LUFactorization) isa
+            SparseArrays.UMFPACK.UmfpackLU
+        @test size(LinearSolve.@get_cacheval(cache, :LUFactorization)) == (2, 2)
     end
 
     @testset "sparse Symmetric LU honours NoPivot" begin
         W = Symmetric(sparse([0.0 1.0; 1.0 0.0]))
         alias = LinearAliasSpecifier(alias_A = true)
-        alg = LUFactorization(; pivot = NoPivot())
-        sol = solve(LinearProblem(copy(W), [1.0, 2.0]), alg; alias)
-        @test sol.retcode == ReturnCode.Failure
+        if has_generic_wrapper_lu
+            alg = LUFactorization(; pivot = NoPivot())
+            sol = solve(LinearProblem(copy(W), [1.0, 2.0]), alg; alias)
+            @test sol.retcode == ReturnCode.Failure
+        end
         sol = solve(LinearProblem(copy(W), [1.0, 2.0]), LUFactorization(); alias)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ [2.0, 1.0]

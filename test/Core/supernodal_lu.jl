@@ -530,6 +530,19 @@ end
     @test C[:, 2:3] == [0.5 1.5; 1.0 2.0]
 end
 
+@testset "refined solve on CartesianIndex views that `mightalias` misses" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0]))
+    C = [2.0 4.0 6.0]
+    SNLU.solve!(view(C, :, 2:3), F, view(C, [CartesianIndex(1)], 1:2); refine = 1)
+    @test C == [2.0 1.0 2.0]
+
+    G = SNLU.snlu(spdiagm(0 => [2.0, 2.0]))
+    C = [2.0 4.0; 6.0 8.0]
+    b = view(C, [CartesianIndex(1, 1), CartesianIndex(1, 2)])
+    SNLU.solve!(view(C, 1, :), G, b; refine = 1)
+    @test C == [1.0 2.0; 6.0 8.0]
+end
+
 @testset "aliased refinement reaches the analytic accuracy" begin
     # Pivot 2 is perturbed to 0.01, so each correction contracts its error by 1 - 0.999.
     A = sparse(Diagonal([1.0, 0.00999]))

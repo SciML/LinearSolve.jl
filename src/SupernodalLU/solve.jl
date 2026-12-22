@@ -420,6 +420,17 @@ function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::Abstr
     return X
 end
 
+# `Base.mightalias` can report two views of one array as distinct when either selects with
+# `CartesianIndex`es, so those are compared by the memory they come from instead.
+_integer_selectors(x) = true
+function _integer_selectors(x::SubArray)
+    return all(i -> i isa Union{Integer, AbstractArray{<:Integer}}, parentindices(x))
+end
+function _mightalias(x, b)
+    _integer_selectors(x) && _integer_selectors(b) && return Base.mightalias(x, b)
+    return invoke(Base.mightalias, Tuple{AbstractArray, AbstractArray}, x, b)
+end
+
 # `mightalias` cannot tell two column selections of one matrix apart.
 # Integer selectors only: a `CartesianIndex` never compares equal to the same column number.
 _disjoint_columns(X, B) = false
@@ -481,7 +492,7 @@ function _refine_solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
     ) where {Tv}
     # The residuals need the right-hand side after `x` has been written.
-    if nref > 0 && Base.mightalias(x, b)
+    if nref > 0 && _mightalias(x, b)
         _check_solve_args(x, F, b)                   # the copy would hide a bad `b`
         return _refine_distinct!(x, F, copyto!(F.btmp, b), nref)
     end
@@ -532,7 +543,7 @@ function solve!(
     end
     # Writing one column of `X` must not change a later column of `B`. When `X === B`
     # each column aliases only itself, which the vector solve handles.
-    if X !== B && Base.mightalias(X, B) && !_disjoint_columns(X, B)
+    if X !== B && _mightalias(X, B) && !_disjoint_columns(X, B)
         return _refine_columns!(X, F, copy(B), nref)
     end
     return _refine_columns!(X, F, B, nref)           # refined: column-by-column

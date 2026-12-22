@@ -1336,14 +1336,13 @@ end
 @generated function defaultalg_adjoint_eval(cache::LinearCache, dy)
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
-        newex = if alg in Symbol.(
-                (
-                    DefaultAlgorithmChoice.RFLUFactorization,
-                    DefaultAlgorithmChoice.CHOLMODFactorization,
-                )
-            )
+        newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg)))[1]' \ dy
+            end
+        elseif alg == Symbol(DefaultAlgorithmChoice.CHOLMODFactorization)
+            quote
+                cholmod_factor(getproperty(cache.cacheval, $(Meta.quot(alg))))' \ dy
             end
         elseif alg == Symbol(DefaultAlgorithmChoice.GenericLUFactorization)
             quote

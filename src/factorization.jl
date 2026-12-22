@@ -2209,7 +2209,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs.
         cache.isfresh = false
     end
 
-    F = first(@get_cacheval(cache, :CHOLMODFactorization))
+    F = cholmod_factor(@get_cacheval(cache, :CHOLMODFactorization))
     if !LinearAlgebra.issuccess(F)
         # `ldlt!` above is a fallback, not a guarantee: an indefinite matrix fails both
         # factorizations, and solving with the failed factor throws.
@@ -2226,9 +2226,13 @@ function SciMLBase.solve!(cache::LinearCache, alg::CHOLMODFactorization; kwargs.
     )
 end
 
-# Extended in sparsearrays.jl. Inputs without a CHOLMOD cacheval have nowhere to store
-# the factor, so assigning the result to the cache throws.
-cholmod_factorize(::Nothing, A) = first(cholmod_fresh_factorize(A))
+# Extended in sparsearrays.jl for the cacheval built there. Any other cacheval, such as a
+# bare factor from a custom `init_cacheval`, holds no pattern to reuse and gets the factor
+# alone. A `nothing` cacheval cannot store it, so assigning the result to the cache throws.
+cholmod_factorize(cacheval, A) = first(cholmod_fresh_factorize(A))
+
+cholmod_factor(cacheval::Tuple) = first(cacheval)
+cholmod_factor(factor) = factor
 
 # Returns the factor and whether it is the Cholesky one rather than the `ldlt!` fallback.
 function cholmod_fresh_factorize(A)

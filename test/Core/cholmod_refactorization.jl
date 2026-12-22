@@ -162,3 +162,35 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
         @test solve!(cache).u ≈ Matrix(A1) \ b
     end
 end
+
+# An `init_cacheval` that returns a bare CHOLMOD factor, for the `Int32` matrices that
+# have no cacheval here. On 32-bit `Int32` is `Int`, which does.
+@static if Base.USE_GPL_LIBS && Sys.WORD_SIZE == 64
+    const SparseInt32 = SparseMatrixCSC{Float64, Int32}
+
+    function LinearSolve.init_cacheval(
+            ::CHOLMODFactorization, A::Union{SparseInt32, Symmetric{Float64, SparseInt32}},
+            b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+            verbose::Union{LinearSolve.LinearVerbosity, Bool},
+            assumptions::LinearSolve.OperatorAssumptions
+        )
+        return cholesky(A; check = false)
+    end
+
+    @testset "CHOLMOD bare factor cacheval" begin
+        A1 = SparseInt32(lap1(30) + I)
+        A2 = SparseInt32(lap1(30) + 2I)
+        b = rand(MersenneTwister(6), 30)
+
+        for (wrap, alg) in ((identity, CHOLMODFactorization()), (Symmetric, nothing))
+            cache = init(LinearProblem(wrap(A1), b), alg)
+            for A in (A1, A2)
+                cache.A = wrap(A)
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ Matrix(A) \ b
+            end
+            @test solve!(cache; adjoint = true).u ≈ Matrix(A2) \ b
+        end
+    end
+end

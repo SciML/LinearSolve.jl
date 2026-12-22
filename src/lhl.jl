@@ -96,6 +96,8 @@ end
 
 Configure an LHL solver for a Newton iteration. An omitted `refine` skips the
 correction only on shifts accepted by the guarded mechanical chain solver.
+With versions of LHLFactorization.jl that do not provide `lhl_chain_active`,
+an omitted count keeps one correction on every shift.
 An explicit count, including `refine = 1`, always takes precedence. The input
 algorithm is unchanged.
 """

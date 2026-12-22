@@ -142,10 +142,12 @@ end
                 (newton(LHLFactorization(refine = 2)), 2, 2),
             )
             op = LHLCountProduct(J, Ref(0))
-            W = WOperator{true}(M, 0.1, J, zero(b), op)
+            # Start at the difficult shift so older sparse LU backends choose
+            # pivots there even with explicit zero refinement. Then exercise
+            # acceptance, fallback and recovery on the same cache.
+            W = WOperator{true}(M, 1.0e14, J, zero(b), op)
             cache = init(LinearProblem(W, b), alg)
-            # Tiny position pivots force LU on the middle shift only.
-            for (γ, steps) in ((0.1, accepted), (1.0e14, fallback), (0.2, accepted))
+            for (γ, steps) in ((1.0e14, fallback), (0.1, accepted), (1.0e14, fallback), (0.2, accepted))
                 update_gamma!(cache, γ)
                 op.calls[] = 0
                 x = solve!(cache).u

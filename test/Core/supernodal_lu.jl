@@ -179,14 +179,27 @@ end
     end
     alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
     perm = vec(permutedims(reshape(1:150, 6, 25)))
-    for B in (A, A[perm, perm])
-        cache = init(LinearProblem(B, B * ones(150)), alg)
-        for x in (ones(150), -ones(150), Float64.(diag(B) .< 1))
-            cache.b = B * x
-            sol = solve!(cache)
-            @test sol.retcode == ReturnCode.Success
-            @test norm(sol.u - x, Inf) < 1.0e-12
-            @test cache.cacheval.chain.active
+    for (d, link) in ((1.0e-9, 1.0e-10), (0.06, 0.005), (0.06, 0.01), (1.0, 0.01))
+        # The interface can change scale without affecting the first equation.
+        A[4, 4] = d
+        A[4, 10] = A[10, 4] = link
+        for B in (A, A[perm, perm])
+            cache = init(LinearProblem(B, B * ones(150)), alg)
+            for x in (ones(150), -ones(150), Float64.(diag(B) .< 1))
+                cache.b = B * x
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                @test norm(sol.u - x, Inf) < 1.0e-12
+                @test cache.cacheval.chain.active == (d != 1.0)
+            end
+            if d == 1.0
+                # A poorly scaled coupled block needs fallback. If scaling is
+                # disabled, a small global residual can hide a perturbed row.
+                @test cache.cacheval.matched
+                unscaled = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching = false)
+                sol = solve(LinearProblem(B, B * ones(150)), unscaled)
+                @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+            end
         end
     end
 end

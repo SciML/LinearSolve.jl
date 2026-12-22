@@ -130,15 +130,17 @@ function chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values) where {Ti, Q}
     p, m = size(F.dinv)
     w = p + Q
     limit = inv(sqrt(eps(Float64)))
-    @inbounds for i in 1:m
-        # A change of units in another cell must not reject a healthy pivot.
-        cellnorm = maximum(r -> F.scale[_index(F, i, r)], 1:w)
-        for r in 1:p
-            d = inv(_entry(F, values, i, 2, r, r, w))
-            abs(d) * cellnorm < limit || return false
-            F.dinv[r, i] = d
-            F.top[r, i] = d * SVector{Q}(ntuple(c -> _entry(F, values, i, 2, r, p + c, w), Val(Q)))
+    @inbounds for i in 1:m, r in 1:p
+        # Bound elimination multipliers using only this pivot's row and column.
+        k = _index(F, i, r)
+        scale = F.scale[k]
+        for j in F.colptr[k]:(F.colptr[k + 1] - 1)
+            scale = max(scale, abs(values[j]))
         end
+        d = inv(_entry(F, values, i, 2, r, r, w))
+        abs(d) * scale < limit || return false
+        F.dinv[r, i] = d
+        F.top[r, i] = d * SVector{Q}(ntuple(c -> _entry(F, values, i, 2, r, p + c, w), Val(Q)))
     end
     @inbounds for i in 1:m
         D = _chain_band(F, values, i, 2)

@@ -2324,8 +2324,9 @@ RecursiveFactorization/TriangularSolve automatically.
     error after each solve, refining once when needed. Unsuitable layouts, rejected
     block pivots, and failed residual checks use ordinary supernodal LU with
     AMD ordering for detected field-major chains and natural ordering otherwise.
-    A numeric failure keeps the pattern plan so the next matrix
-    update can try block elimination again. This mode works with the full stored
+    On numeric fallback, `matching = :auto` requests matching and scaling.
+    If fallback perturbs pivots, each row must also pass a residual check.
+    The next matrix update can retry the same plan. This mode uses the full stored
     pattern when using `NonstructuralZeros.None`.
     For nearly singular systems a small backward error can still leave
     individual solution components with the wrong sign.

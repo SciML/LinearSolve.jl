@@ -1012,6 +1012,7 @@ function SciMLBase.solve!(
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
     ordering = try_chain ? :natural : alg.ordering
+    matching = alg.matching
     needs_stock_factors = false
     if try_chain && As isa SparseMatrixCSC{Float64} &&
             cache.u isa Vector{Float64} && cache.b isa Vector{Float64} &&
@@ -1021,9 +1022,11 @@ function SciMLBase.solve!(
         if result === :success
             return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode = ReturnCode.Success)
         end
-        # Natural elimination fills the bands between fields on fallback.
-        if F.chain !== nothing && F.chain.step == 1
-            ordering = :amd
+        if F.chain !== nothing
+            # Avoid fill between fields, and scale before static pivoting so
+            # small independent equations survive a rejected block solve.
+            F.chain.step == 1 && (ordering = :amd)
+            matching === :auto && (matching = true)
         end
         needs_stock_factors = result === :fallback
     end
@@ -1041,7 +1044,7 @@ function SciMLBase.solve!(
             # `check = false`: static pivoting never aborts — numerically
             # singular systems surface through the finiteness check below.
             fact = SNLU.snlu(
-                As; ordering, matching = alg.matching,
+                As; ordering, matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
@@ -1063,7 +1066,7 @@ function SciMLBase.solve!(
         if _snlu_backward_error(F, y, cache.b) >
                 size(As, 2) * eps(real(eltype(As)))
             fact = SNLU.snlu(
-                As; ordering, matching = alg.matching,
+                As; ordering, matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
@@ -1092,8 +1095,9 @@ function SciMLBase.solve!(
         end
         if ok
             r = _snlu_residual!(F, y, cache.b)
+            check_rows = rejected || F.chain !== nothing
             ok = LinearAlgebra.norm(r) <= limit &&
-                (!rejected || _snlu_rowwise_error(F, y, cache.b, r) <= 1.0e-6)
+                (!check_rows || _snlu_rowwise_error(F, y, cache.b, r) <= 1.0e-6)
         end
     end
     return if ok

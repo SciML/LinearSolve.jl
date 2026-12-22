@@ -980,7 +980,7 @@ function _snlu_try_chain!(cache, alg, A, F)
         end
         chain === nothing && return :fallback
         chain.active = try
-            SNLU.chain_refactor!(chain, A)
+            SNLU.chain_refactor!(chain, nonzeros(A))
         catch error
             error isa LinearAlgebra.SingularException || rethrow()
             false
@@ -988,7 +988,7 @@ function _snlu_try_chain!(cache, alg, A, F)
         chain.active || return :fallback
     end
     (chain === nothing || !chain.active) && return :stock
-    if SNLU.chain_solve!(cache.u, chain, A, cache.b)
+    if SNLU.chain_solve!(cache.u, chain, nonzeros(A), cache.b)
         cache.isfresh = false
         return :success
     end

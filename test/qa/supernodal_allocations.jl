@@ -73,3 +73,28 @@ end
         @test @allocated(LinearSolve.SupernodalLU.solve!(X, F, B; refine = 0)) == 0
     end
 end
+
+function block_update!(cache, A, b)
+    if A !== nothing
+        cache.A = A
+    end
+    cache.b = b
+    return solve!(cache).u[1]
+end
+
+@testset "SupernodalLU block solve reuses its CSC buffers" begin
+    A = spdiagm(0 => fill(4.0, 24))
+    for k in 4:6:18
+        A[k, k + 6] = A[k + 6, k] = 0.5
+    end
+    b = ones(24)
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    cache = init(LinearProblem(A, b), alg; assumptions)
+    solve!(cache)
+    for B in (nothing, 2A)
+        block_update!(cache, B, b)
+        @test cache.cacheval.chain.active
+        @test (@allocated block_update!(cache, B, b)) == 0
+    end
+end

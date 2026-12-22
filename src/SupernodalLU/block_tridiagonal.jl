@@ -120,22 +120,25 @@ end
     return S
 end
 
-function chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, A) where {Ti, Q}
-    values, rows = nonzeros(A), rowvals(A)
+function chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values) where {Ti, Q}
     fill!(F.scale, 0.0)
-    @inbounds for k in 1:nnz(A)
-        F.scale[rows[k]] += abs(values[k])
+    @inbounds for k in 1:(F.colptr[end] - 1)
+        F.scale[F.rowval[k]] += abs(values[k])
     end
     F.norminf = maximum(F.scale)
     isfinite(F.norminf) || return false
     p, m = size(F.dinv)
     w = p + Q
     limit = inv(sqrt(eps(Float64)))
-    @inbounds for i in 1:m, r in 1:p
-        d = inv(_entry(F, values, i, 2, r, r, w))
-        abs(d) * F.norminf < limit || return false
-        F.dinv[r, i] = d
-        F.top[r, i] = d * SVector{Q}(ntuple(c -> _entry(F, values, i, 2, r, p + c, w), Val(Q)))
+    @inbounds for i in 1:m
+        # A change of units in another cell must not reject a healthy pivot.
+        cellnorm = maximum(r -> F.scale[_index(F, i, r)], 1:w)
+        for r in 1:p
+            d = inv(_entry(F, values, i, 2, r, r, w))
+            abs(d) * cellnorm < limit || return false
+            F.dinv[r, i] = d
+            F.top[r, i] = d * SVector{Q}(ntuple(c -> _entry(F, values, i, 2, r, p + c, w), Val(Q)))
+        end
     end
     @inbounds for i in 1:m
         D = _chain_band(F, values, i, 2)
@@ -201,17 +204,17 @@ function _chain_subnormal_ok(F::BlockTridiagonalFactor{Ti, Q}, values, i, r) whe
     return abs(r) <= eps(0.0) * weight
 end
 
-function _chain_residual_ok!(F, A, b, first_sweep)
+function _chain_residual_ok!(F, values, b, first_sweep)
     residual, scale, x = F.residual, F.scale, F.trial
     copyto!(residual, b)
     scale .= abs.(b)
-    rows, values = rowvals(A), nonzeros(A)
+    rows, cols = F.rowval, F.colptr
     xmax = bmax = 0.0
     @inbounds for j in eachindex(x)
         isfinite(x[j]) || return false
         xmax = max(xmax, abs(x[j]))
         first_sweep && (bmax = max(bmax, abs(b[j])))
-        for k in nzrange(A, j)
+        for k in cols[j]:(cols[j + 1] - 1)
             i = rows[k]
             product = values[k] * x[j]
             residual[i] = muladd(-values[k], x[j], residual[i])
@@ -232,17 +235,17 @@ function _chain_residual_ok!(F, A, b, first_sweep)
     end
 end
 
-function chain_solve!(x, F::BlockTridiagonalFactor, A, b)
+function chain_solve!(x, F::BlockTridiagonalFactor, values, b)
     length(x) == length(b) == length(F.trial) ||
         throw(DimensionMismatch("right-hand side and solution must match the block factorization size"))
     _chain_sweep!(F.trial, F, b)
-    if !_chain_residual_ok!(F, A, b, true)
+    if !_chain_residual_ok!(F, values, b, true)
         # Try one correction with the same factors before discarding them. The
         # forward sweep consumes the residual before the backward sweep writes it.
         all(isfinite, F.trial) && all(isfinite, F.residual) || return false
         _chain_sweep!(F.residual, F, F.residual)
         F.trial .+= F.residual
-        _chain_residual_ok!(F, A, b, false) || return false
+        _chain_residual_ok!(F, values, b, false) || return false
     end
     copyto!(x, F.trial)
     return true

@@ -157,6 +157,9 @@ end
     cache.A = bad
     @test solve!(cache).u ≈ bad \ b
     @test F !== nothing && !F.active
+    amd = SNLU.snlu(bad; ordering = :amd)
+    @test cache.cacheval.sym.qf == amd.sym.qf
+    @test amd.sym.qf != SNLU.snlu(bad; ordering = :natural).sym.qf
     cache.A = A
     @test solve!(cache).u ≈ A \ b
     @test cache.cacheval.chain === F && F !== nothing && F.active
@@ -167,6 +170,25 @@ end
         A[k, k + 16] = A[k + 16, k] = 0.1
     end
     @test isnothing(SNLU.chain_plan(A))
+end
+
+@testset "SupernodalLU independently scaled cells" begin
+    A = spdiagm(0 => vcat(fill(1.0e-9, 6), ones(144)))
+    for i in 4:6:144
+        A[i, i + 6] = A[i + 6, i] = 0.1 * A[i, i]
+    end
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    perm = vec(permutedims(reshape(1:150, 6, 25)))
+    for B in (A, A[perm, perm])
+        cache = init(LinearProblem(B, B * ones(150)), alg)
+        for x in (ones(150), -ones(150), Float64.(diag(B) .< 1))
+            cache.b = B * x
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test norm(sol.u - x, Inf) < 1.0e-12
+            @test cache.cacheval.chain.active
+        end
+    end
 end
 
 @testset "SupernodalLU block inverse cancellation" begin

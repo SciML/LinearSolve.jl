@@ -101,12 +101,14 @@ alg = DirectLdiv!(Val(false))  # never copy (ldiv! may mutate A)
 - Best used for small to medium problems or when `A` has special structure
 - For `Tridiagonal` and `SymTridiagonal`, `ldiv!` performs in-place LU factorization
   which mutates the matrix. Keep the default `Val(true)` to preserve `cache.A`.
-- A singular `A` (e.g. a zero on the diagonal) returns `ReturnCode.Singular`. A zero pivot
-  of the unpivoted `SymTridiagonal` LDLt returns `ReturnCode.Failure`, as `A` can still be
-  invertible.
+- When the `ldiv!` backend reports a singular matrix, the solve returns
+  `ReturnCode.Singular`. A zero pivot of the unpivoted `SymTridiagonal` LDLt returns
+  `ReturnCode.Failure`, as `A` can still be invertible.
   With `Val(false)` and a `Tridiagonal` matrix, assign a fresh matrix to `cache.A`
   before retrying, including after `ReturnCode.Singular`. A failed factorization can
   leave the matrix partially overwritten.
+- The one-shot `SMatrix` fast path is unchecked. See
+  [Solving with StaticArrays](@ref) for its singular-input behavior.
 - `solve!(cache; adjoint = true)` solves with `adjoint(cache.A)` directly, as there is
   no factorization to reuse, and reports a failure with the same return codes.
 - Only the `Val(...)` positional argument selects the mode; there is no `cache`
@@ -140,8 +142,8 @@ function _ldiv_status!(u, A, b)
     return nothing
 end
 
-# Built-in bidiagonal and triangular storage skips the handler, which costs about as
-# much as a small solve, when the diagonal has no exact zero. A zero still goes through
+# Built-in triangular and small bidiagonal storage skips the handler, which costs about
+# as much as a small solve, when the diagonal has no exact zero. A zero still goes through
 # the handler, so the status and any `DimensionMismatch` are `ldiv!`'s own.
 const _DiagCheckedLdiv{T} = Union{
     Bidiagonal{T, Vector{T}},
@@ -150,21 +152,23 @@ const _DiagCheckedLdiv{T} = Union{
 }
 function _ldiv_status!(
         u::VecOrMat{T}, A::_DiagCheckedLdiv{T}, b::VecOrMat{T}
-    ) where {T <: LinearAlgebra.BlasFloat}
+    ) where {T <: BLASELTYPES}
     # From Julia 1.10 on, LinearAlgebra's `ldiv!` here throws only on a zero diagonal entry.
-    _has_zero_diagonal(A) && return @invoke _ldiv_status!(u::Any, A::Any, b::Any)
+    _skips_ldiv_handler(A) || return @invoke _ldiv_status!(u::Any, A::Any, b::Any)
     ldiv!(u, A, b)
     return nothing
 end
 
-_has_zero_diagonal(A::Bidiagonal) = any(iszero, A.dv)
-_has_zero_diagonal(::Union{UnitUpperTriangular, UnitLowerTriangular}) = false
-function _has_zero_diagonal(A::Union{UpperTriangular, LowerTriangular})
+# A bidiagonal solve is linear in the size of `A`, like the scan, which from about 16 rows
+# on costs more than the handler.
+_skips_ldiv_handler(A::Bidiagonal) = length(A.dv) <= 16 && !any(iszero, A.dv)
+_skips_ldiv_handler(::Union{UnitUpperTriangular, UnitLowerTriangular}) = true
+function _skips_ldiv_handler(A::Union{UpperTriangular, LowerTriangular})
     P = parent(A)
     @inbounds for i in axes(P, 1)
-        iszero(P[i, i]) && return true
+        iszero(P[i, i]) && return false
     end
-    return false
+    return true
 end
 
 function _direct_ldiv!(cache::LinearCache, alg::DirectLdiv!, u, A, b)
@@ -185,13 +189,11 @@ _is_direct_ldiv(::Any) = false
 _is_direct_ldiv(::DirectLdiv!) = true
 _is_direct_ldiv(alg::DefaultLinearSolver) = alg.alg === DefaultAlgorithmChoice.DirectLdiv!
 
-# Solve `adjoint(A) u = b` into `u`, returning the `_ldiv_status!` status.
-_direct_adjoint_ldiv!(u, A, b) = _ldiv_status!(u, _direct_adjoint_operand(A), b)
+# The matrix to solve with for `adjoint(A) u = b`.
 _direct_adjoint_operand(A) = adjoint(A)
 # The `Tridiagonal` solve overwrites its matrix, and the adjoint of a real one shares
-# `A`'s vectors, so it gets a fresh copy.
-_direct_adjoint_operand(A::Tridiagonal{<:Number}) =
-    Tridiagonal(conj.(A.du), conj.(A.d), conj.(A.dl))
+# `A`'s vectors, so it gets a copy.
+_direct_adjoint_operand(A::Tridiagonal{<:Number}) = copy(adjoint(A))
 
 # Default solve! for non-caching or matrix types that don't need caching
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)

@@ -600,6 +600,9 @@ function __init_u0_from_Ab(
     return zeros(SMatrix{S2, S2b, Tb})
 end
 
+# The solution of a linear solve is dense, unless `A` is diagonal, so `b` has to be too
+_needs_dense_rhs(A, b) = issparsematrix(b) && !(A isa Diagonal)
+
 """
     _check_batched_rhs_support(alg, b)
 
@@ -840,8 +843,8 @@ function __init(
 
     verbose_spec, init_cache_verb = _process_verbose_param(verbose)
 
-    b = if issparsematrix(b) && !(A isa Diagonal)
-        Array(b) # the solution to a linear solve will always be dense!
+    b = if _needs_dense_rhs(A, b)
+        Array(b)
     elseif alias_b || b isa SVector
         b
     elseif b isa Array
@@ -1053,7 +1056,10 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     if _is_direct_ldiv(cache.alg)
         # `DirectLdiv!` holds no factorization to reuse, so there is no forward solve to
         # prepare: solve with `adjoint(A)` directly and report a breakdown.
-        status = _direct_adjoint_ldiv!(cache.u, cache.A, cache.b)
+        b = cache.b
+        # `ldiv!` can write into `cache.u` before it has read all of `b`.
+        Base.mightalias(cache.u, b) && (b = copy(b))
+        status = _ldiv_status!(cache.u, _direct_adjoint_operand(cache.A), b)
         if status !== nothing
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(

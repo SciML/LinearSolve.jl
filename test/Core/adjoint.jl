@@ -744,6 +744,51 @@ end
     end
 end
 
+@testset "A direct adjoint solve with overlapping b and u (#1443)" begin
+    x = [2.0, 3.0]
+    mats = Any[Bidiagonal([2.0, 3.0], [1.0], :U), Bidiagonal([2.0, 3.0], [1.0], :L)]
+    @static if VERSION >= v"1.11"
+        push!(mats, Tridiagonal([1.0], [2.0, 3.0], [-1.0]))
+        algs = (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+    else
+        algs = (DirectLdiv!(), DirectLdiv!(Val(false)))
+    end
+    # `u` one entry after `b`, one entry before it, and the same entries
+    for A in mats, alg in algs, (ib, iu) in ((1:2, 2:3), (2:3, 1:2), (1:2, 1:2))
+        rhs = adjoint(A) * x
+        buffer = zeros(3)
+        b = view(buffer, ib)
+        b .= rhs
+        cache = init(
+            LinearProblem(copy(A), b; u0 = view(buffer, iu)), alg;
+            alias = SciMLBase.LinearAliasSpecifier(alias_b = true)
+        )
+        @test Base.mightalias(cache.u, cache.b)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test adjoint(A) * sol.u ≈ rhs
+        @test cache.A == A
+    end
+end
+
+@static if VERSION >= v"1.11"
+    @testset "A direct adjoint solve on a complex Tridiagonal keeps cache.A (#1443)" begin
+        A = Tridiagonal([1.0 + 2im, -1.0im], [4.0 + 1im, 5.0 - 2im, 6.0 + 0im], [2.0 - 1im, 1.0 + 1im])
+        for alg in (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+            x = [1.0 + 1im, -2.0, 3.0im]
+            cache = init(LinearProblem(copy(A), adjoint(A) * x), alg)
+            for y in (x, [2.0im, 1.0 - 1im, -1.0])
+                cache.b = adjoint(A) * y
+                sol = solve!(cache; adjoint = true)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ y
+                @test cache.A == A
+            end
+        end
+    end
+end
+
 @testset "A direct adjoint solve reports a zero LDLt pivot as Failure (#1443)" begin
     # invertible, but the unpivoted LDLt of a `SymTridiagonal` meets a zero pivot
     A = SymTridiagonal([0.0, 1.0], [1.0])
@@ -797,6 +842,52 @@ end
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ x
         @test LinearSolve._adjoint_solve(cache, adjoint(A.A) * x) ≈ x
+    end
+end
+
+@testset "The DirectLdiv! pullback densifies a sparse cotangent (#1443)" begin
+    A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
+    b = [1.0, 2.0, 3.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false))),
+            ∂u in ([0.0, 1.0, 0.0], sparsevec([2], [1.0], 3))
+
+        sol, pullback = Zygote.ChainRulesCore.rrule(solve, LinearProblem(A, copy(b)), alg)
+        @test sol.u ≈ Matrix(A) \ b
+        ∂prob = pullback((; u = ∂u))[2]
+        λ = adjoint(Matrix(A)) \ Array(∂u)
+        @test ∂prob.b ≈ λ
+        @test ∂prob.A ≈ -λ * adjoint(sol.u)
+    end
+end
+
+# A `Float64` operator that solves only for `Float32` vectors, as a mixed-precision
+# backend would.
+struct Float32Solve{M} <: AbstractMatrix{Float64}
+    A::M
+end
+Base.size(A::Float32Solve) = size(A.A)
+Base.getindex(A::Float32Solve, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::Float32Solve) = A
+for M in (:Float32Solve, :(Adjoint{<:Any, <:Float32Solve}))
+    @eval function LinearAlgebra.ldiv!(u::Vector{Float32}, A::$M, b::Vector{Float32})
+        return copyto!(u, Matrix(A) \ b)
+    end
+    @eval function LinearAlgebra.ldiv!(::AbstractVector, ::$M, ::AbstractVector)
+        error("this backend solves only for Float32 vectors")
+    end
+end
+
+@testset "The DirectLdiv! pullback keeps the cotangent's element type (#1443)" begin
+    A = Float32Solve([2.0 1.0; 0.0 4.0])
+    b = Float32[4, 8]
+    ∂u = Float32[2, 9]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        sol, pullback = Zygote.ChainRulesCore.rrule(solve, LinearProblem(A, copy(b)), alg)
+        @test sol.u ≈ Float32[1, 2]
+        ∂prob = pullback((; u = ∂u))[2]
+        @test ∂prob.b isa Vector{Float32}
+        @test ∂prob.b ≈ Float32[1, 2]
+        @test ∂prob.A ≈ -Float32[1, 2] * adjoint(sol.u)
     end
 end
 

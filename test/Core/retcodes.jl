@@ -752,42 +752,56 @@ end
 end
 
 @testset "DirectLdiv! on bidiagonal and triangular storage (#1443)" begin
-    # Plain `Bidiagonal` and triangular storage skip the exception handler unless the
-    # diagonal has a zero, which then goes through `ldiv!` and its handler as before.
-    algs = VERSION >= v"1.11" ? (nothing, DirectLdiv!(), DirectLdiv!(Val(false))) :
-        (DirectLdiv!(), DirectLdiv!(Val(false)))
-    for T in (Float64, Float32, ComplexF64)
+    # Plain triangular and small `Bidiagonal` storage skips the exception handler unless
+    # the diagonal has a zero, which then goes through `ldiv!` and its handler as before.
+    nonsingular(T) = (
+        Bidiagonal(T[2, 3, 4], T[1, -1], :U), Bidiagonal(T[2, 3, 4], T[1, -1], :L),
+        UpperTriangular(T[2 1 1; 0 3 1; 0 0 4]), LowerTriangular(T[2 0 0; 1 3 0; 1 1 4]),
+        UnitUpperTriangular(T[1 1 1; 0 1 1; 0 0 1]),
+        UnitLowerTriangular(T[1 0 0; 1 1 0; 1 1 1]),
+    )
+    # with the index `ldiv!` reports
+    singular(T) = (
+        (Bidiagonal(T[2, 3, 0], T[1, -1], :L), 3),
+        (UpperTriangular(T[2 1 1; 0 0 1; 0 0 4]), 2),
+        (LowerTriangular(T[0 0 0; 1 3 0; 1 1 4]), 1),
+    )
+    for T in (Float64, Float32, ComplexF64, ComplexF32)
         x = T[1, -2, 3]
-        nonsingular = (
-            Bidiagonal(T[2, 3, 4], T[1, -1], :U), Bidiagonal(T[2, 3, 4], T[1, -1], :L),
-            UpperTriangular(T[2 1 1; 0 3 1; 0 0 4]), LowerTriangular(T[2 0 0; 1 3 0; 1 1 4]),
-            UnitUpperTriangular(T[1 1 1; 0 1 1; 0 0 1]),
-            UnitLowerTriangular(T[1 0 0; 1 1 0; 1 1 1]),
-        )
-        for A in nonsingular, alg in algs
-            sol = solve(LinearProblem(copy(A), A * x), alg)
+        for A in nonsingular(T), X in (x, [x 2x])
+            u = zero(X)
+            @test LinearSolve._ldiv_status!(u, A, A * X) === nothing
+            @test u ≈ X
+        end
+        for (A, i) in singular(T)
+            @test LinearSolve._ldiv_status!(zeros(T, 3), A, ones(T, 3)) ==
+                (ReturnCode.Singular, i)
+            # a size mismatch still throws
+            @test_throws DimensionMismatch LinearSolve._ldiv_status!(
+                zeros(T, 2), A, ones(T, 2)
+            )
+        end
+        # both sides of the size up to which a `Bidiagonal` is scanned for a zero
+        for n in (16, 17), uplo in (:U, :L)
+            y = T.(1:n)
+            u = zero(y)
+            A = Bidiagonal(fill(T(4), n), ones(T, n - 1), uplo)
+            @test LinearSolve._ldiv_status!(u, A, A * y) === nothing
+            @test u ≈ y
+            A.dv[n - 1] = 0
+            @test LinearSolve._ldiv_status!(u, A, ones(T, n)) == (ReturnCode.Singular, n - 1)
+        end
+    end
+    # the same through `solve`
+    x = [1.0, -2.0, 3.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        for A in nonsingular(Float64)
+            sol = solve(LinearProblem(A, A * x), alg)
             @test sol.retcode == ReturnCode.Success
             @test sol.u ≈ x
-            sol = solve(LinearProblem(copy(A), A * [x 2x]), alg)
-            @test sol.retcode == ReturnCode.Success
-            @test sol.u ≈ [x 2x]
         end
-        singular = (
-            (Bidiagonal(T[2, 3, 0], T[1, -1], :L), 3),
-            (UpperTriangular(T[2 1 1; 0 0 1; 0 0 4]), 2),
-            (LowerTriangular(T[0 0 0; 1 3 0; 1 1 4]), 1),
-        )
-        for (A, i) in singular
-            # the status is the index `ldiv!` reports, and a size mismatch still throws
-            @test LinearSolve._ldiv_status!(zeros(T, 3), copy(A), ones(T, 3)) ==
-                (ReturnCode.Singular, i)
-            @test_throws DimensionMismatch LinearSolve._ldiv_status!(
-                zeros(T, 2), copy(A), ones(T, 2)
-            )
-            for alg in algs
-                @test solve(LinearProblem(copy(A), ones(T, 3)), alg).retcode ==
-                    ReturnCode.Singular
-            end
+        for (A, _) in singular(Float64)
+            @test solve(LinearProblem(A, ones(3)), alg).retcode == ReturnCode.Singular
         end
     end
 end

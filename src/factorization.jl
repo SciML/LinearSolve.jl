@@ -2686,9 +2686,12 @@ function SciMLBase.solve!(
         kwargs...
     )
     A = convert(AbstractMatrix, cache.A)
-    if cache.u isa Vector && cache.b isa Vector
-        @simd ivdep for i in eachindex(cache.u)
-            cache.u[i] = A.diag[i] \ cache.b[i]
+    u, b = cache.u, cache.b
+    if u isa Vector && b isa Vector
+        checkbounds(b, eachindex(u))
+        checkbounds(axes(A, 1), eachindex(u))
+        @inbounds @simd ivdep for i in eachindex(u)
+            u[i] = A.diag[i] \ b[i]
         end
     else
         cache.u .= A.diag .\ cache.b

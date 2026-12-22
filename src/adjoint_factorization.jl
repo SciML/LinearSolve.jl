@@ -156,14 +156,45 @@ _custom_can_reuse_adjoint_factorization(::AbstractFactorization, cacheval) = fal
 _custom_adjoint_factorization_solve(::AbstractFactorization, cacheval, A, b) = nothing
 _cached_factorization_adjoint_solve(factorization, b) = factorization' \ b
 _is_basic_qr(factorization) = false
+_basic_qr_active_cols(alg, cacheval) = nothing
 
-function _qrpivoted_rank(F::LinearAlgebra.QRPivoted)
+function _qrpivoted_rank(
+        F::LinearAlgebra.QRPivoted{T, <:StridedMatrix}
+    ) where {T <: LinearAlgebra.BlasFloat}
+    m, n = size(F)
+    mn = min(m, n)
+    mn == 0 && return 0
     R = F.factors
-    k = min(size(R)...)
-    k == 0 && return 0
-    tol = k * eps(real(float(one(eltype(R))))) * abs(R[1, 1])
-    return something(findfirst(i -> abs(R[i, i]) <= tol, 1:k), k + 1) - 1
+    smin = smax = abs(R[1, 1])
+    smax == 0 && return 0
+    rcond = mn * eps(real(T))
+    tmp = Vector{T}(undef, 2 * mn)
+    wmin = view(tmp, 1:mn)
+    wmax = view(tmp, (mn + 1):(2 * mn))
+    rnk = 1
+    wmin[1] = 1
+    wmax[1] = 1
+    @inbounds while rnk < mn
+        i = rnk + 1
+        smin, s1, c1 = LinearAlgebra.LAPACK.laic1!(
+            2, view(wmin, 1:rnk), smin, view(R, 1:rnk, i), R[i, i]
+        )
+        smax, s2, c2 = LinearAlgebra.LAPACK.laic1!(
+            1, view(wmax, 1:rnk), smax, view(R, 1:rnk, i), R[i, i]
+        )
+        smax * rcond > smin && break
+        for j in 1:rnk
+            wmin[j] *= s1
+            wmax[j] *= s2
+        end
+        wmin[i] = c1
+        wmax[i] = c2
+        rnk += 1
+    end
+    return rnk
 end
+
+_qrpivoted_rank(F::LinearAlgebra.QRPivoted) = min(size(F)...)
 
 function _cached_factorization_adjoint_solve(
         F::LinearAlgebra.QRPivoted, b::AbstractVecOrMat
@@ -349,12 +380,39 @@ function _effective_alg_and_cacheval(cache, fell_back = nothing)
     return alg, cacheval
 end
 
+const _SNAPSHOT_DEEPCOPY_ALGS = Union{
+    SparseColumnPivotedQRFactorization,
+    NormalCholeskyFactorization, NormalBunchKaufmanFactorization,
+}
+
+const _SNAPSHOT_KEEP_ALGS = Union{QRFactorization, SVDFactorization}
+
+const _PRESERVES_A_ALGS = Union{
+    AbstractKrylovSubspaceMethod, AbstractSparseFactorization,
+    NormalCholeskyFactorization, NormalBunchKaufmanFactorization,
+}
+
+function _snapshot_forward_solver(cache, fell_back = nothing)
+    alg, cacheval = _effective_alg_and_cacheval(cache, fell_back)
+    if alg isa _SNAPSHOT_DEEPCOPY_ALGS
+        return (alg, deepcopy(cacheval))
+    elseif alg isa _SNAPSHOT_KEEP_ALGS
+        return (alg, cacheval)
+    end
+    return nothing
+end
+
 function _preserves_A(alg, A)
-    return alg isa Union{
-            AbstractKrylovSubspaceMethod, AbstractSparseFactorization,
-            NormalCholeskyFactorization, NormalBunchKaufmanFactorization,
-        } || (alg isa QRFactorization && !alg.inplace) ||
+    return alg isa _PRESERVES_A_ALGS || (alg isa QRFactorization && !alg.inplace) ||
         !ArrayInterface.can_setindex(A) || issparsematrixcsc(A)
+end
+
+function _is_identity_weight(P)
+    _drop_identity(P) === nothing && return true
+    if P isa AbstractMatrix && ArrayInterface.fast_scalar_indexing(P) && issquare(P)
+        return P == I
+    end
+    return false
 end
 
 function _is_unweighted_pinv_krylov(alg, cache)
@@ -366,10 +424,45 @@ function _is_unweighted_pinv_krylov(alg, cache)
     method = alg.KrylovAlg
     uses_right_weight = method in (Krylov.lsmr!, Krylov.lsqr!, Krylov.lslq!)
     uses_left_weight = uses_right_weight || method in (Krylov.cgls!, Krylov.crls!)
-    return !(
-        (uses_left_weight && _drop_identity(get(opts, :M, cache.Pl)) !== nothing) ||
-            (uses_right_weight && _drop_identity(get(opts, :N, cache.Pr)) !== nothing)
+    M_opt = uses_left_weight ? get(opts, :M, cache.Pl) : get(opts, :M, nothing)
+    N_opt = uses_right_weight ? get(opts, :N, cache.Pr) : get(opts, :N, nothing)
+    return _is_identity_weight(M_opt) && _is_identity_weight(N_opt)
+end
+
+function _is_leastsquares_krylov(alg)
+    return alg isa KrylovJL && alg.KrylovAlg in (
+        Krylov.lsmr!, Krylov.lsqr!, Krylov.lslq!, Krylov.cgls!, Krylov.crls!,
     )
+end
+
+function _strip_krylov_metric(alg)
+    alg isa KrylovJL || return alg
+    kept = pairs(
+        (; (k => v for (k, v) in pairs(alg.kwargs) if k ∉ (:sqd, :λ, :radius, :M, :N))...)
+    )
+    return KrylovJL(
+        alg.KrylovAlg, alg.gmres_restart, alg.window, alg.warm_start,
+        nothing, alg.args, kept
+    )
+end
+
+_unweighted_adjoint_krylov_alg(alg) =
+    _is_leastsquares_krylov(alg) ? _strip_krylov_metric(alg) : KrylovJL_LSMR()
+
+function _override_changes_metric(alg, Pl, Pr)
+    (_drop_identity(Pl) !== nothing || _drop_identity(Pr) !== nothing) && return true
+    _has_own_precs(alg) && return true
+    if alg isa KrylovJL
+        opts = alg.kwargs
+        if get(opts, :sqd, false) || !iszero(get(opts, :λ, 0)) || get(opts, :radius, 0) > 0
+            return true
+        end
+        if _drop_identity(get(opts, :M, nothing)) !== nothing ||
+                _drop_identity(get(opts, :N, nothing)) !== nothing
+            return true
+        end
+    end
+    return false
 end
 
 function _factorization_rank(alg, F, sz)
@@ -411,43 +504,170 @@ _nonsquare_pullback_factors(cache, A, b, x, lambda, dx; kwargs...) = nothing
 
 function _nonsquare_pullback_factors(
         cache, A::AbstractMatrix, b, x, lambda, dx;
-        A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing
+        A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing, fwd = nothing
     )
     size(A, 1) == size(A, 2) && return nothing
-    alg, cacheval = _effective_alg_and_cacheval(cache, fell_back)
+    alg, cacheval = fwd === nothing ? _effective_alg_and_cacheval(cache, fell_back) : fwd
     _is_unweighted_pinv_krylov(alg, cache) || return nothing
     F = alg isa AbstractFactorization ? _cache_factorization(alg, cacheval) : nothing
     rnk = _factorization_rank(alg, F, size(A))
     basic_qr = alg isa SparseColumnPivotedQRFactorization ||
         (F !== nothing && _is_basic_qr(F))
-    residual_term = rnk == size(A, 1) ? nothing :
+    residual_terms = if rnk == size(A, 1)
+        (nothing, nothing)
+    else
         _scaled_pullback_term(b - A * x, lambda) do rhs, scale
             _pullback_forward_solve(cache, alg, cacheval, A, rhs, scale)
         end
-    nullspace_term = if basic_qr || rnk == size(A, 2)
-        nothing
+    end
+    nullspace_terms = if basic_qr || rnk == size(A, 2)
+        (nothing, nothing)
     else
-        term = _scaled_pullback_term(dx - adjoint(A) * lambda, x) do rhs, scale
+        terms = _scaled_pullback_term(dx - adjoint(A) * lambda, x) do rhs, scale
             _adjoint_solve(
-                cache, rhs, A_adj; rhs_scale = scale, use_override, fell_back, A_fwd
+                cache, rhs, A_adj; rhs_scale = scale, use_override, fell_back, A_fwd, fwd
             )
         end
-        term === nothing ? nothing : reverse(term)
+        map(pair -> pair === nothing ? nothing : reverse(pair), terms)
     end
-    return residual_term, nullspace_term
+    return (residual_terms..., nullspace_terms...)
+end
+
+_maxpart(x::Real) = abs(x)
+_maxpart(x::Complex) = max(abs(real(x)), abs(imag(x)))
+_maxpart_norm(v) = isempty(v) ? zero(real(eltype(v))) : maximum(_maxpart, v)
+
+_min_nonzero_part(x::Real, ::Type{T}) where {T} = iszero(x) ? typemax(T) : abs(x)
+_min_nonzero_part(x::Complex, ::Type{T}) where {T} =
+    min(_min_nonzero_part(real(x), T), _min_nonzero_part(imag(x), T))
+
+_has_small_part(x::Real, fmin) = abs(x) < fmin
+_has_small_part(x::Complex, fmin) = abs(real(x)) < fmin || abs(imag(x)) < fmin
+
+_split_part(orig::Real, resc::Real, pred) =
+    pred(orig) ? (zero(orig), resc) : (orig, zero(resc))
+function _split_part(orig::Complex, resc::Complex, pred)
+    ok_r, rs_r = _split_part(real(orig), real(resc), pred)
+    ok_i, rs_i = _split_part(imag(orig), imag(resc), pred)
+    return complex(ok_r, ok_i), complex(rs_r, rs_i)
+end
+
+function _split_factors(orig, resc, pred)
+    pairs = _split_part.(orig, resc, Ref(pred))
+    return first.(pairs), last.(pairs)
+end
+
+function _bisect_rescaled_solve(solve_factor, rhs, lo, hi, rescaled, ::Type{T}) where {T}
+    s = lo
+    for _ in 1:6
+        mid = ldexp(one(T), (exponent(lo) + exponent(hi)) ÷ 2)
+        (lo < mid < hi) || break
+        scaled_rhs = mid * rhs
+        if !iszero(scaled_rhs) && all(isfinite, scaled_rhs)
+            cand = solve_factor(scaled_rhs, mid)
+            if all(isfinite, cand)
+                lo = mid
+                s = mid
+                rescaled = cand
+                continue
+            end
+        end
+        hi = mid
+    end
+    return s, rescaled
 end
 
 function _scaled_pullback_term(solve_factor, fixed_factor, rhs)
-    (iszero(fixed_factor) || iszero(rhs)) && return nothing
+    (iszero(fixed_factor) || iszero(rhs)) && return (nothing, nothing)
     solved_factor = solve_factor(rhs, 1)
-    if !all(isfinite, solved_factor)
-        # Move the fixed factor's scale to the RHS if the unscaled solve overflowed.
-        scale = norm(fixed_factor, Inf)
-        if 0 < scale < 1
-            return fixed_factor ./ scale, solve_factor(scale * rhs, scale)
+    scale = _maxpart_norm(fixed_factor)
+    T = real(eltype(solved_factor))
+    has_float_bounds = T <: AbstractFloat && isfinite(floatmax(T)) && isfinite(floatmin(T))
+    step_exp = has_float_bounds ? clamp(exponent(floatmax(T)) ÷ 12, 8, 96) : 0
+    if !all(isfinite, solved_factor) && 0 < scale < 1
+        s = scale
+        if has_float_bounds
+            rhs_min = minimum(x -> _min_nonzero_part(x, T), rhs)
+            if isfinite(rhs_min) && rhs_min > 0
+                s = clamp(T(16) * floatmin(T) / rhs_min, scale, max(scale, T(0.5)))
+            end
+        end
+        rescaled = nothing
+        s_fail = nothing
+        for _ in 1:10
+            scaled_rhs = s * rhs
+            if !iszero(scaled_rhs) && all(isfinite, scaled_rhs)
+                cand = solve_factor(scaled_rhs, s)
+                if all(isfinite, cand)
+                    rescaled = cand
+                    break
+                end
+            end
+            s_fail = s
+            (s == scale || step_exp == 0) && break
+            s = max(scale, ldexp(s, -step_exp))
+        end
+        if rescaled === nothing && s != scale
+            s_fail = s
+            s = scale
+            scaled_rhs = s * rhs
+            if !iszero(scaled_rhs) && all(isfinite, scaled_rhs)
+                cand = solve_factor(scaled_rhs, s)
+                all(isfinite, cand) && (rescaled = cand)
+            end
+        end
+        if rescaled !== nothing && s_fail !== nothing && has_float_bounds
+            s, rescaled = _bisect_rescaled_solve(solve_factor, rhs, s, s_fail, rescaled, T)
+        end
+        if rescaled !== nothing
+            v_ok, v_rescued = _split_factors(solved_factor, rescaled, !isfinite)
+            primary = iszero(v_ok) ? nothing : (fixed_factor, v_ok)
+            secondary = iszero(v_rescued) ? nothing : (fixed_factor ./ s, v_rescued)
+            return (primary, secondary)
+        end
+        return ((fixed_factor, solved_factor), nothing)
+    end
+    if scale > 1 && isfinite(scale) && all(isfinite, solved_factor) &&
+            has_float_bounds && any(x -> _has_small_part(x, floatmin(T)), solved_factor)
+        limit = floatmax(T) / max(T(16), T(length(rhs)))
+        rhs_norm = _maxpart_norm(rhs)
+        s_bound = limit / rhs_norm
+        v_norm = _maxpart_norm(solved_factor)
+        if v_norm > 0
+            s_bound = min(s_bound, limit / v_norm)
+        end
+        s = min(scale, s_bound)
+        rescaled = nothing
+        s_fail = nothing
+        for _ in 1:8
+            (s > 1 && isfinite(s)) || break
+            scaled_rhs = s * rhs
+            if !iszero(scaled_rhs) && all(isfinite, scaled_rhs)
+                cand = solve_factor(scaled_rhs, s)
+                if all(isfinite, cand)
+                    rescaled = cand
+                    break
+                end
+            end
+            s_fail = s
+            s = ldexp(s, -step_exp)
+        end
+        if rescaled !== nothing && s_fail !== nothing && has_float_bounds
+            s, rescaled = _bisect_rescaled_solve(solve_factor, rhs, s, s_fail, rescaled, T)
+        end
+        if rescaled !== nothing
+            if iszero(solved_factor)
+                return ((fixed_factor ./ s, rescaled), nothing)
+            end
+            fmin = floatmin(T)
+            v_normal, v_rescued = _split_factors(solved_factor, rescaled, x -> abs(x) < fmin)
+            if !iszero(v_rescued)
+                primary = iszero(v_normal) ? nothing : (fixed_factor, v_normal)
+                return (primary, (fixed_factor ./ s, v_rescued))
+            end
         end
     end
-    return fixed_factor, solved_factor
+    return ((fixed_factor, solved_factor), nothing)
 end
 
 # `A⁺y` through the forward factorization, the counterpart of `_adjoint_factorization_solve`.
@@ -467,7 +687,7 @@ end
 function _pullback_forward_solve(cache, alg, cacheval, A, y, rhs_scale = 1)
     if alg isa AbstractKrylovSubspaceMethod
         sol = solve(
-            LinearProblem(A, y), alg;
+            LinearProblem(A, y), _strip_krylov_metric(alg);
             abstol = rhs_scale * cache.abstol, cache.reltol, cache.maxiters, cache.verbose
         )
         _check_pullback_retcode(sol.retcode)
@@ -514,10 +734,10 @@ when `dA` is immutable (e.g. `SMatrix`).
 """
 function _add_nonsquare_pullback!(
         dA, cache, A, b, x, lambda, dx;
-        A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing
+        A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing, fwd = nothing
     )
     factors = _nonsquare_pullback_factors(
-        cache, A, b, x, lambda, dx; A_adj, use_override, fell_back, A_fwd
+        cache, A, b, x, lambda, dx; A_adj, use_override, fell_back, A_fwd, fwd
     )
     factors === nothing && return dA
     for pair in factors
@@ -531,7 +751,7 @@ end
 _adjoint_maxiters(cache, A, b) = issquare(A) ? length(b) : cache.maxiters
 
 """
-    _adjoint_solve(cache::LinearCache, b, A = cache.A; rhs_scale = 1, use_override = false, fell_back = nothing, A_fwd = nothing)
+    _adjoint_solve(cache::LinearCache, b, A = cache.A; rhs_scale = 1, use_override = false, fell_back = nothing, A_fwd = nothing, fwd = nothing)
 
 Solve `adjoint(A) x = b` for the cache's current `A`, reusing the factorization the
 cache already holds when the algorithm has opted into that, and falling back to the
@@ -539,20 +759,82 @@ Krylov, default-solver and generic routes otherwise.
 """
 function _adjoint_solve(
         cache::LinearCache, b, A = cache.A;
-        rhs_scale = 1, use_override = false, fell_back = nothing, A_fwd = nothing
+        rhs_scale = 1, use_override = false, fell_back = nothing, A_fwd = nothing,
+        fwd = nothing
     )
     if use_override && cache.sensealg isa LinearSolveAdjoint &&
             cache.sensealg.linsolve !== missing
         sensealg = cache.sensealg
         alg = sensealg.linsolve
         Pl, Pr = _adjoint_precs(alg, sensealg, cache.Pl, cache.Pr)
+        if A isa AbstractMatrix
+            fwd_alg, fwd_cacheval = fwd === nothing ?
+                _effective_alg_and_cacheval(cache, fell_back) : fwd
+            F_fwd = fwd_alg isa AbstractFactorization ?
+                _cache_factorization(fwd_alg, fwd_cacheval) : nothing
+            rnk = _factorization_rank(fwd_alg, F_fwd, size(A))
+            active_cols = _basic_qr_active_cols(fwd_alg, fwd_cacheval)
+            restricted_basic = active_cols !== nothing && length(active_cols) < size(A, 2)
+            metric_mismatch = (!issquare(A) || restricted_basic) &&
+                _is_unweighted_pinv_krylov(fwd_alg, cache) &&
+                _override_changes_metric(alg, Pl, Pr)
+            rank_deficient = rnk !== nothing && rnk < min(size(A)...)
+            if metric_mismatch || rank_deficient
+                if !restricted_basic && !rank_deficient && _is_leastsquares_krylov(alg)
+                    sol = _adjoint_krylov_solution(
+                        _strip_krylov_metric(alg), A, b;
+                        abstol = rhs_scale * cache.abstol, cache.reltol,
+                        cache.verbose, maxiters = _adjoint_maxiters(cache, A, b)
+                    )
+                    _check_pullback_retcode(sol.retcode)
+                    return sol.u
+                end
+                cached = _adjoint_factorization_solve(fwd_alg, fwd_cacheval, A, b)
+                cached === nothing || return cached
+                if fwd_alg isa AbstractKrylovSubspaceMethod
+                    sol = _adjoint_krylov_solution(
+                        _unweighted_adjoint_krylov_alg(fwd_alg), A, b;
+                        abstol = rhs_scale * cache.abstol, cache.reltol,
+                        cache.verbose, maxiters = _adjoint_maxiters(cache, A, b)
+                    )
+                    _check_pullback_retcode(sol.retcode)
+                    return sol.u
+                elseif !issquare(A)
+                    return adjoint(A) \ b
+                end
+            end
+            if restricted_basic
+                T = promote_type(eltype(A), eltype(b))
+                if isempty(active_cols)
+                    return b isa AbstractVector ? zeros(T, size(A, 1)) :
+                        zeros(T, size(A, 1), size(b, 2))
+                end
+                b_active = b isa AbstractVector ? b[active_cols] : b[active_cols, :]
+                if iszero(b_active)
+                    return b isa AbstractVector ? zeros(T, size(A, 1)) :
+                        zeros(T, size(A, 1), size(b, 2))
+                end
+                A_active = A[:, active_cols]
+                sol = solve(
+                    LinearProblem(_adjoint_operand(alg, A_active), b_active), alg;
+                    abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+                    maxiters = cache.maxiters
+                )
+                _check_pullback_retcode(sol.retcode)
+                return sol.u
+            end
+        end
         sol = solve(
-            LinearProblem(_adjoint_operand(alg, A), b), alg;
+            LinearProblem(_adjoint_operand(alg, A), b, cache.p), alg;
             abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
             maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr
         )
         A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(sol.retcode)
         return sol.u
+    elseif fwd !== nothing
+        fwd_alg, fwd_cacheval = fwd
+        cached = _adjoint_factorization_solve(fwd_alg, fwd_cacheval, A, b)
+        cached === nothing || return cached
     elseif A_fwd !== nothing
         return _qr_fallback_adjoint_eval(cache, b, A_fwd)
     elseif fell_back !== nothing && _default_adjoint_uses_forward_factors(cache.alg)
@@ -590,13 +872,28 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
     cached === nothing || return cached, ReturnCode.Success
 
     sol = if alg isa AbstractKrylovSubspaceMethod
-        Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
-        _adjoint_krylov_solution(
-            alg, A, b; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
-            maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr
-        )
+        if A isa AbstractMatrix && !issquare(A) && _is_unweighted_pinv_krylov(alg, cache)
+            _adjoint_krylov_solution(
+                _unweighted_adjoint_krylov_alg(alg), A, b;
+                abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+                maxiters = _adjoint_maxiters(cache, A, b)
+            )
+        else
+            Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
+            _adjoint_krylov_solution(
+                alg, A, b; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+                maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr
+            )
+        end
     elseif _default_adjoint_uses_forward_factors(alg)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
+    elseif alg isa DefaultLinearSolver &&
+            alg.alg == DefaultAlgorithmChoice.KrylovJL_CRAIGMR &&
+            A isa AbstractMatrix && !issquare(A)
+        _adjoint_krylov_solution(
+            KrylovJL_LSMR(), A, b; abstol = rhs_scale * cache.abstol, cache.reltol,
+            cache.verbose, maxiters = _adjoint_maxiters(cache, A, b)
+        )
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
         invprob = LinearProblem(_adjoint_operand(alg, A), b)

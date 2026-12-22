@@ -439,6 +439,79 @@ end
         _, grad = Mooncake.value_and_gradient!!(prepare_gradient_cache(f, copy(A)), f, copy(A))
         @test grad[2][i, j] ≈ 1
     end
+
+    # Two rectangular fallbacks must keep the first solve's factors for its pullback.
+    A_fb = [1.0 0.0; 0.0 0.0; 0.0 0.0]
+    b_fb = [1.0, 2.0, 3.0]
+    for sa in (nothing, LinearSolveAdjoint(linsolve = KrylovJL_LSMR()))
+        function twicefallback(A, b)
+            k = sa === nothing ?
+                init(LinearProblem(copy(A), copy(b)); verbose = false) :
+                init(LinearProblem(copy(A), copy(b)); verbose = false, sensealg = sa)
+            s = solve!(k).u[1]
+            k.A = 2 .* A
+            solve!(k)
+            return s
+        end
+        _, (_, dA_fb, db_fb) = Mooncake.value_and_gradient!!(
+            prepare_gradient_cache(twicefallback, copy(A_fb), copy(b_fb)),
+            twicefallback, copy(A_fb), copy(b_fb)
+        )
+        @test dA_fb ≈ [-1.0 0.0; 2.0 0.0; 3.0 0.0]
+        @test db_fb ≈ [1.0, 0.0, 0.0]
+    end
+
+    for alg in (QRFactorization(), SVDFactorization())
+        A_rep = [1.0 0.0; 0.0 1.0; 0.5 0.0]
+        b_rep = [1.0, 2.0, 3.0]
+        function replace_A(A, b)
+            k = init(LinearProblem(copy(A), copy(b)), alg)
+            s = sum(solve!(k).u)
+            k.A = 2 .* A
+            solve!(k)
+            return s
+        end
+        ref_A = ForwardDiff.gradient(X -> sum(X \ b_rep), A_rep)
+        ref_b = ForwardDiff.gradient(y -> sum(A_rep \ y), b_rep)
+        _, (_, dA_rep, db_rep) = Mooncake.value_and_gradient!!(
+            prepare_gradient_cache(replace_A, copy(A_rep), copy(b_rep)),
+            replace_A, copy(A_rep), copy(b_rep)
+        )
+        @test dA_rep ≈ ref_A rtol = 1.0e-8
+        @test db_rep ≈ ref_b rtol = 1.0e-8
+    end
+
+    # Normal factorizations reuse factor buffers or multiply by `A` in the adjoint.
+    A_n = [1.0; 0.0;;]
+    b_n = [0.0, 1.0]
+    function replace_normal(A, b)
+        k = init(LinearProblem(copy(A), copy(b)), NormalCholeskyFactorization())
+        s = solve!(k).u[1]
+        k.A = 2 .* A
+        solve!(k)
+        return s
+    end
+    _, (_, dA_nc, db_nc) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(replace_normal, copy(A_n), copy(b_n)),
+        replace_normal, copy(A_n), copy(b_n)
+    )
+    @test dA_nc ≈ [0.0; 1.0;;]
+    @test db_nc ≈ [1.0, 0.0]
+
+    function mutate_normal_bk(A, b)
+        k = init(LinearProblem(copy(A), copy(b)), NormalBunchKaufmanFactorization())
+        s = solve!(k).u[1]
+        k.A .= 2 .* A
+        k.isfresh = true
+        solve!(k)
+        return s
+    end
+    _, (_, dA_bk, db_bk) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(mutate_normal_bk, copy(A_n), copy(b_n)),
+        mutate_normal_bk, copy(A_n), copy(b_n)
+    )
+    @test dA_bk ≈ [0.0; 1.0;;]
+    @test db_bk ≈ [1.0, 0.0]
 end
 
 # `solve(prob)` goes through a different rule, so it serves as the reference for `db`.

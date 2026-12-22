@@ -397,6 +397,19 @@ end
         @test dA_sp[3, 1] ≈ 0.8
         @test dA_sp.rowval == A_sp.rowval && dA_sp.colptr == A_sp.colptr
     end
+
+    f_cplx(X) = real(sum(solve(LinearProblem(X, ComplexF64[im, 0]), QRFactorization()).u))
+    mats = Base.USE_GPL_LIBS ?
+        (ones(ComplexF64, 2, 1), sparse(ones(ComplexF64, 2, 1))) :
+        (ones(ComplexF64, 2, 1),)
+    for A_c in mats
+        dA_c = copy(A_c)
+        fill!(issparse(dA_c) ? nonzeros(dA_c) : dA_c, 0)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), f_cplx, Active, Duplicated(copy(A_c), dA_c)
+        )
+        @test dA_c ≈ ComplexF64[0.5im; 0.0im;;] rtol = 1.0e-8
+    end
 end
 
 # https://github.com/SciML/LinearSolve.jl/issues/479

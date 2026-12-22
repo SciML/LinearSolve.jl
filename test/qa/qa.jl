@@ -151,7 +151,7 @@ linearsolve_internal_accesses = (
     Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv, :_gmres_blocksize,
     :_has_ldiv, :_init_cacheval,
     :_isidentity_struct, Symbol("_ldiv!"), :_original_A, :_qr_fallback_adjoint_eval, :_select_eigenpairs,
-    Symbol("_solve_default!"), :_sym_givens, :_used_sparse_qr_fallback,
+    Symbol("_solve_default!"), :_snapshot_forward_solver, :_sym_givens, :_used_sparse_qr_fallback,
     :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
     :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
@@ -184,7 +184,7 @@ external_internal_accesses = (
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),
     :checknonsingular, :generic_lufact!, :lupivottype, :lutype, :get_config,
     :get_num_threads, :set_num_threads, :chkfinite, :chklapackerror, :chktrans,
-    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"),
+    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"), Symbol("laic1!"),
     # SparseArrays (+ .SPQR)
     :AbstractSparseMatrixCSC, :CHOLMOD, :SPQR, :UMFPACK, :getcolptr, :QRSparse,
     # AMDGPU (+ .rocBLAS / .rocSOLVER)

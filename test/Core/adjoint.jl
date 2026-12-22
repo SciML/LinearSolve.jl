@@ -640,6 +640,157 @@ end
             @test dA[1, 3] ≈ -2 / 5
         end
 
+        # A preconditioned adjoint override must not change the dense minimum-norm metric.
+        sa_pre = LinearSolveAdjoint(linsolve = KrylovJL_LSMR(), Pl = Diagonal([1.0, 2.0]))
+        for alg in (nothing, QRFactorization(ColumnNorm()), SVDFactorization())
+            dA_p, db_p = Zygote.gradient([1.0 1.0], [2.0]) do A, b
+                prob = LinearProblem(A, b)
+                sol = alg === nothing ?
+                    solve(prob; sensealg = sa_pre, verbose = false) :
+                    solve(prob, alg; sensealg = sa_pre, verbose = false)
+                sol.u[1]
+            end
+            @test db_p ≈ [0.5] rtol = 1.0e-12
+            @test dA_p ≈ [0.0 -1.0] rtol = 1.0e-12 atol = 1.0e-12
+        end
+
+        for sa_k in (
+                LinearSolveAdjoint(linsolve = KrylovJL_LSMR(λ = 1.0)),
+                LinearSolveAdjoint(linsolve = KrylovJL_LSMR(), Pl = Diagonal([1.0, 2.0])),
+                LinearSolveAdjoint(Pl = Diagonal([1.0, 2.0])),
+            )
+            dA_k, db_k = Zygote.gradient([1.0 1.0], [2.0]) do matrix, rhs
+                solve(LinearProblem(matrix, rhs), KrylovJL_LSMR(); sensealg = sa_k, verbose = false).u[1]
+            end
+            @test db_k ≈ [0.5] rtol = 1.0e-12
+            @test dA_k ≈ [0.0 -1.0] rtol = 1.0e-12 atol = 1.0e-12
+        end
+
+        db_tall_p, = Zygote.gradient([2.0, 3.0]) do rhs
+            solve(
+                LinearProblem(reshape([1.0, 1.0], 2, 1), rhs), KrylovJL_LSMR();
+                sensealg = LinearSolveAdjoint(Pr = Diagonal([1.0, 2.0])), verbose = false
+            ).u[1]
+        end
+        @test db_tall_p ≈ [0.5, 0.5] rtol = 1.0e-12
+
+        for sa_c in (
+                LinearSolveAdjoint(),
+                LinearSolveAdjoint(linsolve = KrylovJL_LSMR(precs = (A, p) -> (I, I))),
+            )
+            dA_c, db_c = Zygote.gradient([1.0 1.0], [2.0]) do matrix, rhs
+                dot(
+                    [1.0, 0.0],
+                    solve(
+                        LinearProblem(matrix, rhs), KrylovJL_CRAIGMR();
+                        sensealg = sa_c, maxiters = 200, verbose = false
+                    ).u
+                )
+            end
+            @test db_c ≈ [0.5] rtol = 1.0e-12
+            @test dA_c ≈ [0.0 -1.0] rtol = 1.0e-12 atol = 1.0e-12
+        end
+
+        A_tol = [1.0 0.0; 0.0 1.0e-8; 0.0 0.0]
+        alg_id_precs = KrylovJL_LSMR(;
+            precs = (A, p) -> (I, I), axtol = 1.0e-14, btol = 1.0e-14,
+            etol = 1.0e-14, conlim = 1.0e15
+        )
+        dA_tol, db_tol = Zygote.gradient(A_tol, [1.0, 0.0, 0.0]) do matrix, rhs
+            sum(
+                solve(
+                    LinearProblem(matrix, rhs), alg_id_precs;
+                    abstol = 1.0e-14, reltol = 1.0e-14, maxiters = 200, verbose = false
+                ).u
+            )
+        end
+        @test db_tol[2] ≈ 1.0e8 rtol = 1.0e-6
+        @test dA_tol[2, 1] ≈ -1.0e8 rtol = 1.0e-6
+        @test dA_tol[1, 2] ≈ 0.0 atol = 1.0e-8
+
+        sa_id_precs = LinearSolveAdjoint(linsolve = alg_id_precs)
+        dA_tov, db_tov = Zygote.gradient(A_tol, [1.0, 0.0, 0.0]) do matrix, rhs
+            sum(
+                solve(
+                    LinearProblem(matrix, rhs), KrylovJL_LSMR();
+                    sensealg = sa_id_precs, abstol = 1.0e-14, reltol = 1.0e-14,
+                    maxiters = 200, verbose = false
+                ).u
+            )
+        end
+        @test db_tov[2] ≈ 1.0e8 rtol = 1.0e-6
+        @test dA_tov[2, 1] ≈ -1.0e8 rtol = 1.0e-6
+        @test dA_tov[1, 2] ≈ 0.0 atol = 1.0e-8
+
+        for P_ov in (I, Diagonal(ones(2)), Diagonal([2.0, 1.0]), Matrix(1.0 * I, 2, 2))
+            adj_ov = KrylovJL_LSMR(;
+                precs = (A, p) -> (p.left, I), axtol = 1.0e-14, btol = 1.0e-14,
+                etol = 1.0e-14, conlim = 1.0e15
+            )
+            dA_ov, db_ov = Zygote.gradient(A_tol, [1.0, 0.0, 0.0]) do matrix, rhs
+                sum(
+                    solve(
+                        LinearProblem(matrix, rhs, (left = P_ov,)), KrylovJL_LSMR();
+                        sensealg = LinearSolveAdjoint(linsolve = adj_ov),
+                        abstol = 1.0e-14, reltol = 1.0e-14, maxiters = 200, verbose = false
+                    ).u
+                )
+            end
+            @test db_ov[2] ≈ 1.0e8 rtol = 1.0e-6
+            @test dA_ov[2, 1] ≈ -1.0e8 rtol = 1.0e-6
+            @test dA_ov[1, 2] ≈ 0.0 atol = 1.0e-8
+        end
+
+        alg_param_precs = KrylovJL_LSMR(precs = (A, p) -> (p.left, I))
+        dA_pp, db_pp = Zygote.gradient(reshape([1.0, 0.0], 2, 1), [1.0, 2.0]) do matrix, rhs
+            sum(
+                solve(
+                    LinearProblem(matrix, rhs, (left = I,)), alg_param_precs;
+                    sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR()),
+                    maxiters = 200, verbose = false
+                ).u
+            )
+        end
+        @test dA_pp ≈ reshape([-1.0, 2.0], 2, 1) rtol = 1.0e-12
+        @test db_pp ≈ [1.0, 0.0] rtol = 1.0e-12
+
+        for alg_id_w in (
+                KrylovJL_CRAIGMR(M = Diagonal(ones(1))),
+                KrylovJL_CRAIGMR(N = Diagonal(ones(2))),
+            )
+            dA_iw, = Zygote.gradient([1.0 1.0]) do matrix
+                solve(
+                    LinearProblem(matrix, [2.0]), alg_id_w;
+                    sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR()),
+                    maxiters = 200, verbose = false
+                ).u[1]
+            end
+            @test dA_iw ≈ [0.0 -1.0] rtol = 1.0e-12 atol = 1.0e-12
+        end
+
+        dA_lsmr_id, = Zygote.gradient(reshape([1.0, 0.0], 2, 1)) do matrix
+            sum(
+                solve(
+                    LinearProblem(matrix, [1.0, 2.0]), KrylovJL_LSMR();
+                    Pl = Diagonal(ones(2)), maxiters = 200, verbose = false
+                ).u
+            )
+        end
+        @test dA_lsmr_id ≈ reshape([-1.0, 2.0], 2, 1) rtol = 1.0e-12
+
+        A_s = @SMatrix [1.0; 0.0;;]
+        b_s = @SVector [1.0, 2.0]
+        sa_s = LinearSolveAdjoint(linsolve = KrylovJL_LSMR(precs = (A, p) -> (I, I)))
+        dA_s, = Zygote.gradient(A_s) do matrix
+            only(
+                solve(
+                    LinearProblem(matrix, b_s), SVDFactorization();
+                    sensealg = sa_s, maxiters = 200, verbose = false
+                ).u
+            )
+        end
+        @test dA_s ≈ (@SMatrix [-1.0; 2.0;;]) rtol = 1.0e-12
+
         # The trust-region solution is locally constant at 1 as A[2, 1] varies.
         A_bounded = reshape([2.0, 0.0], 2, 1)
         bounded_loss(A) = sum(solve(LinearProblem(A, [6.0, 2.0]), KrylovJL_LSMR(; radius = 1.0)).u)
@@ -696,6 +847,110 @@ end
                     sum(solve(LinearProblem(matrix, b_sp), spqr_alg).u)
                 end
                 @test dA_sp[3, 1] ≈ 0.8
+            end
+
+            # Inactive-column cotangents must stay zero under an adjoint override.
+            A_basic = sparse([2.0 0.25; 2.0 0.25; 2.0 0.25])
+            b_basic = [1.0, -1.0, 0.0]
+            H_basic = Diagonal(b_basic) * A_basic
+            sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR())
+            basic_algs = Base.USE_GPL_LIBS ?
+                (QRFactorization(), SparseColumnPivotedQRFactorization(), nothing) :
+                (SparseColumnPivotedQRFactorization(), nothing)
+            for alg in basic_algs
+                dA_b, db_b = Zygote.gradient(A_basic, b_basic) do matrix, rhs
+                    prob = LinearProblem(matrix, rhs)
+                    sol = alg === nothing ? solve(prob; sensealg) : solve(prob, alg; sensealg)
+                    sol.u[2]
+                end
+                @test dot(dA_b, H_basic) ≈ 0.0 atol = 1.0e-12
+                @test db_b ≈ zeros(3) atol = 1.0e-12
+
+                _, db_w = Zygote.gradient(sparse([2.0 0.3]), [1.0]) do matrix, rhs
+                    prob = LinearProblem(matrix, rhs)
+                    sol = alg === nothing ? solve(prob; sensealg) : solve(prob, alg; sensealg)
+                    sol.u[2]
+                end
+                @test db_w ≈ [0.0] atol = 1.0e-12
+            end
+
+            # Active-column restriction preserves the original problem's `maxiters`.
+            A_wide_sp = sparse([diagm(10.0 .^ range(0, -4; length = 6)) zeros(6)])
+            b_wide_sp = ones(6)
+            lsmr_tight = KrylovJL_LSMR(axtol = 1.0e-14, btol = 1.0e-14, etol = 1.0e-14)
+            sensealg_tight = LinearSolveAdjoint(linsolve = lsmr_tight)
+            for alg in basic_algs
+                db_iter, = Zygote.gradient(b_wide_sp) do rhs
+                    prob = LinearProblem(A_wide_sp, rhs)
+                    sol = alg === nothing ?
+                        solve(
+                            prob; sensealg = sensealg_tight,
+                            maxiters = 200, abstol = 1.0e-12, reltol = 1.0e-12
+                        ) :
+                        solve(
+                            prob, alg; sensealg = sensealg_tight,
+                            maxiters = 200, abstol = 1.0e-12, reltol = 1.0e-12
+                        )
+                    sum(sol.u)
+                end
+                @test db_iter[end] ≈ 1.0e4 rtol = 1.0e-6
+            end
+
+            # Square rank-deficient sparse QR active-column restriction preserves `maxiters`
+            # and checks the restricted solve's return code.
+            if Base.USE_GPL_LIBS
+                r = 10
+                v = 10.0 .^ range(0, -5; length = r)
+                A_sq_sp = [spdiagm(v) spdiagm(sqrt.(1 .- v .^ 2)); spzeros(r, 2r)]
+                b_sq_sp = ones(2r)
+                d_sq_sp = A_sq_sp' * b_sq_sp
+                sa_sq_sp = LinearSolveAdjoint(
+                    linsolve = KrylovJL_LSMR(axtol = 1.0e-14, btol = 1.0e-14, etol = 1.0e-14)
+                )
+                sq_opts = (; abstol = 1.0e-12, reltol = 1.0e-12, verbose = false)
+                sq_loss(rhs, maxiters) = dot(
+                    d_sq_sp,
+                    solve(
+                        LinearProblem(A_sq_sp, rhs), QRFactorization();
+                        sensealg = sa_sq_sp, maxiters, sq_opts...
+                    ).u
+                )
+                db_sq_ok, = Zygote.gradient(rhs -> sq_loss(rhs, 200), b_sq_sp)
+                @test db_sq_ok[r] ≈ 1.0 rtol = 1.0e-6
+                @test_throws ErrorException Zygote.gradient(rhs -> sq_loss(rhs, 20), b_sq_sp)
+            end
+
+            # Forward `Pl` becomes an adjoint right preconditioner; keep basic-QR adjoint.
+            A_pl = sparse([1.0 2.0; 2.0 4.0; 3.0 6.0])
+            b_pl = [2.0, -1.0, 0.0]
+            P_pl = Diagonal([1.0, 2.0, 3.0])
+            for alg in basic_algs
+                _, db_pl = Zygote.gradient(A_pl, b_pl) do matrix, rhs
+                    prob = LinearProblem(matrix, rhs)
+                    sol = alg === nothing ?
+                        solve(prob; Pl = P_pl, sensealg) :
+                        solve(prob, alg; Pl = P_pl, sensealg)
+                    sol.u[1]
+                end
+                @test db_pl ≈ [1, 2, 3] / 14 rtol = 1.0e-12
+            end
+
+            for ls in (
+                    KrylovJL_LSMR(precs = (A, p) -> (I, P_pl)),
+                    KrylovJL_LSMR(N = P_pl),
+                    KrylovJL_LSMR(M = Diagonal([2.0, 3.0])),
+                )
+                sa_own = LinearSolveAdjoint(linsolve = ls)
+                for alg in basic_algs
+                    db_own, = Zygote.gradient([1.0, 2.0, 3.0]) do rhs
+                        prob = LinearProblem(A_pl, rhs)
+                        sol = alg === nothing ?
+                            solve(prob; sensealg = sa_own) :
+                            solve(prob, alg; sensealg = sa_own)
+                        sol.u[1]
+                    end
+                    @test db_own ≈ [1, 2, 3] / 14 rtol = 1.0e-12
+                end
             end
         end
 
@@ -765,6 +1020,165 @@ end
                 1.0f-20 * solve(LinearProblem(matrix, Float32[1]), SVDFactorization()).u[2]
             end
             @test dAw ≈ Float32[0 1.0e20] rtol = 1.0f-6
+
+            A_uf = reshape(Float32[1.0e20, 0], 2, 1)
+            b_uf = Float32[0, 1.0e20]
+            A_mix = Float32[1.0e20 0.0; 0.0 1.0e20; 0.0 0.0]
+            b_mix = Float32[0.0, 0.0, 1.0e20]
+            for alg in (SVDFactorization(), QRFactorization())
+                dA_uf, = Zygote.gradient(A_uf) do matrix
+                    1.0f-10 * sum(solve(LinearProblem(matrix, b_uf), alg).u)
+                end
+                @test dA_uf[2, 1] ≈ 1.0f-30 rtol = 1.0f-5
+
+                dA_sub, = Zygote.gradient(A_uf) do matrix
+                    1.0f-5 * sum(solve(LinearProblem(matrix, b_uf), alg).u)
+                end
+                @test dA_sub[2, 1] ≈ 1.0f-25 rtol = 1.0f-5
+
+                for (w1, expected) in ((1.0f-5, 1.0f-25), (1.0f-10, 1.0f-30))
+                    dA_mix, = Zygote.gradient(A_mix) do matrix
+                        dot(Float32[w1, 1.0f5], solve(LinearProblem(matrix, b_mix), alg).u)
+                    end
+                    @test dA_mix[3, 1] ≈ expected rtol = 1.0f-5
+                end
+
+                dA_mix_small, = Zygote.gradient(A_mix) do matrix
+                    dot(
+                        Float32[1.0f-10, 1.0f5],
+                        solve(LinearProblem(matrix, Float32[0.0, 0.0, 1.0e15]), alg).u
+                    )
+                end
+                @test dA_mix_small[3, 1] ≈ 1.0f-35 rtol = 1.0f-5
+
+                A_retry = Float32[1.0e10 0; 1.0e10 0; 1.0e10 0; 0 1.0e10; 0 0]
+                b_retry = Float32[0, 0, 0, 0, 1.0e30]
+                dx_retry = Float32[6.0e18, 0]
+                dA_retry, = Zygote.gradient(A_retry) do matrix
+                    dot(dx_retry, solve(LinearProblem(matrix, b_retry), alg).u)
+                end
+                expected_retry = zeros(Float32, 5, 2)
+                expected_retry[5, 1] = 2.0f28
+                @test all(isfinite, dA_retry)
+                @test dA_retry ≈ expected_retry rtol = 1.0f-5 atol = 1.0f-5
+
+                A_fix = Float32[1 0; 0 1; 0 0; 0 0]
+                b_fix = Float32[0, 0, 1.0e30, 1.0e-20]
+                dA_fix, = Zygote.gradient(A_fix) do matrix
+                    dot(Float32[1.0e6, 0], solve(LinearProblem(matrix, b_fix), alg).u)
+                end
+                @test dA_fix[3, 1] ≈ 1.0f36 rtol = 1.0f-5
+                @test dA_fix[4, 1] ≈ 1.0f-14 rtol = 1.0f-5
+
+                A_both_svd = Float32[1.0e10 0; 0 1.0e15; 0 0; 0 0]
+                dA_both_svd, = Zygote.gradient(A_both_svd) do matrix
+                    dot(Float32[1.0e16, 1.0e-15], solve(LinearProblem(matrix, b_fix), alg).u)
+                end
+                @test dA_both_svd[3, 1] ≈ 1.0f26 rtol = 1.0f-5
+                @test dA_both_svd[4, 1] ≈ 1.0f-24 rtol = 1.0f-5
+                @test dA_both_svd[3, 2] ≈ 1.0f-15 rtol = 1.0f-5
+
+                if alg isa QRFactorization
+                    # Condition number 1e20 exceeds 1 / eps(Float32), so SVD truncates rank to 1.
+                    A_both = Float32[1 0; 0 1.0e20; 0 0; 0 0]
+                    dA_both, = Zygote.gradient(A_both) do matrix
+                        dot(Float32[1.0e6, 1.0e-10], solve(LinearProblem(matrix, b_fix), alg).u)
+                    end
+                    @test dA_both[3, 1] ≈ 1.0f36 rtol = 1.0f-5
+                    @test dA_both[4, 1] ≈ 1.0f-14 rtol = 1.0f-5
+                    @test dA_both[3, 2] ≈ 1.0f-20 rtol = 1.0f-5
+                end
+
+                for (a, r_val, d_ext) in (
+                        (1.0f15, 1.0f35, Float32[1.0e33, 1.0e-20]),
+                        (1.0f-20, 1.0f-30, Float32[1.0, 1.0e-36]),
+                        (1.0e160, 1.0e250, [1.0e308, 1.0e-20]),
+                        (1.0e-160, 1.0e-250, [1.0, 1.0e-290]),
+                        (1.0e-160, 1.0e-210, [1.0e-307, 1.0e148]),
+                    )
+                    T_ext = eltype(d_ext)
+                    A_ext = T_ext[a 0; 0 a; 0 0]
+                    b_ext = T_ext[0, 0, r_val]
+                    dA_ext, = Zygote.gradient(A_ext) do matrix
+                        dot(d_ext, solve(LinearProblem(matrix, b_ext), alg).u)
+                    end
+                    rtol_ext = T_ext === Float32 ? 1.0f-5 : 1.0e-12
+                    @test dA_ext[3, 1] ≈ T_ext(big(r_val) * big(d_ext[1]) / big(a)^2) rtol = rtol_ext
+                    @test dA_ext[3, 2] ≈ T_ext(big(r_val) * big(d_ext[2]) / big(a)^2) rtol = rtol_ext
+                end
+
+                A_c32 = reshape(ComplexF32[1.0f20, 0], 2, 1)
+                H_c32 = reshape(ComplexF32[0, 1.0f20im], 2, 1)
+                b_c32 = ComplexF32[0, 1.0f30]
+                w_c32 = ComplexF32[1.0f10 + 1.0f-10im]
+                f_c32(t) = real(dot(w_c32, solve(LinearProblem(A_c32 + t * H_c32, b_c32), alg).u))
+                @test Zygote.gradient(f_c32, 0.0f0)[1] ≈ -1.0f0 rtol = 1.0f-5
+
+                B_c32 = ComplexF32[1.0f-20 0; 0 1.0f-20; 0 0]
+                v_c32 = ComplexF32[1 + 1.0f-36im, 0]
+                y_c32 = ComplexF32[0, 0, 1.0f-30]
+                G_c32, = Zygote.gradient(B_c32) do matrix
+                    real(dot(v_c32, solve(LinearProblem(matrix, y_c32), alg).u))
+                end
+                @test real(G_c32[3, 1]) ≈ 1.0f10 rtol = 1.0f-5
+                @test imag(G_c32[3, 1]) ≈ -1.0f-26 rtol = 1.0f-5
+
+                A_c64 = reshape(ComplexF64[1.0e160, 0], 2, 1)
+                H_c64 = reshape(ComplexF64[0, 1.0e160im], 2, 1)
+                b_c64 = ComplexF64[0, 1.0e180]
+                w_c64 = ComplexF64[1.0e80 + 1.0e-20im]
+                f_c64(t) = real(dot(w_c64, solve(LinearProblem(A_c64 + t * H_c64, b_c64), alg).u))
+                @test Zygote.gradient(f_c64, 0.0)[1] ≈ -1.0 rtol = 1.0e-12
+
+                A_cm64 = reshape(ComplexF64[1.0e160, 0], 2, 1)
+                b_cm64 = ComplexF64[0, complex(1.4e308, 1.4e308)]
+                dA_cm64, = Zygote.gradient(A_cm64) do matrix
+                    1.0e-20 * real(only(solve(LinearProblem(matrix, b_cm64), alg).u))
+                end
+                @test real(dA_cm64[2, 1]) ≈ 1.4e-32 rtol = 1.0e-12
+                @test imag(dA_cm64[2, 1]) ≈ 1.4e-32 rtol = 1.0e-12
+
+                A_cm32 = reshape(ComplexF32[1.0f20, 0], 2, 1)
+                b_cm32 = ComplexF32[0, complex(3.0f38, 3.0f38)]
+                dA_cm32, = Zygote.gradient(A_cm32) do matrix
+                    1.0f-10 * real(only(solve(LinearProblem(matrix, b_cm32), alg).u))
+                end
+                @test real(dA_cm32[2, 1]) ≈ 3.0f-12 rtol = 1.0f-5
+                @test imag(dA_cm32[2, 1]) ≈ 3.0f-12 rtol = 1.0f-5
+            end
+        end
+
+        @testset "Pivoted QR numerical rank boundaries" begin
+            for A in (
+                    [1.0 0.0; 0.0 2 * eps()],
+                    [1.0 1.0; 0.0 3 * eps(); 0.0 0.0],
+                    [1.0 1.0 0.0; 0.0 3 * eps() 0.0],
+                )
+                m_r, n_r = size(A)
+                F = qr(copy(A), ColumnNorm())
+                d = [0.0; 1.0; zeros(n_r - 2)]
+                expected = (F \ Matrix{Float64}(I, m_r, m_r))' * d
+                _, db = Zygote.gradient(A, ones(m_r)) do matrix, rhs
+                    dot(d, solve(LinearProblem(matrix, rhs), QRFactorization(ColumnNorm())).u)
+                end
+                @test db ≈ expected rtol = 1.0e-12 atol = 1.0e-12
+            end
+
+            A_fb = [1.0 0.0; 1.0 0.0; 0.0 2 * eps()]
+            b_fb = [1.0, 1.0, 0.0]
+            H_fb = [0.0 1.0; 0.0 1.0; 0.0 0.0]
+            for alg in (nothing, QRFactorization(ColumnNorm())),
+                    sa in (LinearSolveAdjoint(), LinearSolveAdjoint(linsolve = KrylovJL_LSMR()))
+                dA_fb, db_fb = Zygote.gradient(A_fb, b_fb) do matrix, rhs
+                    prob = LinearProblem(matrix, rhs)
+                    sol = alg === nothing ?
+                        solve(prob; sensealg = sa, verbose = false) :
+                        solve(prob, alg; sensealg = sa, verbose = false)
+                    sol.u[2]
+                end
+                @test db_fb ≈ zeros(3) atol = 1.0e-12
+                @test dot(H_fb, dA_fb) ≈ 1.0 rtol = 1.0e-12
+            end
         end
 
         # rank one along a direction that keeps it so: x[2] = t / (1 + t^2) for the tall

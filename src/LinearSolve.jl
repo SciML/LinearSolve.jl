@@ -834,6 +834,18 @@ PrecompileTools.@compile_workload begin
     solve(LinearProblem(Asparse, rand(4)))
 end
 
+# `solve` alone does not leave compiled code for the caching interface.
+PrecompileTools.@compile_workload begin
+    A, b = rand(4, 4), rand(4)
+    for A in (A, SparseArrays.sparse(A))
+        cache = init(LinearProblem(A, b))
+        solve!(cache)
+        cache.A = copy(A)
+        cache.b = b
+        solve!(cache)
+    end
+end
+
 # These fail to precompile if moved into the first workload above.
 PrecompileTools.@compile_workload begin
     for T in (Float32, ComplexF64)

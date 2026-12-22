@@ -371,11 +371,11 @@ end
         cache.A = X
         @test X * solve!(cache) ≈ b1
 
-        # numerically singular systems surface as Infeasible, not NaN Success
+        # numerically singular systems surface as Singular, not NaN Success
         Z = spzeros(4, 4)
         Z[1, 1] = 1.0
         zsol = solve(LinearProblem(Z, ones(4)), SupernodalLUFactorization())
-        @test zsol.retcode == ReturnCode.Infeasible
+        @test zsol.retcode == ReturnCode.Singular
     end
 
     @testset "Sparspak Factorization (Float64)" begin
@@ -799,7 +799,7 @@ end
         cacheb.b = bb
         @test (@allocated solve!(cacheb)) < 1_000_000
     end
-      
+
     @testset "Simple GMRES new A reuses workspace: blocksize = $blocksize" for
         blocksize in (0, 2)
 
@@ -836,7 +836,7 @@ end
         @test (@allocated step()) < 10_000
         @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
     end
-          
+
     # `restart = false` grows the Krylov basis past `memory` once; re-solving a
     # reused cache must not grow it again.
     @testset "Simple GMRES unrestarted resolve does not grow: blocksize = $blocksize" for
@@ -1354,11 +1354,13 @@ end
     end
 
     @testset "Solve Function" begin
-        A1 = rand(n) |> Diagonal
-        b1 = rand(n)
+        # GMRES may stop at a residual of `abstol + reltol * norm(b)`, which is within the default
+        # tolerance of `≈` only for `norm(b) > 2.05` with `cache_kwargs`.
+        A1 = Diagonal(collect(range(0.5, 1.5; length = n)))
+        b1 = collect(range(1.0, 2.0; length = n))
         x1 = zero(b1)
-        A2 = rand(n) |> Diagonal
-        b2 = rand(n)
+        A2 = Diagonal(collect(range(2.0, 1.0; length = n)))
+        b2 = collect(range(3.0, 1.0; length = n))
         x2 = zero(b1)
 
         @testset "LinearSolveFunction" begin
@@ -1563,10 +1565,19 @@ end
     bc = rand(ComplexF64, size(Ac, 1))
     @test solve(LinearProblem(Ac, copy(bc)), LUFactorization()).u ≈ Matrix(Ac) \ bc
 
-    # A singular block reports failure rather than crashing.
+    # A singular block reports Singular rather than crashing.
     Asing = BlockDiagonal([zeros(3, 3), rand(3, 3) + 3I])
     sol_sing = solve(LinearProblem(Asing, rand(6)), LUFactorization())
-    @test sol_sing.retcode === ReturnCode.Failure
+    @test sol_sing.retcode === ReturnCode.Singular
+
+    Aperm = BlockDiagonal([[0.0 1.0; 1.0 0.0], [1.0 0.0; 0.0 1.0]])
+    prob = LinearProblem(Aperm, [1.0, 2.0, 3.0, 4.0])
+    @test solve(
+        prob, LUFactorization(; pivot = NoPivot()); alias = LinearAliasSpecifier(alias_A = false)
+    ).retcode === ReturnCode.Failure
+    sol_perm = solve(prob, LUFactorization())
+    @test sol_perm.retcode === ReturnCode.Success
+    @test sol_perm.u == [2.0, 1.0, 3.0, 4.0]
 
     # Rectangular blocks do not decompose into independent square subsystems,
     # so they keep the generic dense representation.

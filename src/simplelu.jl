@@ -214,7 +214,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs
     end
     if cache.cacheval.info != 0
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing;
+            retcode = alg.pivot ? ReturnCode.Singular : ReturnCode.Failure
         )
     end
     cache.cacheval.b .= cache.b

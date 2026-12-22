@@ -2166,7 +2166,8 @@ Only supports sparse matrices.
 When a `LinearCache` gets a new matrix with the same sparsity pattern (and the same
 `Symmetric`/`Hermitian` `uplo`) as the last one that Cholesky succeeded on, the
 fill-reducing ordering and symbolic analysis are reused and only the numeric
-factorization is recomputed.
+factorization is recomputed. A complex `Symmetric` matrix is always factorized from
+scratch.
 
 !!! note
 

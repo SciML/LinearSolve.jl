@@ -1196,16 +1196,20 @@ end
             pattern.colptr == getcolptr(S) && pattern.rowval == rowvals(S)
     end
 
+    # `cholesky!` has no method for a complex `Symmetric`, and factorizes `A * A'` when
+    # given an unwrapped matrix that is not Hermitian, so that has to take the fresh path,
+    # which throws.
+    _can_refactorize(A::SparseMatrixCSC) = LinearAlgebra.ishermitian(A)
+    _can_refactorize(::Union{Symmetric{<:Real}, Hermitian}) = true
+    _can_refactorize(::Symmetric) = false
+
     # `owner` is the `objectid` of the factor that was stored with `pattern`. It does not
     # match in a `deepcopy`d or deserialized cache, whose factor points at C memory that it
     # does not keep alive (or at nothing), so that factor is never read here.
     function LinearSolve.cholmod_factorize(
             (F, pattern, owner)::Tuple{SparseArrays.CHOLMOD.Factor, CHOLMODPattern, UInt}, A
         )
-        # `cholesky!` factorizes `A * A'` when given an unwrapped matrix that is not
-        # Hermitian, so that has to take the fresh path, which throws.
-        if owner == objectid(F) && _same_pattern(pattern, A) &&
-                (!(A isa SparseMatrixCSC) || LinearAlgebra.ishermitian(A))
+        if owner == objectid(F) && _same_pattern(pattern, A) && _can_refactorize(A)
             H = A isa SparseMatrixCSC ? Hermitian(A, :L) : A
             # Refactorize a copy: `F` may be shared with a `deepcopy` of the cache.
             G = LinearAlgebra.cholesky!(copy(F), H; check = false)

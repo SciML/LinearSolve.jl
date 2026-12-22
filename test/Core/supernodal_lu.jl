@@ -101,6 +101,208 @@ const SNLU = LinearSolve.SupernodalLU
     @test chain.active
 end
 
+@testset "SupernodalLU local and coupled cell variables" begin
+    function cell_matrix(p, q, m; links = q)
+        w = p + q
+        A = spdiagm(0 => fill(4.0, m * w))
+        for i in 0:(m - 1)
+            offset = i * w
+            for r in 1:p, c in 1:q
+                A[offset + r, offset + p + c] = 0.3 / (r + c)
+            end
+            for r in 1:q, c in 1:w
+                row = offset + p + r
+                row == offset + c || (A[row, offset + c] = -0.5 / (r + c))
+                if i > 0 && r <= links
+                    A[row, offset - w + c] = 0.2 / c
+                    A[row - w, offset + c] = -0.1 / r
+                end
+            end
+        end
+        return A
+    end
+
+    m = 17
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    for (p, q) in ((1, 1), (2, 2), (1, 3), (3, 3), (5, 2), (2, 4), (5, 5), (8, 8))
+        w = p + q
+        A = cell_matrix(p, q, m)
+        perm = vec(permutedims(reshape(1:(w * m), w, m)))
+        b = sin.(1.0:(w * m))
+        for B in (A, SparseMatrixCSC{Float64, Int32}(A[perm, perm]))
+            cache = init(LinearProblem(B, b), alg; assumptions)
+            @test solve!(cache).u ≈ B \ b
+            F = cache.cacheval.chain
+            @test F !== nothing && F.active
+            @test F !== nothing && length(F.inverse) == m && size(first(F.inverse)) == (q, q)
+            cache.b = reverse(b)
+            @test solve!(cache).u ≈ B \ reverse(b)
+            cache.A = 2B
+            @test solve!(cache).u ≈ (B \ reverse(b)) / 2
+            @test cache.cacheval.chain === F && F !== nothing && F.active
+        end
+    end
+
+    # A local equation needs a pivot from the coupled variables.
+    A = cell_matrix(2, 3, m)
+    perm = vec(permutedims(reshape(1:(5m), 5, m)))
+    A = A[perm, perm]
+    b = cos.(1.0:(5m))
+    cache = init(LinearProblem(A, b), alg; assumptions)
+    @test solve!(cache).u ≈ A \ b
+    F = cache.cacheval.chain
+    bad = copy(A)
+    bad[1, 1] = 0.0
+    cache.A = bad
+    @test solve!(cache).u ≈ bad \ b
+    @test F !== nothing && !F.active
+    amd = SNLU.snlu(bad; ordering = :amd)
+    @test cache.cacheval.sym.qf == amd.sym.qf
+    @test amd.sym.qf != SNLU.snlu(bad; ordering = :natural).sym.qf
+    cache.A = A
+    @test solve!(cache).u ≈ A \ b
+    @test cache.cacheval.chain === F && F !== nothing && F.active
+
+    # Wide cells with only one diffusing species should stay sparse.
+    A = cell_matrix(8, 8, m; links = 0)
+    for k in 9:16:(16m - 16)
+        A[k, k + 16] = A[k + 16, k] = 0.1
+    end
+    @test isnothing(SNLU.chain_plan(A))
+end
+
+@testset "SupernodalLU independently scaled cells" begin
+    A = spdiagm(0 => vcat(fill(1.0e-9, 6), ones(144)))
+    for i in 4:6:144
+        A[i, i + 6] = A[i + 6, i] = 0.1 * A[i, i]
+    end
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    perm = vec(permutedims(reshape(1:150, 6, 25)))
+    for (d, link) in ((1.0e-9, 1.0e-10), (0.06, 0.005), (0.06, 0.01), (1.0, 0.01))
+        # The interface can change scale without affecting the first equation.
+        A[4, 4] = d
+        A[4, 10] = A[10, 4] = link
+        for B in (A, A[perm, perm])
+            cache = init(LinearProblem(B, B * ones(150)), alg)
+            for x in (ones(150), -ones(150), Float64.(collect(diag(B)) .< 1))
+                cache.b = B * x
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                @test norm(sol.u - x, Inf) < 1.0e-12
+                @test cache.cacheval.chain.active == (d != 1.0)
+            end
+            if d == 1.0
+                # A poorly scaled coupled block needs fallback. If scaling is
+                # disabled, a small global residual can hide a perturbed row.
+                @test cache.cacheval.matched
+                unscaled = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching = false)
+                sol = solve(LinearProblem(B, B * ones(150)), unscaled)
+                @test sol.retcode == ReturnCode.APosterioriSafetyFailure
+            end
+        end
+    end
+end
+
+@testset "SupernodalLU refreshes stale scaling before RHS reuse" begin
+    A = spdiagm(0 => ones(12))
+    A[4, 10] = A[10, 4] = 0.01
+    B = copy(A)
+    A[5, 5] = B[6, 6] = 1.3e-8
+    for perm in (1:12, vec(permutedims(reshape(1:12, 6, 2)))),
+            matching in (:auto, true), small in (0.0, 1.0e-7)
+        alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching)
+        first_matrix, second_matrix = A[perm, perm], B[perm, perm]
+        cache = init(LinearProblem(first_matrix, first_matrix * ones(12)), alg)
+        # Reusing the first matrix's scaling perturbs the new small pivot.
+        # The first RHS on the new matrix can hide it completely.
+        for (mat, t) in ((nothing, 1.0), (second_matrix, small), (nothing, 1.0))
+            mat === nothing || (cache.A = mat)
+            x = ones(12)
+            x[6] = t
+            expected = x[perm]
+            cache.b = cache.A * expected
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ expected
+        end
+    end
+end
+
+@testset "SupernodalLU preserves automatic matching on ordinary updates" begin
+    for (n, alg) in ((20, SupernodalLUFactorization()), (1001, nothing))
+        a, b = ones(n), ones(n)
+        a[1:div(n, 10)] .= 1.0e-9
+        b[1:div(n, 10)] .= 0.02
+        a[1] = b[1] = 1.0e-10
+        b[end] = 0.19999
+        cache = init(LinearProblem(spdiagm(0 => a), copy(a)), alg)
+        for d in (a, b)
+            cache.A = spdiagm(0 => d)
+            cache.b = copy(d)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ ones(n)
+        end
+    end
+end
+
+@testset "SupernodalLU preserves matching across matrix updates" begin
+    n, k = 1001, 51
+    a, d = ones(n), ones(n)
+    a[1:k] .= 1.0e-9
+    d[1:k] .= 0.05
+    d[k + 1] = 0.1
+    A, B = spdiagm(0 => a), spdiagm(0 => d)
+    x = ones(n)
+    x[k + 1] = 0.0
+    cache = init(LinearProblem(A, copy(a)), nothing)
+    for (mat, expected) in ((A, ones(n)), (B, x), (A, ones(n)), (nothing, fill(-2.0, n)))
+        mat === nothing || (cache.A = mat)
+        cache.b = cache.A * expected
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
+    end
+end
+
+@testset "SupernodalLU tries later layouts after a sparse candidate" begin
+    d = vcat(fill(1.0e-9, 6), ones(114))
+    A = spdiagm(0 => d)
+    # Width five passes the adjacency check but has too few links.
+    v = [k + i for k in 0:30:90 for i in (4, 10, 12, 17, 22, 28)]
+    for (i, j) in zip(v, v[2:end])
+        A[i, j] = A[j, i] = 0.01 * min(d[i], d[j])
+    end
+    x = ones(120)
+    x[4:6] .= 0
+    x[10] = 0
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    cache = init(LinearProblem(A, A * x), alg)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ x
+    F = cache.cacheval.chain
+    @test F !== nothing && F.active && length(F.inverse) == 20
+end
+
+@testset "SupernodalLU pivots within a cell without matching" begin
+    s = 1.0e-9
+    A = spdiagm(0 => vcat(fill(s, 6), ones(6)))
+    A[1, 1] = 0
+    A[1, 4] = A[4, 1] = s
+    A[4, 10] = A[10, 4] = 0.1s
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching = false)
+    cache = init(LinearProblem(A, A * ones(12)), alg)
+    for x in (ones(12), -ones(12))
+        cache.b = A * x
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test cache.cacheval.chain.active
+    end
+end
+
 @testset "SupernodalLU block inverse cancellation" begin
     alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
     function check_solution(A, x)
@@ -192,6 +394,26 @@ end
     cache.b = -b
     @test solve!(cache).u[1] == -2.0^30 * eps(0.0)
     @test !chain.active
+end
+
+@testset "SupernodalLU residual slots after dropping stored zeros" begin
+    A = spdiagm(0 => fill(1024.0, 12))
+    A[4, 10] = A[10, 4] = 0.5
+    A[1, 2] = 1.0
+    A[1, 2] = 0.0  # shifts the stored position of the second diagonal
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    for mode in (NonstructuralZeros.Present, NonstructuralZeros.Persistent)
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = mode)
+        cache = init(LinearProblem(A, ones(12)), alg; assumptions)
+        @test solve!(cache).u ≈ A \ ones(12)
+        F = cache.cacheval.chain
+        @test F.active
+        b = ones(12)
+        b[2] = (2.0^40 + 511) * eps(0.0)
+        cache.b = b
+        @test solve!(cache).u[2] == 2.0^30 * eps(0.0)
+        @test F.active
+    end
 end
 
 Random.seed!(42)

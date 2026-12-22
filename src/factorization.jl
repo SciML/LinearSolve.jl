@@ -2687,10 +2687,16 @@ function SciMLBase.solve!(
     )
     A = convert(AbstractMatrix, cache.A)
     u, b = cache.u, cache.b
-    if u isa Vector && b isa Vector
+    if A isa Diagonal && u isa Vector && b isa Vector
+        d = A.diag
         checkbounds(b, eachindex(u))
-        checkbounds(axes(A, 1), eachindex(u))
-        @inbounds @simd ivdep for i in eachindex(u)
+        checkbounds(d, eachindex(u))
+        # no `ivdep`: `u` may share memory with `b` or `d`
+        @inbounds @simd for i in eachindex(u)
+            u[i] = d[i] \ b[i]
+        end
+    elseif u isa Vector && b isa Vector
+        for i in eachindex(u)
             u[i] = A.diag[i] \ b[i]
         end
     else

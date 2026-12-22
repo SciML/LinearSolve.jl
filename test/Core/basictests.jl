@@ -644,6 +644,17 @@ end
             cache.b = rand(T, k - 1)
             @test_throws BoundsError solve!(cache)
         end
+        @static if VERSION >= v"1.11"
+            # u shifted one element ahead of b in the same memory: solved in index order
+            mem = Memory{T}(rand(T, 38) .+ T(1))
+            u = Base.wrap(Array, memoryref(mem, 2), 37)
+            b = Base.wrap(Array, memoryref(mem, 1), 37)
+            d = rand(T, 37) .+ T(1)
+            expected = accumulate((x, di) -> di \ x, d; init = mem[1])
+            cache = init(LinearProblem(Diagonal(d), rand(T, 37)), DiagonalFactorization())
+            cache.u, cache.b = u, b
+            @test solve!(cache).u == expected
+        end
     end
 
     @testset "Tridiagonal cache not mutated (issue #825)" begin

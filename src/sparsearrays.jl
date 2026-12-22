@@ -1053,8 +1053,8 @@ function SciMLBase.solve!(
             )
             # A numeric block failure leaves its pattern plan available for the next matrix.
             fact.chain = cacheval.chain
+            cache.cacheval = fact
         end
-        cache.cacheval = fact
         cache.isfresh = false
     end
     F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)

@@ -522,6 +522,19 @@ end
     @test X == [1.0 0.0; 0.0 3.0]
 end
 
+@testset "refined solve with a wider-eltype right-hand side sharing the destination" begin
+    F = SNLU.snlu(sparse(Float32[1 1; 1.0f20 2.0f20]); matching = true)
+    b = [0.0, 1.0e40]                       # `b[2]` overflows the factor's eltype
+    x = view(reinterpret(Float32, b), 1:2)  # the first entry of `b`
+    SNLU.solve!(x, F, b; refine = 1)
+    @test x == [-1.0f20, 1.0f20]
+
+    B = [0.0 0.0; 1.0e40 1.0e40]
+    X = view(reinterpret(Float32, B), 1:2, :)
+    SNLU.solve!(X, F, B; refine = 1)
+    @test X == [-1.0f20 -1.0f20; 1.0f20 1.0f20]
+end
+
 @testset "aliased refinement reaches the analytic accuracy" begin
     # Pivot 2 is perturbed to 0.01, so each correction contracts its error by 1 - 0.999.
     A = sparse(Diagonal([1.0, 0.00999]))

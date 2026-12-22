@@ -504,6 +504,11 @@ function solve!(
     return x
 end
 
+# A copy of `b` in its own eltype: converting a wider one to `Tv` can overflow before the
+# row scaling brings it into range.
+_copy_rhs!(F::SupernodalLUFactor{Tv}, b::AbstractVector{Tv}) where {Tv} = copyto!(F.btmp, b)
+_copy_rhs!(::SupernodalLUFactor, b::AbstractVector) = Vector(b)
+
 # Solve with up to `nref` refinement steps. Returns `true` if a step was rejected
 # because it did not lower the residual.
 function _refine_solve!(
@@ -512,7 +517,7 @@ function _refine_solve!(
     # The residuals need the right-hand side after `x` has been written.
     if nref > 0 && _mightalias(x, b)
         _check_solve_args(x, F, b)                   # the copy would hide a bad `b`
-        return _refine_distinct!(x, F, copyto!(F.btmp, b), nref)
+        return _refine_distinct!(x, F, _copy_rhs!(F, b), nref)
     end
     return _refine_distinct!(x, F, b, nref)
 end

@@ -31,8 +31,8 @@ same machine) and scale with the usual method costs at larger sizes.
 | algorithm | ~2×2 cost | on singular `A` |
 |---|---|---|
 | `DirectLdiv!()` | 5.6 ns | unchecked: whatever `\` gives — non-finite values for `N ≤ 3`, a thrown `SingularException` for larger `N` |
-| `GESVFactorization()` | 8–9 ns | `ReturnCode.Failure` with zeroed `u`; no rescue (one-shot factorize-and-solve, the static analog of LAPACK's `gesv` driver) |
-| `LUFactorization()` | 22 ns | `ReturnCode.Failure` with zeroed `u`, matching the dense `LUFactorization` behavior |
+| `GESVFactorization()` | 8–9 ns | `ReturnCode.Singular` with zeroed `u`; no rescue (one-shot factorize-and-solve, the static analog of LAPACK's `gesv` driver) |
+| `LUFactorization()` | 22 ns | `ReturnCode.Singular` with zeroed `u`, matching the dense `LUFactorization` behavior |
 | default (`solve(prob)`) | 9.2 ns | rescued: an SVD least-squares min-norm pseudo-solution with `ReturnCode.Success`, mirroring the dense default's singular-LU → pivoted-QR safety fallback |
 
 Guidance:

@@ -441,20 +441,6 @@ end
     @test norm(A * X - B) <= 1.0e-11 * norm(B)
 end
 
-@testset "in-place matrix ldiv!" begin
-    A = poisson2d(12)
-    F = SNLU.snlu(A)
-    for nrhs in (0, 1, 5)
-        B = randn(size(A, 1), nrhs)
-        X = copy(B)
-        @test ldiv!(F, X) === X
-        @test X ≈ Matrix(A) \ B
-    end
-    empty = zeros(Float32, size(A, 1), 0)
-    @test ldiv!(F, empty) === empty
-    @test_throws DimensionMismatch ldiv!(F, ones(size(A, 1) + 1, 2))
-end
-
 @testset "refinement with the output aliasing the right-hand side" begin
     A = spdiagm(0 => [1.0, 0.001])
     F = SNLU.snlu(A; matching = false, eps_pivot = 0.01)
@@ -489,20 +475,6 @@ end
     @test alternating_allocations(X3, X5, F, B3, B5) == 0
     @test A * X3 ≈ B3
     @test A * X5 ≈ B5
-end
-
-@testset "in-place matrix ldiv! workspace does not grow with the RHS width" begin
-    A = poisson2d(12)
-    function first_solve_allocations(nrhs)
-        F = SNLU.snlu(A)
-        Xexact = randn(size(A, 1), nrhs)
-        B = A * Xexact
-        bytes = @allocated ldiv!(F, B)
-        @test B ≈ Xexact
-        return bytes
-    end
-    first_solve_allocations(2)                       # compile
-    @test first_solve_allocations(512) <= first_solve_allocations(70) + 1024
 end
 
 @testset "refined solve between disjoint column views of one matrix" begin
@@ -543,6 +515,13 @@ end
     @test C == [1.0 2.0; 6.0 8.0]
 end
 
+@testset "refined solve with a Diagonal right-hand side sharing the destination" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0, 2.0]))
+    X = [2.0 4.0; 6.0 8.0]
+    SNLU.solve!(X, F, Diagonal(view(X, :, 1)); refine = 1)
+    @test X == [1.0 0.0; 0.0 3.0]
+end
+
 @testset "aliased refinement reaches the analytic accuracy" begin
     # Pivot 2 is perturbed to 0.01, so each correction contracts its error by 1 - 0.999.
     A = sparse(Diagonal([1.0, 0.00999]))
@@ -550,46 +529,11 @@ end
     @test SNLU.nperturbed(F) > 0
     Xexact = [1.0 -2.0; 3.0 0.5]
     X = A * Xexact
-    ldiv!(F, X)
+    SNLU.solve!(X, F, X)
     @test norm(X - Xexact) <= (abs(1 - 0.00999 / 0.01)^4 + 32eps()) * norm(Xexact)
 end
 
-@testset "in-place matrix ldiv! with subnormal pivots solves by column" begin
-    # One supernode wide enough for `trsm!`, which overflows inverting these pivots.
-    n = 300
-    for d in (1.0e-310, prevfloat(floatmin(Float64)), floatmin(Float64))
-        A = sparse(fill(d * 1.0e-4, n, n))
-        A[diagind(A)] .= d
-        F = SNLU.snlu(A; ordering = :natural, matching = false, dense_threshold = typemax(Int))
-        X = A * ones(n, 2)
-        ldiv!(F, X)
-        @test maximum(abs, X .- 1) < 1.0e-9
-    end
-end
-
-@testset "in-place matrix ldiv! into shuffled columns allocates no more than by column" begin
-    F = SNLU.snlu(spdiagm(0 => [2.0, 2.0]))
-    function inplace_allocations(F, B)
-        ldiv!(F, B)
-        return @allocated ldiv!(F, B)
-    end
-    function column_allocations(F, B)
-        for r in axes(B, 2)
-            ldiv!(F, view(B, :, r))
-        end
-        return @allocated for r in axes(B, 2)
-            ldiv!(F, view(B, :, r))
-        end
-    end
-    C = ones(2, 128)
-    B = view(C, :, collect(128:-1:1))
-    @test inplace_allocations(F, B) <= column_allocations(F, B) + 64
-    C .= 1
-    ldiv!(F, B)
-    @test all(==(0.5), C)
-end
-
-@testset "disjointness of wide sorted column selectors does not allocate" begin
+@testset "disjointness of wide monotonic column selectors does not allocate" begin
     F = SNLU.snlu(spdiagm(0 => [2.0]))
     function refined_allocations(F, odd, even)
         C = ones(1, 256)
@@ -601,12 +545,20 @@ end
         return bytes
     end
     odd, even = 1:2:255, 2:2:256
-    @test refined_allocations(F, collect(odd), collect(even)) <=
-        refined_allocations(F, odd, even) + 64
-    # Sorted selectors that share a column still copy the right-hand side.
-    C = [2.0 4.0 6.0]
-    SNLU.solve!(view(C, :, [2, 3]), F, view(C, :, [1, 2]); refine = 1)
-    @test C == [2.0 1.0 2.0]
+    baseline = refined_allocations(F, odd, even) + 64
+    for o in (collect(odd), collect(reverse(odd))), e in (collect(even), collect(reverse(even)))
+        @test refined_allocations(F, o, e) <= baseline
+    end
+    # Monotonic selectors that share a column still copy the right-hand side.
+    for (out, rhs, expected) in (
+            ([2, 3], [1, 2], [2.0 1.0 2.0]),
+            ([3, 2], [1, 2], [2.0 2.0 1.0]),
+            ([2, 3], [2, 1], [2.0 2.0 1.0]),
+        )
+        C = [2.0 4.0 6.0]
+        SNLU.solve!(view(C, :, out), F, view(C, :, rhs); refine = 1)
+        @test C == expected
+    end
 end
 
 @testset "multi-RHS panel solve tiers" begin

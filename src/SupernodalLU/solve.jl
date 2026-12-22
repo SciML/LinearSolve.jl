@@ -431,6 +431,9 @@ function _mightalias(x, b)
     return invoke(Base.mightalias, Tuple{AbstractArray, AbstractArray}, x, b)
 end
 
+# `Diagonal` has no `dataids` of its own, so `mightalias` never sees its storage.
+_mightalias(x, b::LinearAlgebra.Diagonal) = _mightalias(x, b.diag)
+
 # `mightalias` cannot tell two column selections of one matrix apart.
 # Integer selectors only: a `CartesianIndex` never compares equal to the same column number.
 _disjoint_columns(X, B) = false
@@ -441,13 +444,17 @@ function _disjoint_columns(
     return parent(X) === parent(B) && _disjoint_selectors(parentindices(X)[2], parentindices(B)[2])
 end
 
-# `isdisjoint` builds a `Set` for wide vectors; sorted selectors can be merged instead.
+# `isdisjoint` builds a `Set` for wide vectors; monotonic selectors can be merged instead.
 function _disjoint_selectors(a, b)
-    issorted(a) && issorted(b) || return isdisjoint(a, b)
-    i, j = firstindex(a), firstindex(b)
-    while i <= lastindex(a) && j <= lastindex(b)
+    up_a, up_b = issorted(a), issorted(b)
+    (up_a || issorted(a; rev = true)) && (up_b || issorted(b; rev = true)) ||
+        return isdisjoint(a, b)
+    # Walk both from their smallest element.
+    i, di = up_a ? (firstindex(a), 1) : (lastindex(a), -1)
+    j, dj = up_b ? (firstindex(b), 1) : (lastindex(b), -1)
+    while checkbounds(Bool, a, i) && checkbounds(Bool, b, j)
         a[i] == b[j] && return false
-        a[i] < b[j] ? (i += 1) : (j += 1)
+        a[i] < b[j] ? (i += di) : (j += dj)
     end
     return true
 end
@@ -580,37 +587,15 @@ function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, b::AbstractVector) where
     return solve!(b, F, F.btmp)
 end
 
-# Most columns `ldiv!(F, B)` solves at once, so that its workspace does not grow
-# with `size(B, 2)`.
-const INPLACE_RHS_BLOCK = 32
-
-# BLAS `trsm!` and TriangularSolve invert the pivots, which overflows for subnormal ones.
-_has_subnormal_pivot(::SupernodalLUFactor) = false
-function _has_subnormal_pivot(F::SupernodalLUFactor{Tv}) where {Tv <: LinearAlgebra.BlasFloat}
-    return any(W -> any(j -> abs(W[j, j]) < floatmin(real(Tv)), axes(W, 2)), F.W)
-end
-
-# A column block of a view selected by index vectors would copy them.
-_block_views_allocate(B) = false
-function _block_views_allocate(B::SubArray)
-    return !all(i -> i isa Union{Integer, AbstractRange}, parentindices(B))
-end
-
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
     require_one_based_indexing(B)
     n = F.sym.n
     size(B, 1) == n ||
         throw(DimensionMismatch("size(B) = $(size(B)), but the factorization is $(n)×$(n)"))
-    # One column is faster on the vector sweeps.
-    if size(B, 2) == 1 || _block_views_allocate(B) || _has_subnormal_pivot(F)
-        for r in axes(B, 2)
-            ldiv!(F, view(B, :, r))
-        end
-        return B
-    end
-    for cols in Iterators.partition(axes(B, 2), INPLACE_RHS_BLOCK)
-        block = view(B, :, cols)
-        solve!(block, F, block)
+    for r in 1:size(B, 2)
+        br = view(B, :, r)
+        copyto!(F.btmp, br)
+        solve!(br, F, F.btmp)
     end
     return B
 end

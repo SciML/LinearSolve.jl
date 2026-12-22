@@ -103,7 +103,7 @@ solve(
     @test solve!(cache).u ≈ A2 \ b
 
     # Julia 1.10 has no sparse `bunchkaufman`
-    if VERSION >= v"1.12"
+    if VERSION >= v"1.11"
         sparse_cache = init(
             LinearProblem(sparse(A1), copy(b)), NormalBunchKaufmanFactorization(; rook)
         )
@@ -111,6 +111,49 @@ solve(
         sparse_cache.A = sparse(A2)
         @test solve!(sparse_cache).u ≈ A2 \ b
     end
+end
+
+@testset "NormalBunchKaufmanFactorization view $T" for T in (Float64, ComplexF64, ComplexF32)
+    rng = MersenneTwister(123)
+    A1 = rand(rng, T, 16, 4) + Matrix{T}(4I, 16, 4)
+    A2 = rand(rng, T, 16, 4) + Matrix{T}(4I, 16, 4)
+    b = rand(rng, T, 16)
+    cache = init(LinearProblem(view(A1, :, :), b), NormalBunchKaufmanFactorization())
+    @test solve!(cache).u ≈ A1 \ b
+    cache.A = view(A2, :, :)
+    @test solve!(cache).u ≈ A2 \ b
+end
+
+# A real normal matrix is passed to `bunchkaufman` as `Symmetric`, the method that array
+# backends overload
+struct BackendMatrix <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::BackendMatrix) = size(A.data)
+Base.getindex(A::BackendMatrix, i::Int, j::Int) = A.data[i, j]
+Base.setindex!(A::BackendMatrix, v, i::Int, j::Int) = setindex!(A.data, v, i, j)
+function Base.similar(::BackendMatrix, ::Type{Float64}, dims::Dims{2})
+    return BackendMatrix(Matrix{Float64}(undef, dims))
+end
+function Base.:*(L::Adjoint{Float64, BackendMatrix}, R::BackendMatrix)
+    return BackendMatrix(parent(L).data' * R.data)
+end
+function LinearAlgebra.bunchkaufman(A::BackendMatrix, rook::Bool = false; check::Bool = true)
+    return bunchkaufman(A.data, rook; check)
+end
+function LinearAlgebra.bunchkaufman(
+        A::Symmetric{Float64, BackendMatrix}, rook::Bool = false; check::Bool = true
+    )
+    return bunchkaufman(Symmetric(parent(A).data, Symbol(A.uplo)), rook; check)
+end
+
+@testset "NormalBunchKaufmanFactorization array backend, rook = $rook" for rook in (false, true)
+    A = BackendMatrix([4.0 1.0; 1.0 3.0])
+    cache = init(LinearProblem(A, [2.0, -5.0]), NormalBunchKaufmanFactorization(; rook))
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [1.0, -2.0]
+    @test cache.cacheval.rook == rook
 end
 
 # Underdetermined

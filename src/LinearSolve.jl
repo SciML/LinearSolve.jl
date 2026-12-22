@@ -9,16 +9,23 @@ using ArrayInterface: ArrayInterface
 # Explicit names, not the module: LinearSolve defines its own `LHLFactorization` (the
 # algorithm object) and `using LHLFactorization` would shadow it.
 module LHLFactorizationBindings
+    import LHLFactorization
+    # Older releases cannot distinguish an accepted chain shift from pivoted LU.
+    @static if isdefined(LHLFactorization, :lhl_chain_active)
+        using LHLFactorization: lhl_chain_active
+    else
+        lhl_chain_active(F) = false
+    end
     using LHLFactorization: LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
         lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced
     const bindings = (
         LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
-        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced,
+        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,
     )
 end
 const (
     LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!, lhl_ldivH!,
-    lhl_refineH!, lhl, lhl!, lhl_isreduced,
+    lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,
 ) =
     LHLFactorizationBindings.bindings
 using Base: Bool, convert, copyto!, adjoint, transpose, /, \, require_one_based_indexing
@@ -859,7 +866,7 @@ export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
     HSLMA57Factorization, HSLMA97Factorization,
     CKTSOFactorization
 
-export LHLFactorization, update_gamma!
+export LHLFactorization, lhl_for_newton, update_gamma!
 
 export LinearSolveFunction, DirectLdiv!, show_algorithm_choices, InvPreconditioner
 

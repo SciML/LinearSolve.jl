@@ -1,5 +1,5 @@
 """
-    LHLFactorization(; balance = true, refine = 1)
+    LHLFactorization(; balance = true, refine = nothing)
 
 Reduce the Jacobian once to upper Hessenberg form by Gaussian similarity transformations
 with partial pivoting — the *LHL factorization*, see
@@ -57,13 +57,10 @@ badly scaled Jacobians lose 8–13 digits unrefined.
 636 cells of that study within 10× of LU's forward error, at a cost of ~1.4–1.6 solves.
 Hence `refine = 1` by default.
 
-!!! tip "Inside a Newton loop, consider `refine = 0`"
-    An implicit ODE solver does on the order of fourteen solves per `γ`, so refinement is
-    charged against exactly the quantity the algorithm is saving.  Newton is itself a
-    correction loop whose convergence test governs the answer, so an inexact linear solve
-    costs at most an extra iteration — measured on the Brusselator, `refine = 0` roughly
-    halves the run time at the same accuracy.  The default stays at 1 because a bare
-    linear solve has no outer loop to lean on; an integrator should opt out explicitly.
+A Newton solver can use [`LinearSolve.lhl_for_newton`](@ref) to skip this step
+only when the current shift passes the mechanical chain solver's pivot and growth
+checks. A change of shift can switch back to pivoted LU, which keeps the correction.
+An explicit refinement count applies to every shift.
 
 `balance = true` applies a Parlett–Reinsch diagonal similarity (exact powers of two)
 before the reduction.
@@ -76,18 +73,39 @@ count. The per-γ shift and the solves stay serial, being `O(n²)`.
 ## Keyword Arguments
 
   - `balance`: balance the Jacobian before reducing it. Default `true`.
-  - `refine`: steps of iterative refinement applied to each solve. Default `1`.
+  - `refine`: number of corrections per solve. The default (`nothing`) uses one
+    correction unless the Newton caller opts into the guarded chain policy above.
   - `thread`: thread the reduction. Default `Val(true)`.
 """
 struct LHLFactorization{T} <: AbstractDenseFactorization
     balance::Bool
     refine::Int
+    chain_refine::Union{Nothing, Int}
 end
 
+LHLFactorization{T}(balance, refine) where {T} = LHLFactorization{T}(balance, refine, refine)
+
 function LHLFactorization(;
-        balance::Bool = true, refine::Int = 1, thread::Union{Bool, Val} = Val(true)
+        balance::Bool = true, refine::Union{Nothing, Int} = nothing, thread::Union{Bool, Val} = Val(true)
     )
-    return LHLFactorization{_lhl_unwrap(thread)}(balance, refine)
+    return LHLFactorization{_lhl_unwrap(thread)}(balance, something(refine, 1), refine)
+end
+
+"""
+    LinearSolve.lhl_for_newton(alg::LHLFactorization)
+
+Configure an LHL solver for a Newton iteration. An omitted `refine` skips the
+correction only on shifts accepted by the guarded mechanical chain solver.
+An explicit count, including `refine = 1`, always takes precedence. The input
+algorithm is unchanged.
+"""
+function lhl_for_newton(alg::LHLFactorization{T}) where {T}
+    alg.chain_refine === nothing || return alg
+    return LHLFactorization{T}(alg.balance, alg.refine, 0)
+end
+
+@inline function _lhl_refinement(alg, ws)
+    return alg.chain_refine === 0 && lhl_chain_active(ws) ? 0 : alg.refine
 end
 
 _lhl_unwrap(::Val{T}) where {T} = T::Bool
@@ -337,20 +355,21 @@ end
 @inline function _lhl_solve!(y, c::LHLCache, A, b, alg)
     copyto!(y, b)
     lhl_ldiv!(y, c.ws)
+    steps = _lhl_refinement(alg, c.ws)
     # WOperator negates the coefficient before division, which wraps for
     # nonzero unsigned masses. Keep its original product for all other cases.
     if !isnothing(c.action) && !iszero(A.mass_matrix.λ)
         op = _lhl_unshifted!(c, A)
         r = c.action.buffer
         σ, _ = _lhl_shift_pair(A)
-        for _ in 1:alg.refine
+        for _ in 1:steps
             mul!(r, op, y)
             @. r = b - (r + σ * y)
             lhl_ldiv!(r, c.ws)
             y .+= r
         end
     else
-        lhl_refine!(y, A, b, c.ws, alg.refine)
+        lhl_refine!(y, A, b, c.ws, steps)
     end
     return ReturnCode.Success
 end

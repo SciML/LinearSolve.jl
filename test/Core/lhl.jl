@@ -101,6 +101,67 @@ end
     @test typeof(LHLFactorization(thread = false)) === LHLFactorization{false}
 end
 
+struct LHLCountProduct{T}
+    J::T
+    calls::Base.RefValue{Int}
+end
+function LinearAlgebra.mul!(r, op::LHLCountProduct, x)
+    op.calls[] += 1
+    return mul!(r, op.J, x)
+end
+
+@testset "Newton refinement follows the current shift" begin
+    # Each node has three positions and three velocities. Coupling all
+    # neighbouring velocity equations gives a single irreducible chain.
+    rng = MersenneTwister(32)
+    m = 80
+    J = spzeros(6m, 6m)
+    for i in 0:(m - 1), r in 1:3
+        J[6i + r, 6i + r + 3] = 1.0
+        for j in max(0, i - 1):min(m - 1, i + 1), c in 1:6
+            J[6i + r + 3, 6j + c] = 0.02 * randn(rng) - (i == j && c == r)
+        end
+    end
+    b = randn(rng, 6m)
+    newton = LinearSolve.lhl_for_newton
+    auto = LHLFactorization(balance = false, thread = false)
+    @test newton(auto).balance == false
+    @test typeof(newton(auto)) === typeof(auto)
+    @test newton(newton(auto)) === newton(auto)
+    @test newton(LHLFactorization{false}(false, 1)) === LHLFactorization(refine = 1, thread = false, balance = false)
+    for k in 0:2
+        fixed = LHLFactorization(refine = k)
+        @test newton(fixed) === fixed
+    end
+    has_guard = isdefined(LinearSolve.LHLFactorizationBindings.LHLFactorization, :lhl_chain_active)
+    for M in (I, Diagonal(ones(6m)))
+        for (alg, accepted, fallback) in (
+                (auto, 1, 1), (newton(auto), has_guard ? 0 : 1, 1),
+                (newton(LHLFactorization(refine = 0)), 0, 0),
+                (newton(LHLFactorization(refine = 1)), 1, 1),
+                (newton(LHLFactorization(refine = 2)), 2, 2),
+            )
+            op = LHLCountProduct(J, Ref(0))
+            W = WOperator{true}(M, 0.1, J, zero(b), op)
+            cache = init(LinearProblem(W, b), alg)
+            # Tiny position pivots force LU on the middle shift only.
+            for (γ, steps) in ((0.1, accepted), (1.0e14, fallback), (0.2, accepted))
+                update_gamma!(cache, γ)
+                op.calls[] = 0
+                x = solve!(cache).u
+                @test (J - M / γ) * x ≈ b
+                @test op.calls[] == steps
+            end
+        end
+    end
+    # A dense factorization still needs the correction in Newton.
+    D = Matrix(J[1:12, 1:12])
+    op = LHLCountProduct(D, Ref(0))
+    W = WOperator{true}(I, 0.1, D, zeros(12), op)
+    solve(LinearProblem(W, b[1:12]), newton(auto))
+    @test op.calls[] == 1
+end
+
 @testset "plain matrix" begin
     n = 70
     A = randn(MersenneTwister(11), n, n)

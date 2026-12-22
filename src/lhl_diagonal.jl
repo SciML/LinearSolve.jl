@@ -273,7 +273,9 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
     x = eltype(y) === eltype(c.residual) ? y : c.solution
     _lhl_diagonal_ldiv!(copyto!(x, b), c)
     r = c.residual
-    for _ in 1:alg.refine
+    # A chain in a reduced subsystem does not validate the full DAE.
+    steps = c.assembled || c.schur !== nothing ? alg.refine : _lhl_refinement(alg, c.ws)
+    for _ in 1:steps
         _lhl_residual!(r, c, A, x, b)
         _lhl_diagonal_ldiv!(r, c)
         x .+= r
@@ -283,9 +285,9 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
     # A callback may round either J*x or inv(gamma). Check its correction
     # against the matrix, including for constant diagonals. A failed
     # callback check alone is not evidence that the reduction is unsafe.
-    if !c.assembled && !isnothing(A.jacvec) && (alg.refine > 0 || !accurate)
+    if !c.assembled && !isnothing(A.jacvec) && (steps > 0 || !accurate)
         accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
-        if !accurate && alg.refine > 0
+        if !accurate && steps > 0
             _lhl_diagonal_ldiv!(r, c)
             x .+= r
             accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)

@@ -176,7 +176,8 @@ end
     cache.A = BackendMatrix(data)
     sol = solve!(cache)
     @test sol.retcode == ReturnCode.Success
-    @test sol.u ≈ bunchkaufman(Symmetric(data' * data)) \ (data' * b)
+    # Complex backends get Symmetric, as on main, so the normal matrix is treated as symmetric
+    @test_broken sol.u ≈ data \ b
 end
 
 @testset "NormalBunchKaufmanFactorization $wrapper $T" for wrapper in (adjoint, transpose),

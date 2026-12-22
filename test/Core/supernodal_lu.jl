@@ -522,6 +522,29 @@ end
     end
 end
 
+@testset "refined solve with column selectors of different index types" begin
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, 2)))
+    C = reshape(collect(1.0:6.0), 2, 3)
+    B = view(C, :, [CartesianIndex(1), CartesianIndex(2)])
+    SNLU.solve!(view(C, :, 2:3), F, B; refine = 1)
+    @test C[:, 2:3] == [0.5 1.5; 1.0 2.0]
+end
+
+@testset "in-place solve on a view that repeats a column, $k times" for k in (2, 33)
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, 2)))
+    function solved(inplace!)
+        C = ones(2, 1)
+        inplace!(view(C, :, ones(Int, k)))
+        return C
+    end
+    @test solved(X -> ldiv!(F, X)) == fill(0.5, 2, 1)
+    for refine in (0, 1)
+        @test solved(X -> SNLU.solve!(X, F, X; refine)) == fill(0.5, 2, 1)
+        @test solved(X -> SNLU.solve!(X, F, view(parent(X), :, fill(1, k)); refine)) ==
+            fill(0.5, 2, 1)
+    end
+end
+
 @testset "aliased refinement reaches the analytic accuracy" begin
     # Pivot 2 is perturbed to 0.01, so each correction contracts its error by 1 - 0.999.
     A = sparse(Diagonal([1.0, 0.00999]))

@@ -421,12 +421,19 @@ function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::Abstr
 end
 
 # `mightalias` cannot tell two column selections of one matrix apart.
+# Integer selectors only: a `CartesianIndex` never compares equal to the same column number.
 _disjoint_columns(X, B) = false
 function _disjoint_columns(
-        X::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector}},
-        B::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector}}
+        X::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector{<:Integer}}},
+        B::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector{<:Integer}}}
     )
-    return parent(X) === parent(B) && !any(in(parentindices(X)[2]), parentindices(B)[2])
+    return parent(X) === parent(B) && isdisjoint(parentindices(X)[2], parentindices(B)[2])
+end
+
+# A view selecting one column twice: writing it changes a column that may not be read yet.
+_repeats_columns(X) = false
+function _repeats_columns(X::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector}})
+    return !allunique(parentindices(X)[2])
 end
 
 # A function barrier, so that `B` has one type in the loop whether or not it was copied.
@@ -529,8 +536,10 @@ function solve!(
         return _solve_once!(X, F, B)
     end
     # Writing one column of `X` must not change a later column of `B`. When `X === B`
-    # the columns only alias themselves, which the vector solve handles.
-    if X !== B && Base.mightalias(X, B) && !_disjoint_columns(X, B)
+    # a column usually aliases only itself, which the vector solve handles.
+    clobbers = X === B ? _repeats_columns(X) :
+        Base.mightalias(X, B) && !_disjoint_columns(X, B)
+    if clobbers
         return _refine_columns!(X, F, copy(B), nref)
     end
     return _refine_columns!(X, F, B, nref)           # refined: column-by-column
@@ -569,6 +578,8 @@ function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where
         ldiv!(F, view(B, :, 1))
         return B
     end
+    # A later block would read an earlier block's solution from a repeated column.
+    _repeats_columns(B) && return solve!(B, F, copy(B))
     for cols in Iterators.partition(axes(B, 2), INPLACE_RHS_BLOCK)
         block = view(B, :, cols)
         solve!(block, F, block)

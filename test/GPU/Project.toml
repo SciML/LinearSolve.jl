@@ -20,7 +20,7 @@ LinearSolve = {path = "../.."}
 [compat]
 BlockDiagonals = "0.2"
 CUDA = "6"
-CUDSS = "0.7"
+CUDSS = "0.7, 0.8"
 LinearAlgebra = "1.10"
 LinearSolve = "5"
 Reactant = "0.2.280"

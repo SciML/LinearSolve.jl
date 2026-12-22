@@ -330,6 +330,9 @@ __is_extension_loaded(::Val) = false
 # Check if a sparsity pattern has changed
 pattern_changed(fact, A) = false
 
+# Whether `fact` is a placeholder cacheval shared between caches, which `lu!` must not mutate.
+is_shared_placeholder(fact) = false
+
 function _fast_sym_givens! end
 
 # Code
@@ -634,6 +637,22 @@ end
 @inline _notsuccessful(F) = hasmethod(LinearAlgebra.issuccess, (typeof(F),)) ?
     !LinearAlgebra.issuccess(F) : false
 
+@inline _failure_retcode(alg, F::LinearAlgebra.LU) =
+    F.info > 0 && !_unpivoted_lu(alg) ? ReturnCode.Singular : ReturnCode.Failure
+# A custom factorization can use unpivoted LU without exposing its pivot policy.
+@inline _failure_retcode(::GenericFactorization, ::LinearAlgebra.LU) = ReturnCode.Failure
+@inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
+@inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
+
+# An unpivoted LU can break down on an invertible matrix. Older LU kernels
+# report the zero pivot with a positive info value even without pivoting.
+@inline _unpivoted_lu(::Any) = false
+@inline _unpivoted_lu(alg::Union{LUFactorization, GenericLUFactorization}) =
+    _normalize_pivot(alg.pivot) isa NoPivot
+
+@inline _alg_failure_retcode(::Any) = ReturnCode.Failure
+@inline _alg_failure_retcode(::Union{LUFactorization, QRFactorization}) = ReturnCode.Singular
+
 """
     _qr_rank_deficient(F)
 
@@ -778,10 +797,22 @@ useblis(x) = false
 usecuda(x) = false
 usemetal(x) = false
 
+const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
+error_no_cudss_lu(A) = nothing
+cudss_loaded(A) = false
+cudss_lu_instance(A) = nothing
+is_cusparse(A) = false
+is_cusparse_csr(A) = false
+
+is_cusparse_csc(A) = false
+
 # Formerly ext/LinearSolveSparseArraysExt.jl; kept as one excisable unit, see its
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
+    include("alg_specs.jl")
+end
 
 PrecompileTools.@compile_workload begin
     A = rand(4, 4)
@@ -804,14 +835,6 @@ PrecompileTools.@compile_workload begin
     solve(LinearProblem(MatrixOperator(A), b))
     solve(LinearProblem(MatrixOperator(A), b), KrylovJL_GMRES())
 end
-
-const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
-error_no_cudss_lu(A) = nothing
-cudss_loaded(A) = false
-is_cusparse(A) = false
-is_cusparse_csr(A) = false
-
-is_cusparse_csc(A) = false
 
 PrecompileTools.@compile_workload begin
     Asparse = SparseArrays.sprand(4, 4, 0.3) + I

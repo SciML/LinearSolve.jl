@@ -141,14 +141,18 @@ linearsolve_internal_accesses = (
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
     :__is_extension_loaded, :__nonstructural_zeros, :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
+    :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
+    :_default_adjoint_uses_forward_factors,
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,
     :_custom_can_reuse_adjoint_factorization, Symbol("_direct_lu_factorize!"),
     Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv, :_gmres_blocksize,
     :_has_ldiv, :_init_cacheval,
-    :_isidentity_struct, Symbol("_ldiv!"), :_select_eigenpairs, Symbol("_solve_default!"), :_sym_givens,
-    :cudss_loaded, :default_alias_A, :default_num_eigenpairs, :default_tol,
+    :_isidentity_struct, Symbol("_ldiv!"), :_qr_fallback_adjoint_eval, :_select_eigenpairs,
+    Symbol("_solve_default!"), :_sym_givens, :_used_sparse_qr_fallback,
+    :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
+    :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
     :handle_sparsematrixcsc_lu, :init_cacheval, :init_sparse_reduction, :is_cusparse,
     :is_cusparse_csc, :is_cusparse_csr, :is_underdetermined, :issparsematrix,
@@ -163,6 +167,7 @@ linearsolve_internal_accesses = (
     Symbol("_panel_upper_trsm!"), Symbol("_unit_lower_solve!"),
     Symbol("_upper_solve!"), :nperturbed, :snlu, Symbol("snlu!"),
     Symbol("solve!"),
+    :chain_plan, :chain_pattern_matches, Symbol("chain_refactor!"), Symbol("chain_solve!"),
 )
 
 # Non-public names of stdlib / backend packages accessed with a qualified path,
@@ -247,7 +252,8 @@ run_qa(
         all_explicit_imports_via_owners = (;
             ignore = (
                 Symbol("@blasfunc"), :AbstractSciMLOperator, :ArrayInterface,
-                :UMFPACK_OK, :chkstride1, :init, :inv, :solve, Symbol("solve!"),
+                :UMFPACK_OK, :chkstride1, :init,
+                :inv, :solve, Symbol("solve!"),
             ),
         ),
         # CUDACore and cuSPARSE are reached through cuSOLVER / CUDSS, which are the

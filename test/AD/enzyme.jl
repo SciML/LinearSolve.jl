@@ -1,6 +1,6 @@
 using Enzyme, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
-using FiniteDiff, RecursiveFactorization
+using FiniteDiff, RecursiveFactorization, SparseArrays
 
 @testset "One-shot default solve reverse gradients" begin
     A = [3.0 1.0; 2.0 4.0]
@@ -343,7 +343,7 @@ end
                 SVDFactorization(), QRFactorization(), NormalCholeskyFactorization(),
                 KrylovJL_LSMR(), nothing,
             ) :
-            (SVDFactorization(), KrylovJL_LSMR())
+            (SVDFactorization(), QRFactorization(ColumnNorm()), KrylovJL_LSMR(), nothing)
         for alg in algs
             dA = zeros(rows, cols)
             Enzyme.autodiff(
@@ -359,7 +359,9 @@ end
         A, b, b2 = randn(rows, cols), randn(rows), randn(rows)
         grad_A = ForwardDiff.gradient(X -> sum(X \ b) + sum(X \ b2), A)
         svd_algs = (SVDFactorization(), SVDFactorization(true, nothing))
-        algs = rows > cols ? (QRFactorization(), svd_algs..., nothing) : svd_algs
+        algs = rows > cols ?
+            (QRFactorization(), svd_algs..., nothing) :
+            (QRFactorization(ColumnNorm()), svd_algs..., nothing)
         for alg in algs
             dA = zeros(rows, cols)
             Enzyme.autodiff(
@@ -380,6 +382,20 @@ end
         dA = zero(A)
         Enzyme.autodiff(set_runtime_activity(Reverse), f, Active, Duplicated(copy(A), dA))
         @test dA[i, j] ≈ 1
+    end
+
+    A_sp = sparse([1.0 0.0; 0.0 1.0; 0.5 0.0; 0.0 0.5])
+    b_sp = [1.0, 2.0, 3.0, 4.0]
+    for alg in (KrylovJL_LSMR(), SparseColumnPivotedQRFactorization(), nothing)
+        dA_sp = SparseMatrixCSC(
+            A_sp.m, A_sp.n, copy(A_sp.colptr), copy(A_sp.rowval), zeros(nnz(A_sp))
+        )
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), fnice, Active,
+            Duplicated(copy(A_sp), dA_sp), Const(b_sp), Const(alg)
+        )
+        @test dA_sp[3, 1] ≈ 0.8
+        @test dA_sp.rowval == A_sp.rowval && dA_sp.colptr == A_sp.colptr
     end
 end
 

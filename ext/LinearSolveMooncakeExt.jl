@@ -104,26 +104,13 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        adjoint_solve = if sensealg.linsolve === missing && A_fwd !== nothing
-            (y, _) -> LinearSolve._qr_fallback_adjoint_eval(cache, y, A_fwd)
-        elseif sensealg.linsolve === missing &&
-                LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
-            (y, _) -> LinearSolve.defaultalg_adjoint_eval(cache, y, fell_back)
-        elseif sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            (y, scale) -> LinearSolve._adjoint_solve(
-                cache, y, A_ === nothing ? cache.A : A_; rhs_scale = scale
-            )
-        else
-            (y, scale) -> LinearSolve._adjoint_override_solve(cache, A_, y, scale)
-        end
-        λ = adjoint_solve(∂u, 1)
+        A_adj = A_ === nothing ? cache.A : A_
+        λ = LinearSolve._adjoint_solve(cache, ∂u, A_adj; use_override = true, fell_back, A_fwd)
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
         ∂A = LinearSolve._add_nonsquare_pullback!(
-            ∂A, cache, A_orig, b_orig, u_fwd, λ, ∂u, adjoint_solve
+            ∂A, cache, A_orig, b_orig, u_fwd, λ, ∂u; A_adj, use_override = true, fell_back, A_fwd
         )
         ∂b = λ
 

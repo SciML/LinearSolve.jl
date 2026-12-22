@@ -1459,6 +1459,21 @@ end
         _spqr_adjoint_solve(F, b)
 end # @static if Base.USE_GPL_LIBS
 
+function LinearSolve._outer_add!(
+        dA::SparseArrays.SparseMatrixCSC, u::AbstractVector, v::AbstractVector
+    )
+    rows = SparseArrays.rowvals(dA)
+    vals = SparseArrays.nonzeros(dA)
+    colptr = SparseArrays.getcolptr(dA)
+    @inbounds for col in 1:size(dA, 2)
+        vc = conj(v[col])
+        for idx in colptr[col]:(colptr[col + 1] - 1)
+            vals[idx] += u[rows[idx]] * vc
+        end
+    end
+    return dA
+end
+
 function LinearSolve.pattern_changed(
         fact::Nothing,
         A::SparseArrays.AbstractSparseMatrixCSC{<:Any, <:Integer}

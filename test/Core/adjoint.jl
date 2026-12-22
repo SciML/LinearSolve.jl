@@ -606,7 +606,7 @@ end
                     SVDFactorization(), QRFactorization(), NormalCholeskyFactorization(),
                     KrylovJL_LSMR(), nothing,
                 ) :
-                (SVDFactorization(), KrylovJL_LSMR())
+                (SVDFactorization(), QRFactorization(ColumnNorm()), KrylovJL_LSMR(), nothing)
             for alg in algs
                 g(Av) = sum(
                     (
@@ -682,6 +682,20 @@ end
                     )
                 end
                 @test dA ≈ [-0.5 0.0]
+
+                A_sp = sparse([1.0 0.0; 0.0 1.0; 0.5 0.0; 0.0 0.5])
+                b_sp = [1.0, 2.0, 3.0, 4.0]
+                spqr_alg = LinearSolve.DefaultLinearSolver(
+                    LinearSolve.DefaultAlgorithmChoice.QRFactorization
+                )
+                c_sp = init(LinearProblem(copy(A_sp), copy(b_sp)), spqr_alg)
+                solve!(c_sp)
+                @test LinearSolve._adjoint_solve(c_sp, ones(2)) ≈
+                    adjoint(Matrix(A_sp)) \ ones(2)
+                dA_sp, = Zygote.gradient(A_sp) do matrix
+                    sum(solve(LinearProblem(matrix, b_sp), spqr_alg).u)
+                end
+                @test dA_sp[3, 1] ≈ 0.8
             end
         end
 
@@ -757,9 +771,12 @@ end
         # [1 t; 0 0; 0 0] and x[1] = t / (1 + t^2) for the wide [1 0 0; t 0 0], both with
         # derivative 1 at t = 0
         At = [1.0 0.0; 0.0 0.0; 0.0 0.0]
-        @test Zygote.gradient(A -> solve(LinearProblem(A, [1.0, 1.0, 0.0]), SVDFactorization()).u[2], At)[1][1, 2] ≈ 1
         Aw = [1.0 0.0 0.0; 0.0 0.0 0.0]
-        @test Zygote.gradient(A -> solve(LinearProblem(A, [0.0, 1.0]), SVDFactorization()).u[1], Aw)[1][2, 1] ≈ 1
+        for alg in (SVDFactorization(), QRFactorization(ColumnNorm()), nothing)
+            solve_u(A, b) = (alg === nothing ? solve(LinearProblem(A, b)) : solve(LinearProblem(A, b), alg)).u
+            @test Zygote.gradient(A -> solve_u(A, [1.0, 1.0, 0.0])[2], At)[1][1, 2] ≈ 1
+            @test Zygote.gradient(A -> solve_u(A, [0.0, 1.0])[1], Aw)[1][2, 1] ≈ 1
+        end
     end
 
     # https://github.com/SciML/LinearSolve.jl/issues/1302

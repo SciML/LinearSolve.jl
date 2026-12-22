@@ -1404,7 +1404,9 @@ because a later solve on the same matrix can fall back to QR after this one used
                 )
             )
             quote
-                getproperty(cache.cacheval, $(Meta.quot(alg)))' \ dy
+                _cached_factorization_adjoint_solve(
+                    getproperty(cache.cacheval, $(Meta.quot(alg))), dy
+                )
             end
         else
             # Interpolate the algorithm name at generator time: inside `quote`, the

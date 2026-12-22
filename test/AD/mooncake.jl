@@ -410,7 +410,7 @@ end
                 SVDFactorization(), QRFactorization(), NormalCholeskyFactorization(),
                 KrylovJL_LSMR(), nothing,
             ) :
-            (SVDFactorization(), KrylovJL_LSMR())
+            (SVDFactorization(), QRFactorization(ColumnNorm()), KrylovJL_LSMR(), nothing)
         for alg in algs
             _, grad = Mooncake.value_and_gradient!!(
                 prepare_gradient_cache(fnice, copy(A), copy(b), alg),

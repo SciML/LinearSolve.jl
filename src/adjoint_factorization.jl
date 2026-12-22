@@ -157,6 +157,35 @@ _custom_adjoint_factorization_solve(::AbstractFactorization, cacheval, A, b) = n
 _cached_factorization_adjoint_solve(factorization, b) = factorization' \ b
 _is_basic_qr(factorization) = false
 
+function _qrpivoted_rank(F::LinearAlgebra.QRPivoted)
+    R = F.factors
+    k = min(size(R)...)
+    k == 0 && return 0
+    tol = k * eps(real(float(one(eltype(R))))) * abs(R[1, 1])
+    return something(findfirst(i -> abs(R[i, i]) <= tol, 1:k), k + 1) - 1
+end
+
+function _cached_factorization_adjoint_solve(
+        F::LinearAlgebra.QRPivoted, b::AbstractVecOrMat
+    )
+    m, n = size(F)
+    r = _qrpivoted_rank(F)
+    r == n && return adjoint(F) \ b
+    T = promote_type(eltype(F), eltype(b))
+    v = b isa AbstractVector ? zeros(T, m) : zeros(T, m, size(b, 2))
+    if r > 0
+        bp = b isa AbstractVector ? b[F.p] : b[F.p, :]
+        z = LinearAlgebra.qr!(Matrix(adjoint(LinearAlgebra.triu(@view F.factors[1:r, :])))) \ bp
+        if b isa AbstractVector
+            v[1:r] .= z
+        else
+            v[1:r, :] .= z
+        end
+        LinearAlgebra.lmul!(F.Q, v)
+    end
+    return v
+end
+
 """
     _adjoint_factorization_solve(alg, cacheval, A, b)
 
@@ -300,8 +329,64 @@ function _lhl_adjoint_reuse_solve!(x::AbstractMatrix, M, b, ws, refine::Int)
     return x
 end
 
+function _effective_alg_and_cacheval(cache, fell_back = nothing)
+    alg, cacheval = cache.alg, cache.cacheval
+    if alg isa DefaultLinearSolver
+        did_fallback = fell_back === nothing ? cacheval.fell_back_to_qr : fell_back
+        if did_fallback
+            if _used_sparse_qr_fallback(alg)
+                return cacheval.fell_back_to_spqr ?
+                    (QRFactorization(), cacheval.QRFactorizationPivoted) :
+                    (SparseColumnPivotedQRFactorization(), cacheval.SparseColumnPivotedQRFactorization)
+            end
+            pivot = _qr_fallback_pivot(cache.A)
+            return QRFactorization(pivot),
+                pivot isa LinearAlgebra.ColumnNorm ? cacheval.QRFactorizationPivoted : cacheval.QRFactorization
+        end
+        choice = Symbol(alg.alg)
+        return algchoice_to_alg(choice), getproperty(cacheval, choice)
+    end
+    return alg, cacheval
+end
+
+function _preserves_A(alg, A)
+    return alg isa Union{
+            AbstractKrylovSubspaceMethod, AbstractSparseFactorization,
+            NormalCholeskyFactorization, NormalBunchKaufmanFactorization,
+        } || (alg isa QRFactorization && !alg.inplace) ||
+        !ArrayInterface.can_setindex(A) || issparsematrixcsc(A)
+end
+
+function _is_unweighted_pinv_krylov(alg, cache)
+    alg isa KrylovJL || return true
+    opts = alg.kwargs
+    if get(opts, :sqd, false) || !iszero(get(opts, :λ, 0)) || get(opts, :radius, 0) > 0
+        return false
+    end
+    method = alg.KrylovAlg
+    uses_right_weight = method in (Krylov.lsmr!, Krylov.lsqr!, Krylov.lslq!)
+    uses_left_weight = uses_right_weight || method in (Krylov.cgls!, Krylov.crls!)
+    return !(
+        (uses_left_weight && _drop_identity(get(opts, :M, cache.Pl)) !== nothing) ||
+            (uses_right_weight && _drop_identity(get(opts, :N, cache.Pr)) !== nothing)
+    )
+end
+
+function _factorization_rank(alg, F, sz)
+    alg isa Union{NormalCholeskyFactorization, NormalBunchKaufmanFactorization} && return sz[2]
+    if F isa LinearAlgebra.SVD
+        return isempty(F.S) ? 0 :
+            searchsortedlast(F.S, eps(real(float(one(eltype(F))))) * F.S[1], rev = true)
+    elseif F isa LinearAlgebra.QRPivoted
+        return _qrpivoted_rank(F)
+    elseif F isa Union{LinearAlgebra.QR, LinearAlgebra.QRCompactWY}
+        return sz[1] >= sz[2] ? sz[2] : nothing
+    end
+    return nothing
+end
+
 """
-    _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
+    _nonsquare_pullback_factors(cache, A, b, x, lambda, dx; A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing)
 
 The part of the reverse-mode cotangent of `A` that the square-system formula `-lambda xᴴ`
 leaves out, as residual and null-space pairs `(u, v)` with outer products `u vᴴ`. An
@@ -319,59 +404,41 @@ rank-deficient one needs both. Sparse column-pivoted QR gives a basic solution o
 selected columns. For fixed pivots the active subproblem has full column rank, so only
 the residual term applies and its solve uses the stored pivot columns.
 
-Both are written as solves with `A` rather than through `AᴴA`/`AAᴴ` so the normal
-equations, and the squared condition number that comes with them, stay out of it. The solves
-with `A` go through the cache's own solver, reusing its factorization when there is one, and
-`adjoint_solve` solves with `Aᴴ` the same way `lambda` was solved.
-
-Returns `nothing` for anything that is not an `AbstractMatrix`, since the correction needs
-to solve with `A` itself, and for Krylov solves with damping, a trust-region bound, or a
-nonidentity weight in the least-squares objective. See SciML/LinearSolve.jl#1309.
+Returns `nothing` for non-`AbstractMatrix` operands and for Krylov solves with damping,
+a trust-region bound, or a nonidentity weight. See SciML/LinearSolve.jl#1309.
 """
-_nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve) = nothing
+_nonsquare_pullback_factors(cache, A, b, x, lambda, dx; kwargs...) = nothing
 
-function _nonsquare_pullback_factors(cache, A::AbstractMatrix, b, x, lambda, dx, adjoint_solve)
+function _nonsquare_pullback_factors(
+        cache, A::AbstractMatrix, b, x, lambda, dx;
+        A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing
+    )
     size(A, 1) == size(A, 2) && return nothing
-    forward_alg, forward_cacheval = cache.alg, cache.cacheval
-    alg, cacheval = if forward_alg isa DefaultLinearSolver
-        if forward_cacheval.fell_back_to_qr
-            # The active slot holds the attempted factorization, so refactorize A.
-            nothing, nothing
-        else
-            choice = Symbol(forward_alg.alg)
-            algchoice_to_alg(choice), getproperty(forward_cacheval, choice)
+    alg, cacheval = _effective_alg_and_cacheval(cache, fell_back)
+    _is_unweighted_pinv_krylov(alg, cache) || return nothing
+    F = alg isa AbstractFactorization ? _cache_factorization(alg, cacheval) : nothing
+    rnk = _factorization_rank(alg, F, size(A))
+    basic_qr = alg isa SparseColumnPivotedQRFactorization ||
+        (F !== nothing && _is_basic_qr(F))
+    residual_term = rnk == size(A, 1) ? nothing :
+        _scaled_pullback_term(b - A * x, lambda) do rhs, scale
+            _pullback_forward_solve(cache, alg, cacheval, A, rhs, scale)
         end
-    else
-        forward_alg, forward_cacheval
-    end
-    if alg isa KrylovJL
-        opts = alg.kwargs
-        if get(opts, :sqd, false) || !iszero(get(opts, :λ, 0)) || get(opts, :radius, 0) > 0
-            return nothing
-        end
-        method = alg.KrylovAlg
-        uses_right_weight = method in (Krylov.lsmr!, Krylov.lsqr!, Krylov.lslq!)
-        uses_left_weight = uses_right_weight || method in (Krylov.cgls!, Krylov.crls!)
-        if (uses_left_weight && _drop_identity(get(opts, :M, cache.Pl)) !== nothing) ||
-                (uses_right_weight && _drop_identity(get(opts, :N, cache.Pr)) !== nothing)
-            return nothing
-        end
-    end
-    residual_term = _scaled_pullback_term(b - A * x, lambda) do rhs, scale
-        _pullback_forward_solve(cache, alg, cacheval, A, rhs, scale)
-    end
-    nullspace_term = if alg isa SparseColumnPivotedQRFactorization ||
-            (alg isa AbstractFactorization && _is_basic_qr(_cache_factorization(alg, cacheval)))
+    nullspace_term = if basic_qr || rnk == size(A, 2)
         nothing
     else
-        term = _scaled_pullback_term(adjoint_solve, dx - adjoint(A) * lambda, x)
+        term = _scaled_pullback_term(dx - adjoint(A) * lambda, x) do rhs, scale
+            _adjoint_solve(
+                cache, rhs, A_adj; rhs_scale = scale, use_override, fell_back, A_fwd
+            )
+        end
         term === nothing ? nothing : reverse(term)
     end
     return residual_term, nullspace_term
 end
 
 function _scaled_pullback_term(solve_factor, fixed_factor, rhs)
-    iszero(fixed_factor) && return nothing
+    (iszero(fixed_factor) || iszero(rhs)) && return nothing
     solved_factor = solve_factor(rhs, 1)
     if !all(isfinite, solved_factor)
         # Move the fixed factor's scale to the RHS if the unscaled solve overflowed.
@@ -406,7 +473,7 @@ function _pullback_forward_solve(cache, alg, cacheval, A, y, rhs_scale = 1)
         _check_pullback_retcode(sol.retcode)
         return sol.u
     elseif alg isa SparseColumnPivotedQRFactorization
-        return _ldiv!(similar(cache.u), cacheval, y)
+        return _ldiv!(similar(cache.u, promote_type(eltype(cache.u), eltype(y))), cacheval, y)
     end
     reused = alg isa AbstractFactorization ?
         _pinv_factorization_solve(
@@ -415,19 +482,17 @@ function _pullback_forward_solve(cache, alg, cacheval, A, y, rhs_scale = 1)
     return reused === nothing ? A \ y : reused
 end
 
-# The `A` a non-square solve with `cache` differentiates against. An in-place factorization
-# overwrites `cache.A`, so a reused cache rebuilds it from the factorization.
-function _original_A(cache)
-    alg, cacheval = cache.alg, cache.cacheval
-    alg isa Union{
-        AbstractKrylovSubspaceMethod, NormalCholeskyFactorization,
-        NormalBunchKaufmanFactorization,
-    } && return cache.A
-    cache.isfresh && return copy(cache.A)
-    if alg isa DefaultLinearSolver
-        cacheval.fell_back_to_qr && return Matrix(cacheval.QRFactorizationPivoted)
-        choice = Symbol(alg.alg)
-        alg, cacheval = algchoice_to_alg(choice), getproperty(cacheval, choice)
+# Original `A` for the non-square correction; rebuilds from the factorization if overwritten.
+function _original_A(cache, prob_A = nothing, saved_A = nothing)
+    A = cache.A
+    alg, cacheval = _effective_alg_and_cacheval(cache)
+    _preserves_A(alg, A) && return A
+    saved_A !== nothing && return saved_A
+    if cache.isfresh
+        if prob_A !== nothing && A isa Matrix && A !== prob_A && eltype(A) == eltype(prob_A)
+            return prob_A
+        end
+        return copy(A)
     end
     F = alg isa AbstractFactorization ? _cache_factorization(alg, cacheval) : nothing
     if F isa LinearAlgebra.SVD
@@ -435,45 +500,64 @@ function _original_A(cache)
         k = length(F.S)
         return @views F.U[:, 1:k] * Diagonal(F.S) * F.Vt[1:k, :]
     end
-    return F === nothing ? copy(cache.A) : Matrix(F)
+    return F === nothing ? copy(A) : Matrix(F)
 end
 
-"""
-    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx, adjoint_solve)
+_outer_add!(dA, u, v) = ArrayInterface.can_setindex(dA) ?
+    mul!(dA, u, adjoint(v), true, true) : dA + u * adjoint(v)
 
-Accumulate [`_nonsquare_pullback_factors`](@ref) into `dA` in place, leaving it untouched
-when there is no correction to make. An immutable `dA`, such as an `SMatrix`, gets a new
-array instead, so callers use the returned value.
+"""
+    _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx; A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing)
+
+Accumulate [`_nonsquare_pullback_factors`](@ref) into `dA` in place, returning a new array
+when `dA` is immutable (e.g. `SMatrix`).
 """
 function _add_nonsquare_pullback!(
-        dA, cache, A, b, x, lambda, dx,
-        adjoint_solve = (y, scale) -> _adjoint_solve(cache, y, A; rhs_scale = scale)
+        dA, cache, A, b, x, lambda, dx;
+        A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing
     )
-    factors = _nonsquare_pullback_factors(cache, A, b, x, lambda, dx, adjoint_solve)
+    factors = _nonsquare_pullback_factors(
+        cache, A, b, x, lambda, dx; A_adj, use_override, fell_back, A_fwd
+    )
     factors === nothing && return dA
     for pair in factors
         pair === nothing && continue
         u, v = pair
-        dA = if ArrayInterface.can_setindex(dA)
-            mul!(dA, u, adjoint(v), true, true)
-        else
-            dA + u * adjoint(v)
-        end
+        dA = _outer_add!(dA, u, v)
     end
     return dA
 end
 
+_adjoint_maxiters(cache, A, b) = issquare(A) ? length(b) : cache.maxiters
+
 """
-    _adjoint_solve(cache::LinearCache, b)
+    _adjoint_solve(cache::LinearCache, b, A = cache.A; rhs_scale = 1, use_override = false, fell_back = nothing, A_fwd = nothing)
 
 Solve `adjoint(A) x = b` for the cache's current `A`, reusing the factorization the
 cache already holds when the algorithm has opted into that, and falling back to the
 Krylov, default-solver and generic routes otherwise.
-
-The reverse-mode rules use the solution array. The public `solve!(cache; adjoint = true)`
-also uses the return code from the same solve.
 """
-function _adjoint_solve(cache::LinearCache, b, A = cache.A; rhs_scale = 1)
+function _adjoint_solve(
+        cache::LinearCache, b, A = cache.A;
+        rhs_scale = 1, use_override = false, fell_back = nothing, A_fwd = nothing
+    )
+    if use_override && cache.sensealg isa LinearSolveAdjoint &&
+            cache.sensealg.linsolve !== missing
+        sensealg = cache.sensealg
+        alg = sensealg.linsolve
+        Pl, Pr = _adjoint_precs(alg, sensealg, cache.Pl, cache.Pr)
+        sol = solve(
+            LinearProblem(_adjoint_operand(alg, A), b), alg;
+            abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+            maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr
+        )
+        A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(sol.retcode)
+        return sol.u
+    elseif A_fwd !== nothing
+        return _qr_fallback_adjoint_eval(cache, b, A_fwd)
+    elseif fell_back !== nothing && _default_adjoint_uses_forward_factors(cache.alg)
+        return defaultalg_adjoint_eval(cache, b, fell_back)
+    end
     u, retcode = _adjoint_solve_result(cache, b, A; rhs_scale)
     A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(retcode)
     return u
@@ -483,19 +567,6 @@ function _check_pullback_retcode(retcode)
     SciMLBase.successful_retcode(retcode) ||
         error("Non-square pullback solve failed with return code $(retcode).")
     return nothing
-end
-
-function _adjoint_override_solve(cache, A, b, rhs_scale)
-    sensealg = cache.sensealg
-    alg = sensealg.linsolve
-    Pl, Pr = _adjoint_precs(alg, sensealg, cache.Pl, cache.Pr)
-    sol = solve(
-        LinearProblem(_adjoint_operand(alg, A), b), alg;
-        abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
-        maxiters = issquare(A) ? length(b) : cache.maxiters, Pl, Pr
-    )
-    A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(sol.retcode)
-    return sol.u
 end
 
 _default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
@@ -522,7 +593,7 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
         Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
         _adjoint_krylov_solution(
             alg, A, b; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
-            maxiters = issquare(A) ? length(b) : cache.maxiters, Pl, Pr
+            maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr
         )
     elseif _default_adjoint_uses_forward_factors(alg)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
@@ -531,7 +602,7 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
         invprob = LinearProblem(_adjoint_operand(alg, A), b)
         solve(
             invprob, alg; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
-            maxiters = issquare(A) ? length(b) : cache.maxiters
+            maxiters = _adjoint_maxiters(cache, A, b)
         )
     end
     return sol.u, sol.retcode

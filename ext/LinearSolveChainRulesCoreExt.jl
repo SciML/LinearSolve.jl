@@ -2,7 +2,6 @@ module LinearSolveChainRulesCoreExt
 
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization,
     AbstractKrylovSubspaceMethod, DefaultLinearSolver, OperatorAssumptions,
-    NormalBunchKaufmanFactorization, NormalCholeskyFactorization,
     defaultalg, default_alias_A, LinearSolveAdjoint
 using SciMLBase: SciMLBase, LinearProblem, init, solve!
 using SciMLOperators: issquare
@@ -49,20 +48,8 @@ function CRC.rrule(
         A_ = deepcopy(A)
     end
 
-    # The correction for a non-square `A` reads `A` and `b`, which the solve may overwrite.
     nonsquare = !LinearSolve.issquare(A) && A isa AbstractMatrix
-    A_ns = if !nonsquare || alg isa Union{
-            AbstractKrylovSubspaceMethod, NormalCholeskyFactorization,
-            NormalBunchKaufmanFactorization,
-        }
-        A  # never written to
-    elseif A_ !== nothing
-        A_
-    elseif A isa Matrix && A !== prob.A
-        prob.A  # `init` made `A` a private copy
-    else
-        deepcopy(A)
-    end
+    A_ns = nonsquare ? LinearSolve._original_A(cache, prob.A, A_) : A
     b_ = nonsquare ? copy(cache.b) : nothing
 
     sol = solve!(cache)
@@ -71,21 +58,13 @@ function CRC.rrule(
         ∂∅ = NoTangent()
 
         ∂u = hasproperty(∂sol, :u) ? ∂sol.u : ∂sol
-        adjoint_solve = if sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            (y, scale) -> LinearSolve._adjoint_solve(
-                cache, y, A_ === nothing ? cache.A : A_; rhs_scale = scale
-            )
-        else
-            (y, scale) -> LinearSolve._adjoint_override_solve(cache, A_, y, scale)
-        end
-        λ = adjoint_solve(∂u, 1)
+        A_adj = A_ === nothing ? cache.A : A_
+        λ = LinearSolve._adjoint_solve(cache, ∂u, A_adj; use_override = true)
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
         ∂A = LinearSolve._add_nonsquare_pullback!(
-            ∂A, cache, A_ns, b_, sol.u, λ, ∂u, adjoint_solve
+            ∂A, cache, A_ns, b_, sol.u, λ, ∂u; A_adj, use_override = true
         )
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)

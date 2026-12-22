@@ -759,10 +759,9 @@ function EnzymeRules.augmented_primal(
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
-    # The non-square correction reads the operands, which the solve may overwrite. Only a
-    # strided `A` is corrected; any other keeps the square-system cotangent.
+    # Only strided and CSC matrices get the non-square correction.
     A = linsolve.val.A
-    nonsquare = !LinearSolve.issquare(A) && A isa StridedMatrix
+    nonsquare = !LinearSolve.issquare(A) && A isa Union{StridedMatrix, SparseMatrixCSC}
     A_ns = nonsquare ? LinearSolve._original_A(linsolve.val) : A
     b_ns = nonsquare ? copy(linsolve.val.b) : nothing
     res = func.val(linsolve.val; kwargs...)

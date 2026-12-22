@@ -142,7 +142,7 @@ linearsolve_internal_accesses = (
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
     :__is_extension_loaded, :__nonstructural_zeros, Symbol("_add_nonsquare_pullback!"),
     :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_override_solve, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :_adjoint_krylov_solve, :_adjoint_solve, :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
     :_default_adjoint_uses_forward_factors,

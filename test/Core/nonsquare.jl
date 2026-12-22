@@ -408,7 +408,8 @@ end
         cache = init(LinearProblem(copy(At), copy(bt)), NormalCholeskyFactorization())
         solve!(cache)
         refactor_solve!(cache, At, bt)
-        @test allocs_refactor(cache, At, bt) == 0
+        # `cholesky!` itself allocates a 32 byte wrapper on Julia 1.14.
+        @test allocs_refactor(cache, At, bt) <= (VERSION >= v"1.14-" ? 32 : 0)
         @test allocs_solve(cache) == 0
     end
 

@@ -979,28 +979,18 @@ function _snlu_try_chain!(cache, alg, A, F)
             F.chain = chain
         end
         chain === nothing && return :fallback
-        try
-            chain.active = SNLU.chain_refactor!(chain, nonzeros(A))
-            if !chain.active && alg.matching === false
-                # A coupled equation may supply a missing local pivot.
-                m = size(chain.dinv, 2)
-                w = size(A, 1) ÷ m
-                if w <= 8
-                    full = SNLU._chain_plan(A, m, w, chain.step == 1, Val(w))
-                    if SNLU.chain_refactor!(full, nonzeros(A))
-                        full.active = true
-                        F.chain = chain = full
-                    end
-                end
-            end
+        chain.active = try
+            SNLU.chain_refactor!(chain, nonzeros(A), alg.matching === false)
         catch error
             error isa LinearAlgebra.SingularException || rethrow()
-            chain.active = false
+            false
         end
         chain.active || return :fallback
     end
     (chain === nothing || !chain.active) && return :stock
-    if SNLU.chain_solve!(cache.u, chain, nonzeros(A), cache.b)
+    full = chain.full
+    factor = full !== nothing && full.active ? full : chain
+    if SNLU.chain_solve!(cache.u, factor, nonzeros(A), cache.b)
         cache.isfresh = false
         return :success
     end

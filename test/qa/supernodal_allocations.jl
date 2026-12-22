@@ -100,3 +100,35 @@ end
         end
     end
 end
+
+@testset "SupernodalLU reuses full-cell pivot storage and retries local elimination" begin
+    n = 2400
+    A = spdiagm(0 => fill(4.0, n))
+    for k in 4:6:(n - 6)
+        A[k, k + 6] = A[k + 6, k] = 0.1
+    end
+    A[1, 4] = A[4, 1] = 2.0
+    restored = copy(A)
+    A[1, 1] = 0.0
+    B = copy(A)
+    nonzeros(B) .*= 2
+    x = ones(n)
+    b = A * x
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching = false)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    cache = init(LinearProblem(A, b), alg; assumptions)
+    block_update!(cache, restored, restored * x)
+    block_update!(cache, A, b)
+    plan = cache.cacheval.chain
+    for mat in (B, A, restored, A)
+        rhs = mat * x
+        @test (@allocated block_update!(cache, mat, rhs)) == 0
+        @test cache.u ≈ x
+        @test cache.cacheval.chain === plan && plan.active
+        @test plan.full.active == (mat !== restored)
+        cache.b = -rhs
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ -x
+    end
+end

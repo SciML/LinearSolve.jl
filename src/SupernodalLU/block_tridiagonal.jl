@@ -21,6 +21,7 @@ mutable struct BlockTridiagonalFactor{Ti, Q, M}
     scale::Vector{Float64}
     norminf::Float64
     active::Bool
+    full::Union{Nothing, BlockTridiagonalFactor{Ti}}
 end
 
 @inline _cell(k, m, w, byfield) = byfield ? reverse(fldmod1(k, m)) : fldmod1(k, w)
@@ -71,8 +72,7 @@ function chain_plan(A::SparseMatrixCSC{Float64})
 end
 chain_plan(::SparseMatrixCSC) = nothing
 
-function _chain_plan(A, m, w, byfield, ::Val{Q}) where {Q}
-    p = w - Q
+function _chain_plan(A, m, w, byfield, q)
     rows = rowvals(A)
     slots = zeros(Int, w * w, 3, m)
     for col in axes(A, 2)
@@ -82,21 +82,25 @@ function _chain_plan(A, m, w, byfield, ::Val{Q}) where {Q}
             slots[r + w * (c - 1), j - i + 2, i] = k
         end
     end
+    return _chain_storage(copy(getcolptr(A)), copy(rows), slots, byfield ? 1 : w, byfield ? m : 1, m, w, q)
+end
+
+function _chain_storage(cols, rows, slots, step, stride, m, w, ::Val{Q}) where {Q}
+    n = m * w
+    p = w - Q
     M = SMatrix{Q, Q, Float64, Q * Q}
     V = SVector{Q, Float64}
-    n = size(A, 1)
     return BlockTridiagonalFactor(
-        copy(getcolptr(A)), copy(rows), slots, byfield ? 1 : w, byfield ? m : 1,
+        cols, rows, slots, step, stride,
         Matrix{Float64}(undef, p, m), Matrix{V}(undef, p, m), Array{V}(undef, p, 3, m),
         Vector{M}(undef, m), Vector{M}(undef, m - 1), Vector{M}(undef, m - 1),
         Vector{V}(undef, m), Vector{Float64}(undef, n), Vector{Float64}(undef, n),
-        Vector{Float64}(undef, n), 0.0, false
+        Vector{Float64}(undef, n), 0.0, false, nothing
     )
 end
 
-# Full-cell pivoting is a numeric fallback. Retry local elimination on updates.
 chain_pattern_matches(F::BlockTridiagonalFactor, cols, rows) =
-    !isempty(F.dinv) && F.colptr == cols && F.rowval == rows
+    F.colptr == cols && F.rowval == rows
 
 @inline function _entry(F, values, i, band, r, c, w)
     k = @inbounds F.slots[r + w * (c - 1), band, i]
@@ -121,7 +125,23 @@ end
     return S
 end
 
-function chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values) where {Ti, Q}
+function chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values, allow_full) where {Ti, Q}
+    # Always retry local elimination. A coupled equation can supply a missing
+    # pivot, so retain the full-cell buffers across updates of the same pattern.
+    full = F.full
+    full === nothing || (full.active = false)
+    _chain_refactor!(F, values) && return true
+    p, m = size(F.dinv)
+    w = p + Q
+    allow_full && w <= 8 || return false
+    if full === nothing
+        full = F.full = _chain_storage(F.colptr, F.rowval, F.slots, F.step, F.stride, m, w, Val(w))
+    end
+    full.active = _chain_refactor!(full, values)
+    return full.active
+end
+
+function _chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values) where {Ti, Q}
     fill!(F.scale, 0.0)
     @inbounds for k in 1:(F.colptr[end] - 1)
         F.scale[F.rowval[k]] += abs(values[k])

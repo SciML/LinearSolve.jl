@@ -277,6 +277,13 @@ function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLCache,
     return adjoint(_lhl_system_matrix(σ, τ, J)) \ b
 end
 
+# Scaling and Schur elimination act on the right-hand side too. The
+# untransformed adjoint is the correct fallback for both dense and sparse J.
+function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLDiagonalCache, A, b)
+    J = _lhl_matrix(_lhl_jacobian(A), eltype(c.residual))
+    return adjoint(_lhl_assembled(J, A.mass_matrix.diag, A.gamma)) \ b
+end
+
 function _lhl_adjoint_reuse_solve!(x::AbstractVector, M, b, ws, refine::Int)
     lhl_ldivH!(x, ws)
     refine > 0 && lhl_refineH!(x, M, b, ws, refine)
@@ -483,7 +490,7 @@ function _adjoint_override_solve(cache, A, b, rhs_scale)
     alg = sensealg.linsolve
     Pl, Pr = _adjoint_precs(alg, sensealg, cache.Pl, cache.Pr)
     sol = solve(
-        LinearProblem(adjoint(A), b), alg;
+        LinearProblem(_adjoint_operand(alg, A), b), alg;
         abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
         maxiters = issquare(A) ? length(b) : cache.maxiters, Pl, Pr
     )
@@ -497,6 +504,13 @@ function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
         DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
         DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
     )
+end
+
+_adjoint_operand(alg, A) = adjoint(A)
+function _adjoint_operand(::SupernodalLUFactorization, A)
+    # SupernodalLU accesses CSC storage directly, which a lazy adjoint lacks.
+    mat = convert(AbstractMatrix, A)
+    return issparsematrixcsc(mat) ? copy(adjoint(mat)) : adjoint(A)
 end
 
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1)
@@ -514,7 +528,7 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
-        invprob = LinearProblem(adjoint(A), b)
+        invprob = LinearProblem(_adjoint_operand(alg, A), b)
         solve(
             invprob, alg; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
             maxiters = issquare(A) ? length(b) : cache.maxiters

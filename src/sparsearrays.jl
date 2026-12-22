@@ -251,7 +251,10 @@ end
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         )
-        PREALLOCATED_UMFPACK
+        if LinearSolve.is_cusparse(A)
+            return LinearSolve.cudss_lu_instance(A)
+        end
+        return PREALLOCATED_UMFPACK
     end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{T, Int64}, b, u,
@@ -260,7 +263,7 @@ end
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {T <: UMFPACKELTYPES}
         if LinearSolve.is_cusparse(A)
-            LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+            LinearSolve.cudss_lu_instance(A)
         else
             SparseArrays.UMFPACK.UmfpackLU(
                 SparseMatrixCSC{T, Int64}(
@@ -276,7 +279,7 @@ end
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {T <: UMFPACKELTYPES}
         if LinearSolve.is_cusparse(A)
-            LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+            LinearSolve.cudss_lu_instance(A)
         else
             SparseArrays.UMFPACK.UmfpackLU(
                 SparseMatrixCSC{T, Int32}(
@@ -296,7 +299,7 @@ function LinearSolve.init_cacheval(
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     ) where {T <: BLASELTYPES}
     if LinearSolve.is_cusparse(A)
-        return LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+        return LinearSolve.cudss_lu_instance(A)
     else
         return nothing
     end
@@ -415,7 +418,7 @@ end
             cache::LinearSolve.LinearCache, alg::UMFPACKFactorization; kwargs...
         )
         A = cache.A
-        A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+        A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
         A = convert(AbstractMatrix, A)
         if cache.isfresh
             cacheval = LinearSolve.@get_cacheval(cache, :UMFPACKFactorization)
@@ -617,7 +620,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::KLUFactorization;
     A = cache.A
     # Drop persistent nonstructural zeros when the assumption requests it; a no-op
     # (returns `A`) for the default solver and when no reduction is active.
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :KLUFactorization)
@@ -795,7 +798,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::PureKLUFactorization; kwargs...
     )
     A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         # PureKLU occupies the default polyalgorithm's `:KLUFactorization` slot
@@ -965,20 +968,61 @@ function _snlu_rowwise_error(F, y::AbstractVector, b::AbstractVector, r::Abstrac
     return maximum(i -> iszero(r[i]) ? zero(real(eltype(r))) : abs(r[i]) / real(den[i]), eachindex(r))
 end
 
+function _snlu_try_chain!(cache, alg, A, F)
+    chain = F.chain
+    if cache.isfresh
+        if chain === nothing && alg.reuse_symbolic && !pattern_changed(F, A)
+            return :stock
+        end
+        if chain === nothing || !alg.reuse_symbolic || !SNLU.chain_pattern_matches(chain, A)
+            chain = SNLU.chain_plan(A)
+            F.chain = chain
+        end
+        chain === nothing && return :fallback
+        chain.active = try
+            SNLU.chain_refactor!(chain, A)
+        catch error
+            error isa LinearAlgebra.SingularException || rethrow()
+            false
+        end
+        chain.active || return :fallback
+    end
+    (chain === nothing || !chain.active) && return :stock
+    if SNLU.chain_solve!(cache.u, chain, A, cache.b)
+        cache.isfresh = false
+        return :success
+    end
+    chain.active = false
+    return :fallback
+end
+
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
     A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
-    if cache.isfresh
+    try_chain = alg.ordering === :block_tridiagonal
+    ordering = try_chain ? :natural : alg.ordering
+    needs_stock_factors = false
+    if try_chain && As isa SparseMatrixCSC{Float64} &&
+            cache.u isa Vector{Float64} && cache.b isa Vector{Float64} &&
+            alg.matching !== true && !alg.threaded && alg.dense_alg === nothing
+        F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
+        result = _snlu_try_chain!(cache, alg, As, F)
+        if result === :success
+            return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode = ReturnCode.Success)
+        end
+        needs_stock_factors = result === :fallback
+    end
+    if cache.isfresh || needs_stock_factors
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
         if alg.reuse_symbolic && size(cacheval) == size(As) &&
                 length(cacheval.Vpos) == nnz(As) &&
                 !_reduction_changed(cache.sparse_reduction) &&
-                !(alg.check_pattern && pattern_changed(cacheval, As))
+                !((try_chain || alg.check_pattern) && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)
             fact = SNLU.snlu!(cacheval, As)
@@ -987,10 +1031,12 @@ function SciMLBase.solve!(
             # `check = false`: static pivoting never aborts — numerically
             # singular systems surface through the finiteness check below.
             fact = SNLU.snlu(
-                As; ordering = alg.ordering, matching = alg.matching,
+                As; ordering, matching = alg.matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
+            # A numeric block failure leaves its pattern plan available for the next matrix.
+            fact.chain = cacheval.chain
         end
         cache.cacheval = fact
         cache.isfresh = false
@@ -1007,10 +1053,11 @@ function SciMLBase.solve!(
         if _snlu_backward_error(F, y, cache.b) >
                 size(As, 2) * eps(real(eltype(As)))
             fact = SNLU.snlu(
-                As; ordering = alg.ordering, matching = alg.matching,
+                As; ordering, matching = alg.matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
+            fact.chain = F.chain
             cache.cacheval = fact
             F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
             y, rejected = _snlu_solve!(cache.u, F, cache.b)
@@ -1135,7 +1182,7 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SparseColumnPivotedQRFactorization; kwargs...
     )
     A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A)
+    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         cacheval = LinearSolve.@get_cacheval(cache, :SparseColumnPivotedQRFactorization)
@@ -1560,12 +1607,7 @@ end
 # so `init_sparse_reduction` returns a concrete type either way — type-stable.
 mutable struct SparseReduction{Tv, Ti}
     active::Bool
-    # `Auto` only: the activation decision is deferred until the first solve whose matrix
-    # carries a nonzero. A cache is commonly initialized from a *prototype* — the intended
-    # sparsity pattern with values not filled in yet (all zero) — which says nothing about
-    # nonstructural zeros. Taking it at face value activates the reduction on an all-zero
-    # mask, and the first real solve then bloats the union and degrades to per-solve
-    # dropzeros for the rest of the run. Deciding on the first filled matrix sees real values.
+    # `Auto` waits for values that reflect the matrix's actual zero fraction.
     pending::Bool
     cache_union::Bool             # true: union caching; false: per-solve dropzeros
     auto::Bool                    # may switch union -> per-solve on bloat
@@ -1589,34 +1631,51 @@ _same_structure(A::SparseMatrixCSC, B::SparseMatrixCSC) =
     size(A) == size(B) && nnz(A) == nnz(B) &&
     getcolptr(A) == getcolptr(B) && rowvals(A) == rowvals(B)
 
+# Only called with the dimensions of a valid CSC and its freshly packed
+# subset. As in SpecializedDeepcopy, keep sparse constructor diagnostics
+# out of the compiled KLU path. Fall back if the storage layout changes.
+@generated function _reduced_csc(
+        fields::Tuple{Int, Int, Vector{Ti}, Vector{Ti}, Vector{Tv}}
+    ) where {Ti, Tv}
+    T = SparseMatrixCSC{Tv, Ti}
+    if fieldnames(T) == (:m, :n, :colptr, :rowval, :nzval) &&
+            fieldtypes(T) == fieldtypes(fields)
+        return Expr(:splatnew, T, :fields)
+    end
+    return :(SparseMatrixCSC(fields...))
+end
+
 function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
     ) where {Ti, Tv}
-    _, k = size(A)
-    keep = Int[]
-    rcolptr = Vector{Ti}(undef, k + 1)
-    rrowval = Ti[]
-    rnzval = Tv[]
-    @inbounds for j in 1:k
-        rcolptr[j] = length(rrowval) + 1
+    m, n = Int.(size(A))
+    # A growing union needs independent indices for symbolic reuse checks.
+    # Allocate only the retained entries, even if the prototype is much larger.
+    nkept = count(@view mask[1:(colptr[end] - 1)])
+    keep = Vector{Int}(undef, nkept)
+    rcolptr = Vector{Ti}(undef, n + 1)
+    rrowval = Vector{Ti}(undef, nkept)
+    rnzval = Vector{Tv}(undef, nkept)
+    k = 1
+    @inbounds for j in 1:n
+        rcolptr[j] = k
         for p in colptr[j]:(colptr[j + 1] - 1)
             if mask[p]
-                push!(keep, p)
-                push!(rrowval, rowval[p])
-                push!(rnzval, nzval[p])
+                keep[k] = p
+                rrowval[k] = rowval[p]
+                rnzval[k] = nzval[p]
+                k += 1
             end
         end
     end
-    rcolptr[k + 1] = length(rrowval) + 1
-    reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
-    copyto!(getcolptr(reduced), rcolptr)
-    resize!(rowvals(reduced), length(rrowval))
-    copyto!(rowvals(reduced), rrowval)
-    resize!(nonzeros(reduced), length(rnzval))
-    copyto!(nonzeros(reduced), rnzval)
+    rcolptr[n + 1] = k
+    reduced = _reduced_csc((m, n, rcolptr, rrowval, rnzval))
     return keep, reduced
 end
+
+# Sparsity prototypes can store zeros or ones in every slot before assembly.
+_is_unfilled_prototype(nz) = all(iszero, nz) || all(isone, nz)
 
 function LinearSolve.init_sparse_reduction(
         A::AbstractSparseMatrixCSC{Tv, Ti}, assumptions
@@ -1625,9 +1684,7 @@ function LinearSolve.init_sparse_reduction(
     NZ = LinearSolve.NonstructuralZeros
     nz = nonzeros(A)
     auto = nsz == NZ.Auto
-    # An all-zero starting matrix is a prototype whose values are not filled in yet: its zero
-    # fraction carries no information, so defer the `Auto` decision to the first filled solve.
-    pending = auto && !isempty(nz) && all(iszero, nz)
+    pending = auto && !isempty(nz) && _is_unfilled_prototype(nz)
     active = if nsz == NZ.Persistent || nsz == NZ.Present
         true
     elseif nsz == NZ.None || pending
@@ -1656,12 +1713,9 @@ function LinearSolve.init_sparse_reduction(
     end
 end
 
-# Resolve a deferred `Auto` activation (see `SparseReduction.pending`) against the first
-# matrix that carries values. A still-all-zero matrix remains uninformative, so keep waiting;
-# there is nothing worth reducing in it either way.
 function _resolve_pending!(red::SparseReduction, A)
     nz = nonzeros(A)
-    (isempty(nz) || all(iszero, nz)) && return red
+    _is_unfilled_prototype(nz) && return red
     red.pending = false
     count(iszero, nz) / length(nz) >=
         LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD || return red
@@ -1682,6 +1736,36 @@ end
 _reduction_changed(::Nothing) = false
 _reduction_changed(red::SparseReduction) =
     red.active && !red.cache_union && red.structure_changed
+
+# Preserve the previous CSC indices for symbolic reuse. On a mismatch the
+# caller replaces the entire operand, so a partially written prefix is fine.
+function _refresh_reduced_values!(workspace, A::SparseMatrixCSC)
+    size(workspace) == size(A) || return false
+    Base.mightalias(nonzeros(workspace), nonzeros(A)) && return false
+    rows, values = rowvals(A), nonzeros(A)
+    compact_rows, compact_values = rowvals(workspace), nonzeros(workspace)
+    @inbounds for j in axes(A, 2)
+        compact_range = nzrange(workspace, j)
+        k = first(compact_range)
+        for p in nzrange(A, j)
+            if !iszero(values[p])
+                if k > last(compact_range) || rows[p] != compact_rows[k]
+                    return false
+                end
+                compact_values[k] = values[p]
+                k += 1
+            end
+        end
+        k <= last(compact_range) && return false
+    end
+    return true
+end
+
+# Only advance the reduction when updating the factors. A warm solve must
+# leave the previous pattern intact for the next symbolic reuse check.
+function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
+    return isfresh ? LinearSolve.reduce_operand!(red, A) : A
+end
 
 function LinearSolve.reduce_operand!(red::SparseReduction, A)
     red.pending && _resolve_pending!(red, A)
@@ -1707,6 +1791,11 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
     # per-solve dropzeros: drop this matrix's own zeros and let the inner solver
     # re-analyze when the pattern changes (no cross-solve union assumed).
     if !red.cache_union
+        if A isa SparseMatrixCSC && _refresh_reduced_values!(red.reduced, A)
+            red.structure_changed = false
+            red.nrefactor += 1
+            return red.reduced
+        end
         new_reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
         dropzeros!(new_reduced)
         # Dropping entries that were being dropped anyway changes the stored pattern and

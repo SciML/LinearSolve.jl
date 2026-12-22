@@ -1,4 +1,4 @@
-using LinearSolve, SparseArrays, LinearAlgebra, Test
+using LinearSolve, SparseArrays, LinearAlgebra, Sparspak, Test
 
 # A family of sparse matrices sharing a FIXED stored sparsity pattern, where many
 # stored entries are zero in every step (persistently dead) and a few "wobble"
@@ -303,14 +303,9 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test !reduction(cache).cache_union
     end
 
-    @testset "auto defers the decision on an all-zero starting matrix" begin
-        # A cache is often initialized from a *prototype*: the intended sparsity pattern
-        # with values not filled in yet. Its zero fraction says nothing about
-        # nonstructural zeros, so `auto` must not decide from it -- taking it at face
-        # value activates on an all-zero mask, and the first filled solve then bloats the
-        # union and latches per-solve dropzeros while dropping nothing.
+    @testset "auto defers detection on a prototype filled with $value" for value in (0.0, 1.0)
         proto = copy(mats[1])
-        nonzeros(proto) .= 0.0
+        nonzeros(proto) .= value
 
         cache = init(LinearProblem(copy(proto), copy(b)))   # auto
         @test !reduction(cache).active
@@ -337,6 +332,27 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test sol2.u ≈ Matrix(dense_valued) \ b rtol = 1.0e-8
         @test !reduction(c2).pending
         @test !reduction(c2).active
+    end
+
+    @testset "an all-ones prototype stays pending on warm solves" for alg in (
+            nothing, PureKLUFactorization(),
+        )
+        cache = init(LinearProblem(copy(P), P * b), alg)
+        red = alg === nothing ? reduction(cache) : cache.sparse_reduction
+        @test solve!(cache).u ≈ b
+        @test red.pending
+
+        # An in-place edit exposes a rescan before the matrix is marked fresh.
+        nonzeros(cache.A) .= nonzeros(mats[1])
+        cache.b = 2 .* (P * b)
+        @test solve!(cache).u ≈ 2b
+        @test red.pending
+
+        cache.A = copy(mats[1])
+        cache.b = copy(b)
+        @test solve!(cache).u ≈ refs[1]
+        @test !red.pending && red.active && red.cache_union
+        @test red.nstart_zeros == count(iszero, nonzeros(mats[1]))
     end
 
     @testset "auto deactivates once the union covers every stored entry" begin
@@ -458,6 +474,68 @@ reduction(cache) = cache.cacheval.sparse_reduction
                 end
             end
         end
+
+        @testset "Auto compares the effective pattern after union growth" begin
+            initial = dense4([(2, 1), (3, 1), (1, 2), (4, 3), (1, 4)])
+            grown = copy(initial)
+            grown[2, 1] = 1.0
+            stripped = dropzeros(grown)
+            stripped[4, 4] = 6.0
+            moved = copy(stripped)
+            moved[2, 1] = 0.0
+            moved[3, 1] = 1.0
+            dropzeros!(moved)
+            @test nnz(grown) - nnz(stripped) == 4
+            @test nnz(stripped) == nnz(moved)
+            @test all(j -> nzrange(stripped, j) == nzrange(moved, j), axes(moved, 2))
+            @test rowvals(stripped) != rowvals(moved)
+            x = [1.0, 2.0, 3.0, 4.0]
+
+            for Alg in algs, check_pattern in (true, false), (updated, reuse) in ((stripped, true), (moved, false))
+                @testset "$(nameof(Alg)) check_pattern = $check_pattern reuse = $reuse" begin
+                    cache = init(LinearProblem(copy(initial), initial * x), Alg(; check_pattern))
+                    @test solve!(cache).u ≈ x
+                    red = cache.sparse_reduction
+                    @test red.active && red.cache_union
+
+                    cache.A = copy(grown)
+                    cache.b = grown * x
+                    @test solve!(cache).u ≈ x
+                    @test red.active && red.cache_union
+                    @test nnz(red.reduced) == nnz(stripped)
+                    factor = cache.cacheval
+
+                    cache.A = copy(updated)
+                    cache.b = updated * x
+                    sol = solve!(cache)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ x
+                    @test red.active && !red.cache_union
+                    @test (cache.cacheval === factor) == reuse
+                end
+            end
+
+            @testset "Sparspak per-solve reduction" begin
+                alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.SparspakFactorization)
+                assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+                cache = init(LinearProblem(copy(grown), grown * x), alg; assumptions)
+                @test solve!(cache).u ≈ x
+                factor = cache.cacheval.SparspakFactorization
+
+                cache.A = copy(moved)
+                cache.b = moved * x
+                @test solve!(cache).u ≈ x
+                replacement = cache.cacheval.SparspakFactorization
+                @test replacement !== factor
+
+                updated = copy(moved)
+                updated[4, 4] = 7.0
+                cache.A = updated
+                cache.b = updated * x
+                @test solve!(cache).u ≈ x
+                @test cache.cacheval.SparspakFactorization === replacement
+            end
+        end
     end
 
     @testset "dropping stored zeros keeps the symbolic factorization" begin
@@ -501,5 +579,203 @@ reduction(cache) = cache.cacheval.sparse_reduction
                 @test !cache.sparse_reduction.structure_changed
             end
         end
+    end
+
+    @testset "a warm solve reuses the per-solve reduced operand ($(nameof(typeof(alg))))" for alg in (
+            nothing, PureKLUFactorization(), KLUFactorization(), SupernodalLUFactorization(),
+            SparseColumnPivotedQRFactorization(),
+            (Base.USE_GPL_LIBS ? (UMFPACKFactorization(),) : ())...,
+        )
+        n = 500
+        A = spdiagm(-1 => zeros(n - 1), 0 => fill(2.0, n), 1 => zeros(n - 1))
+        b = ones(n)
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(LinearProblem(A, copy(b)), alg; assumptions)
+        solve!(cache)
+        red = alg === nothing ? reduction(cache) : cache.sparse_reduction
+        reduced = red.reduced
+        @test nnz(reduced) == n
+
+        cache.b = 4b
+        @test solve!(cache).u ≈ 2b
+        @test red.reduced === reduced
+        # a reduction copies `A`, which takes more than 40 kB at this size
+        warm_bytes(cache) = @allocated solve!(cache)
+        warm_bytes(cache)
+        @test warm_bytes(cache) < 10_000
+
+        # a new matrix is reduced again, including after an in-place edit
+        A[1, 2] = 1.0
+        cache.A = A
+        @test solve!(cache).u ≈ Matrix(A) \ cache.b
+        @test red.reduced !== reduced
+        @test nnz(red.reduced) == n + 1
+        updated = red.reduced
+        reinit!(cache; A = 2A)
+        @test solve!(cache).u ≈ Matrix(2A) \ cache.b
+        @test red.reduced === updated
+        @test !red.structure_changed
+    end
+
+    # The reduction pattern check compares against the operand that was last factorized.
+    @testset "a warm solve preserves the union until the matrix is fresh ($initial)" for initial in (1.0, 0.0)
+        A = sparse(triu(ones(5, 5)))
+        A[diagind(A)] .= 4.0
+        A[1, 2:5] .= 0
+        B = copy(A)
+        B[1, 3:5] .= 1
+        B[2, 3:5] .= 0
+        @test nnz(A) == nnz(B) == 15
+        prototype = copy(A)
+        nonzeros(prototype) .= initial
+        x = collect(1.0:5.0)
+        cache = init(LinearProblem(prototype, A * x), PureKLUFactorization(check_pattern = false))
+        cache.A = copy(A)
+        @test solve!(cache).u ≈ x
+        red = cache.sparse_reduction
+        @test red.active && red.cache_union
+        # Only reassigning A makes the edited values visible to the factorization.
+        copyto!(nonzeros(cache.A), nonzeros(B))
+        cache.b = 2 .* (A * x)
+        @test solve!(cache).u ≈ 2x
+        @test red.cache_union
+        cache.A = cache.A
+        cache.b = B * x
+        @test solve!(cache).u ≈ x
+        @test !red.cache_union && red.structure_changed
+    end
+
+    @testset "a warm solve leaves the reduction pattern check intact" begin
+        A = sparse(Float64[4 1 1 1; 1 4 1 1; 1 1 4 1; 1 1 1 4])
+        A[1, 2] = 0.0
+        b = ones(4)
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(
+            LinearProblem(A, b), KLUFactorization(check_pattern = false); assumptions
+        )
+        solve!(cache)
+        # move the stored zero in place, solve without reassigning, then reassign
+        A[1, 2] = 1.0
+        A[2, 1] = 0.0
+        solve!(cache)
+        cache.A = A
+        @test solve!(cache).u ≈ Matrix(A) \ b
+    end
+
+    @testset "a warm rectangular default solve reuses the per-solve reduced operand" begin
+        n = 50
+        A = [
+            spdiagm(-1 => zeros(n - 1), 0 => fill(2.0, n), 1 => zeros(n - 1))
+            spdiagm(0 => ones(n))
+        ]
+        assumptions = OperatorAssumptions(false; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(LinearProblem(A, ones(2n)); assumptions)
+        @test cache.alg.alg ==
+            LinearSolve.DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization
+        @test solve!(cache).u ≈ fill(0.6, n)
+        reduced = reduction(cache).reduced
+        @test nnz(reduced) == 2n
+
+        cache.b = fill(4.0, 2n)
+        @test solve!(cache).u ≈ fill(2.4, n)
+        @test reduction(cache).reduced === reduced
+    end
+
+    # Dropping the stored zeros moves this matrix across the size/density threshold that
+    # picks the sparse QR backend of the singular fallback.
+    @testset "the sparse QR fallback is reused by the backend that built it ($nz)" for nz in (
+            NonstructuralZeros.Present, NonstructuralZeros.Persistent,
+        )
+        n = 1001
+        A = spdiagm(0 => [1.0; zeros(n - 1)])
+        b = [1.0; zeros(n - 1)]
+        b[2] = 1.0   # outside the range of `A`, so the LU solve cannot succeed
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = nz)
+        cache = init(LinearProblem(A, b); assumptions)
+        first_u = copy(solve!(cache).u)
+        @test cache.cacheval.fell_back_to_qr
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u == first_u
+        @test LinearSolve.defaultalg_adjoint_eval(cache, copy(b)) ≈ [1.0; zeros(n - 1)]
+    end
+
+    @testset "a QR fallback on a warm solve factorizes the current values" begin
+        n = 8
+        A = spdiagm(-1 => zeros(n - 1), 0 => fill(2.0, n))
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        cache = init(LinearProblem(A, ones(n)); assumptions)
+        solve!(cache)
+        # edited in place and not reassigned: the LU factorization is still the old one
+        nonzeros(A) .*= 2
+        @test solve!(cache).u ≈ fill(0.5, n)
+        # a non-finite solve falls back to a QR factorization of `A` as it now is
+        cache.b = fill(Inf, n)
+        solve!(cache)
+        @test cache.cacheval.fell_back_to_qr
+        @test reduction(cache).reduced == Diagonal(fill(4.0, n))
+        @test nnz(reduction(cache).reduced) == n
+        @test cache.A === A
+        cache.b = ones(n)
+        @test solve!(cache).u ≈ fill(0.25, n)
+    end
+end
+
+@testset "Union growth allocates for the kept CSC entries" begin
+    function grow!(red, A)
+        return @allocated LinearSolve.reduce_operand!(red, A)
+    end
+    for Ti in (Int32, Int64)
+        n = 8192
+        A = SparseMatrixCSC{Float64, Ti}(
+            spdiagm(0 => ones(n), 1 => zeros(n - 1), -1 => zeros(n - 1), 2 => zeros(n - 2))
+        )
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Persistent)
+        red = LinearSolve.init_sparse_reduction(A, assumptions)
+        A[1, 2] = 2.0
+        grow!(red, A)
+        previous = red.reduced
+        A[n, n - 1] = -1.0
+        bytes = grow!(red, A)
+        # One more coupling needs a new, independent factor input. The reduced
+        # operand plus its index map is smaller than the full rows and values.
+        @test bytes < sizeof(rowvals(A)) + sizeof(nonzeros(A))
+        @test nnz(previous) == n + 1 && iszero(previous[n, n - 1])
+        @test red.reduced isa SparseMatrixCSC{Float64, Ti}
+        @test red.reduced == A && nnz(red.reduced) == n + 2
+        @test nonzeros(A)[red.keep] == nonzeros(red.reduced)
+        @test !Base.mightalias(nonzeros(red.reduced), nonzeros(previous))
+        @test !Base.mightalias(rowvals(red.reduced), rowvals(previous))
+        @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), SparseArrays.getcolptr(previous))
+    end
+end
+
+@testset "CSC buffers shared across fields" begin
+    indices = [1, 3]
+    A = SparseMatrixCSC(3, 1, indices, indices, [2.0, 0.0])
+    assumptions = OperatorAssumptions(false; nonstructural_zeros = NonstructuralZeros.Persistent)
+    @test SparseArrays.getcolptr(A) === rowvals(A)
+    red = @inferred LinearSolve.init_sparse_reduction(A, assumptions)
+    @test red.reduced == A && nnz(red.reduced) == 1
+    @test SparseArrays.getcolptr(red.reduced) == [1, 2]
+    @test rowvals(red.reduced) == [1]
+    @test indices == [1, 3]
+    @test !Base.mightalias(SparseArrays.getcolptr(red.reduced), rowvals(red.reduced))
+    @test !Base.mightalias(rowvals(red.reduced), indices)
+end
+
+@testset "CSC wrapper with Int32 dimensions" begin
+    struct Int32SizeCSC{Tv} <: SparseArrays.AbstractSparseMatrixCSC{Tv, Int32}
+        csc::SparseMatrixCSC{Tv, Int32}
+    end
+    Base.size(A::Int32SizeCSC) = Int32.(size(A.csc))
+    SparseArrays.getcolptr(A::Int32SizeCSC) = SparseArrays.getcolptr(A.csc)
+    SparseArrays.rowvals(A::Int32SizeCSC) = rowvals(A.csc)
+    SparseArrays.nonzeros(A::Int32SizeCSC) = nonzeros(A.csc)
+
+    # The stored zero activates Auto without changing the diagonal system.
+    A = Int32SizeCSC(SparseMatrixCSC(2, 2, Int32[1, 3, 4], Int32[1, 2, 2], [2.0, 0.0, 4.0]))
+    for alg in (KLUFactorization(), PureKLUFactorization())
+        @test solve(LinearProblem(A, [4.0, 12.0]), alg).u ≈ [2.0, 3.0]
     end
 end

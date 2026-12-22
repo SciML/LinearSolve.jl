@@ -170,8 +170,6 @@ For a Newton iteration, use `LS.lhl_for_newton(LS.LHLFactorization())` to skip
 the correction when the guarded mechanical chain solver accepts the current
 shift. The next shift can require pivoted LU and receives one correction.
 Standalone solves and general Hessenberg reductions also keep one correction.
-If LHLFactorization.jl does not provide `lhl_chain_active`, the Newton solver
-keeps one correction on every shift when `refine` is omitted.
 An explicit `refine = 0` or `refine = 1` applies to every shift. A poorly scaled
 reduction can cost Newton many more iterations without refinement.
 

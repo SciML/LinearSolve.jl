@@ -133,18 +133,16 @@ end
         fixed = LHLFactorization(refine = k)
         @test newton(fixed) === fixed
     end
-    has_guard = isdefined(LinearSolve.LHLFactorizationBindings.LHLFactorization, :lhl_chain_active)
     for M in (I, Diagonal(ones(6m)))
         for (alg, accepted, fallback) in (
-                (auto, 1, 1), (newton(auto), has_guard ? 0 : 1, 1),
+                (auto, 1, 1), (newton(auto), 0, 1),
                 (newton(LHLFactorization(refine = 0)), 0, 0),
                 (newton(LHLFactorization(refine = 1)), 1, 1),
                 (newton(LHLFactorization(refine = 2)), 2, 2),
             )
             op = LHLCountProduct(J, Ref(0))
-            # Start at the difficult shift so older sparse LU backends choose
-            # pivots there even with explicit zero refinement. Then exercise
-            # acceptance, fallback and recovery on the same cache.
+            # Start with pivoted LU, then exercise block elimination, fallback
+            # and recovery on the same cache.
             W = WOperator{true}(M, 1.0e14, J, zero(b), op)
             cache = init(LinearProblem(W, b), alg)
             for (γ, steps) in ((1.0e14, fallback), (0.1, accepted), (1.0e14, fallback), (0.2, accepted))

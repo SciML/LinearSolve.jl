@@ -9,15 +9,8 @@ using ArrayInterface: ArrayInterface
 # Explicit names, not the module: LinearSolve defines its own `LHLFactorization` (the
 # algorithm object) and `using LHLFactorization` would shadow it.
 module LHLFactorizationBindings
-    import LHLFactorization
-    # Older releases cannot distinguish an accepted chain shift from pivoted LU.
-    @static if isdefined(LHLFactorization, :lhl_chain_active)
-        using LHLFactorization: lhl_chain_active
-    else
-        lhl_chain_active(F) = false
-    end
     using LHLFactorization: LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
-        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced
+        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active
     const bindings = (
         LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
         lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,

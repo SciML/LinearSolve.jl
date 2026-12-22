@@ -194,6 +194,26 @@ end
     @test !chain.active
 end
 
+@testset "SupernodalLU residual slots after dropping stored zeros" begin
+    A = spdiagm(0 => fill(1024.0, 12))
+    A[4, 10] = A[10, 4] = 0.5
+    A[1, 2] = 1.0
+    A[1, 2] = 0.0  # shifts the stored position of the second diagonal
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    for mode in (NonstructuralZeros.Present, NonstructuralZeros.Persistent)
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = mode)
+        cache = init(LinearProblem(A, ones(12)), alg; assumptions)
+        @test solve!(cache).u ≈ A \ ones(12)
+        F = cache.cacheval.chain
+        @test F.active
+        b = ones(12)
+        b[2] = (2.0^40 + 511) * eps(0.0)
+        cache.b = b
+        @test solve!(cache).u[2] == 2.0^30 * eps(0.0)
+        @test F.active
+    end
+end
+
 Random.seed!(42)
 
 function poisson2d(k)

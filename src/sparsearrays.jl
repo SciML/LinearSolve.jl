@@ -999,12 +999,18 @@ end
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
-    A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
+    try_chain = alg.ordering === :block_tridiagonal
+    red = cache.sparse_reduction
+    # Residual checks use slots in the factored CSC pattern. A new RHS
+    # must keep that layout without advancing the reduction again.
+    A = if try_chain && !cache.isfresh && red isa SparseReduction && red.active
+        red.reduced
+    else
+        LinearSolve.reduce_operand!(red, cache.A, cache.isfresh)
+    end
     A = convert(AbstractMatrix, A)
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
-    try_chain = alg.ordering === :block_tridiagonal
     ordering = try_chain ? :natural : alg.ordering
     needs_stock_factors = false
     if try_chain && As isa SparseMatrixCSC{Float64} &&

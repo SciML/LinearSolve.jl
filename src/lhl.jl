@@ -1,3 +1,10 @@
+# Only an omitted count can opt into skipping a guarded Newton correction.
+EnumX.@enumx _LHLRefinement begin
+    SkipGuarded
+    Automatic
+    Fixed
+end
+
 """
     LHLFactorization(; balance = true, refine = nothing)
 
@@ -79,16 +86,19 @@ count. The per-γ shift and the solves stay serial, being `O(n²)`.
 """
 struct LHLFactorization{T} <: AbstractDenseFactorization
     balance::Bool
+    mode::_LHLRefinement.T
     refine::Int
-    chain_refine::Union{Nothing, Int}
 end
 
-LHLFactorization{T}(balance, refine) where {T} = LHLFactorization{T}(balance, refine, refine)
+function LHLFactorization{T}(balance, refine) where {T}
+    mode = isnothing(refine) ? _LHLRefinement.Automatic : _LHLRefinement.Fixed
+    return LHLFactorization{T}(balance, mode, something(refine, 1))
+end
 
 function LHLFactorization(;
         balance::Bool = true, refine::Union{Nothing, Int} = nothing, thread::Union{Bool, Val} = Val(true)
     )
-    return LHLFactorization{_lhl_unwrap(thread)}(balance, something(refine, 1), refine)
+    return LHLFactorization{_lhl_unwrap(thread)}(balance, refine)
 end
 
 """
@@ -102,12 +112,12 @@ An explicit count, including `refine = 1`, always takes precedence. The input
 algorithm is unchanged.
 """
 function lhl_for_newton(alg::LHLFactorization{T}) where {T}
-    alg.chain_refine === nothing || return alg
-    return LHLFactorization{T}(alg.balance, alg.refine, 0)
+    alg.mode === _LHLRefinement.Automatic || return alg
+    return LHLFactorization{T}(alg.balance, _LHLRefinement.SkipGuarded, alg.refine)
 end
 
 @inline function _lhl_refinement(alg, ws)
-    return alg.chain_refine === 0 && lhl_chain_active(ws) ? 0 : alg.refine
+    return alg.mode === _LHLRefinement.SkipGuarded && lhl_chain_active(ws) ? 0 : alg.refine
 end
 
 _lhl_unwrap(::Val{T}) where {T} = T::Bool

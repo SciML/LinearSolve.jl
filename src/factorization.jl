@@ -2312,11 +2312,19 @@ RecursiveFactorization/TriangularSolve automatically.
   - `ordering`: fill-reducing ordering, `:amd` (default), `:nd`
     (pure-Julia nested dissection — best for large 3D meshes), `:natural`, or
     `:block_tridiagonal`. The last option tries block elimination on Float64 CSC
-    matrices with consecutive six-variable nodes and diagonal leading 3×3 blocks.
+    matrices ordered by cell or by field. Each cell has one to eight local
+    variables followed by one to eight coupled variables. A local equation
+    involves its own variable and any coupled variables in the same cell.
+    Coupled equations may use all variables in their cell and either neighbor.
+    Adjacent cells must connect both ways. With more than three coupled variables
+    the two off-diagonal blocks per interface must together average at least
+    two stored entries per coupled variable. Eliminating the local variables
+    leaves a block-tridiagonal system in the coupled variables.
     It checks the stored pattern when the matrix is replaced and the backward
     error after each solve, refining once when needed. Unsuitable layouts, rejected
     block pivots, and failed residual checks use ordinary supernodal LU with
-    natural ordering. A numeric failure keeps the pattern plan so the next matrix
+    AMD ordering for detected field-major chains and natural ordering otherwise.
+    A numeric failure keeps the pattern plan so the next matrix
     update can try block elimination again. This mode works with the full stored
     pattern when using `NonstructuralZeros.None`.
     For nearly singular systems a small backward error can still leave

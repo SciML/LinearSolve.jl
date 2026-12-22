@@ -1021,6 +1021,10 @@ function SciMLBase.solve!(
         if result === :success
             return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode = ReturnCode.Success)
         end
+        # Natural elimination fills the bands between fields on fallback.
+        if F.chain !== nothing && F.chain.step == 1
+            ordering = :amd
+        end
         needs_stock_factors = result === :fallback
     end
     if cache.isfresh || needs_stock_factors

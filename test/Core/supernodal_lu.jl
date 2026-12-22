@@ -101,6 +101,74 @@ const SNLU = LinearSolve.SupernodalLU
     @test chain.active
 end
 
+@testset "SupernodalLU local and coupled cell variables" begin
+    function cell_matrix(p, q, m; links = q)
+        w = p + q
+        A = spdiagm(0 => fill(4.0, m * w))
+        for i in 0:(m - 1)
+            offset = i * w
+            for r in 1:p, c in 1:q
+                A[offset + r, offset + p + c] = 0.3 / (r + c)
+            end
+            for r in 1:q, c in 1:w
+                row = offset + p + r
+                row == offset + c || (A[row, offset + c] = -0.5 / (r + c))
+                if i > 0 && r <= links
+                    A[row, offset - w + c] = 0.2 / c
+                    A[row - w, offset + c] = -0.1 / r
+                end
+            end
+        end
+        return A
+    end
+
+    m = 17
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.None)
+    for (p, q) in ((1, 1), (2, 2), (1, 3), (3, 3), (5, 2), (2, 4), (5, 5), (8, 8))
+        w = p + q
+        A = cell_matrix(p, q, m)
+        perm = vec(permutedims(reshape(1:(w * m), w, m)))
+        b = sin.(1.0:(w * m))
+        for B in (A, SparseMatrixCSC{Float64, Int32}(A[perm, perm]))
+            cache = init(LinearProblem(B, b), alg; assumptions)
+            @test solve!(cache).u ≈ B \ b
+            F = cache.cacheval.chain
+            @test F !== nothing && F.active
+            @test F !== nothing && length(F.inverse) == m && size(first(F.inverse)) == (q, q)
+            cache.b = reverse(b)
+            @test solve!(cache).u ≈ B \ reverse(b)
+            cache.A = 2B
+            @test solve!(cache).u ≈ (B \ reverse(b)) / 2
+            @test cache.cacheval.chain === F && F !== nothing && F.active
+        end
+    end
+
+    # A local equation needs a pivot from the coupled variables.
+    A = cell_matrix(2, 3, m)
+    perm = vec(permutedims(reshape(1:(5m), 5, m)))
+    A = A[perm, perm]
+    b = cos.(1.0:(5m))
+    cache = init(LinearProblem(A, b), alg; assumptions)
+    @test solve!(cache).u ≈ A \ b
+    F = cache.cacheval.chain
+    bad = copy(A)
+    bad[1, 1] = 0.0
+    cache.A = bad
+    @test solve!(cache).u ≈ bad \ b
+    @test F !== nothing && !F.active
+    cache.A = A
+    @test solve!(cache).u ≈ A \ b
+    @test cache.cacheval.chain === F && F !== nothing && F.active
+
+    # Wide cells with only one diffusing species should stay sparse.
+    A = cell_matrix(8, 8, m; links = 0)
+    for k in 9:16:(16m - 16)
+        A[k, k + 16] = A[k + 16, k] = 0.1
+    end
+    @test isnothing(SNLU.chain_plan(A))
+end
+
 @testset "SupernodalLU block inverse cancellation" begin
     alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
     function check_solution(A, x)

@@ -73,8 +73,8 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
     end
 
     # `cholesky!` has no method for a complex `Symmetric`, which `cholesky` accepts when
-    # the values are real. Before Julia 1.11 such a matrix has no working cacheval at all.
-    @static if VERSION >= v"1.11"
+    # the values are real. Before Julia 1.12 such a matrix has no working cacheval at all.
+    @static if VERSION >= v"1.12"
         @testset "CHOLMOD complex Symmetric: $T" for T in (ComplexF64, ComplexF32)
             A1 = SparseMatrixCSC{T, Int}(lap1(30) + I)
             A2 = SparseMatrixCSC{T, Int}(lap1(30) + 2I)

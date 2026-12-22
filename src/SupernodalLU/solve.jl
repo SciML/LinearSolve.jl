@@ -438,7 +438,18 @@ function _disjoint_columns(
         X::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector{<:Integer}}},
         B::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector{<:Integer}}}
     )
-    return parent(X) === parent(B) && isdisjoint(parentindices(X)[2], parentindices(B)[2])
+    return parent(X) === parent(B) && _disjoint_selectors(parentindices(X)[2], parentindices(B)[2])
+end
+
+# `isdisjoint` builds a `Set` for wide vectors; sorted selectors can be merged instead.
+function _disjoint_selectors(a, b)
+    issorted(a) && issorted(b) || return isdisjoint(a, b)
+    i, j = firstindex(a), firstindex(b)
+    while i <= lastindex(a) && j <= lastindex(b)
+        a[i] == b[j] && return false
+        a[i] < b[j] ? (i += 1) : (j += 1)
+    end
+    return true
 end
 
 # A function barrier, so that `B` has one type in the loop whether or not it was copied.
@@ -573,13 +584,28 @@ end
 # with `size(B, 2)`.
 const INPLACE_RHS_BLOCK = 32
 
+# BLAS `trsm!` and TriangularSolve invert the pivots, which overflows for subnormal ones.
+_has_subnormal_pivot(::SupernodalLUFactor) = false
+function _has_subnormal_pivot(F::SupernodalLUFactor{Tv}) where {Tv <: LinearAlgebra.BlasFloat}
+    return any(W -> any(j -> abs(W[j, j]) < floatmin(real(Tv)), axes(W, 2)), F.W)
+end
+
+# A column block of a view selected by index vectors would copy them.
+_block_views_allocate(B) = false
+function _block_views_allocate(B::SubArray)
+    return !all(i -> i isa Union{Integer, AbstractRange}, parentindices(B))
+end
+
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
     require_one_based_indexing(B)
     n = F.sym.n
     size(B, 1) == n ||
         throw(DimensionMismatch("size(B) = $(size(B)), but the factorization is $(n)×$(n)"))
-    if size(B, 2) == 1                               # the vector sweeps are faster
-        ldiv!(F, view(B, :, 1))
+    # One column is faster on the vector sweeps.
+    if size(B, 2) == 1 || _block_views_allocate(B) || _has_subnormal_pivot(F)
+        for r in axes(B, 2)
+            ldiv!(F, view(B, :, r))
+        end
         return B
     end
     for cols in Iterators.partition(axes(B, 2), INPLACE_RHS_BLOCK)

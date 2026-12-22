@@ -554,6 +554,61 @@ end
     @test norm(X - Xexact) <= (abs(1 - 0.00999 / 0.01)^4 + 32eps()) * norm(Xexact)
 end
 
+@testset "in-place matrix ldiv! with subnormal pivots solves by column" begin
+    # One supernode wide enough for `trsm!`, which overflows inverting these pivots.
+    n = 300
+    for d in (1.0e-310, prevfloat(floatmin(Float64)), floatmin(Float64))
+        A = sparse(fill(d * 1.0e-4, n, n))
+        A[diagind(A)] .= d
+        F = SNLU.snlu(A; ordering = :natural, matching = false, dense_threshold = typemax(Int))
+        X = A * ones(n, 2)
+        ldiv!(F, X)
+        @test maximum(abs, X .- 1) < 1.0e-9
+    end
+end
+
+@testset "in-place matrix ldiv! into shuffled columns allocates no more than by column" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0, 2.0]))
+    function inplace_allocations(F, B)
+        ldiv!(F, B)
+        return @allocated ldiv!(F, B)
+    end
+    function column_allocations(F, B)
+        for r in axes(B, 2)
+            ldiv!(F, view(B, :, r))
+        end
+        return @allocated for r in axes(B, 2)
+            ldiv!(F, view(B, :, r))
+        end
+    end
+    C = ones(2, 128)
+    B = view(C, :, collect(128:-1:1))
+    @test inplace_allocations(F, B) <= column_allocations(F, B) + 64
+    C .= 1
+    ldiv!(F, B)
+    @test all(==(0.5), C)
+end
+
+@testset "disjointness of wide sorted column selectors does not allocate" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0]))
+    function refined_allocations(F, odd, even)
+        C = ones(1, 256)
+        X, B = view(C, :, even), view(C, :, odd)
+        SNLU.solve!(X, F, B; refine = 1)
+        bytes = @allocated SNLU.solve!(X, F, B; refine = 1)
+        @test all(==(0.5), C[:, even])
+        @test all(==(1), C[:, odd])
+        return bytes
+    end
+    odd, even = 1:2:255, 2:2:256
+    @test refined_allocations(F, collect(odd), collect(even)) <=
+        refined_allocations(F, odd, even) + 64
+    # Sorted selectors that share a column still copy the right-hand side.
+    C = [2.0 4.0 6.0]
+    SNLU.solve!(view(C, :, [2, 3]), F, view(C, :, [1, 2]); refine = 1)
+    @test C == [2.0 1.0 2.0]
+end
+
 @testset "multi-RHS panel solve tiers" begin
     for np in (8, SNLU.PANEL_BLAS_MIN_NP, SNLU.PANEL_BLAS_MIN_NP + 256), nrhs in (1, 4)
         W = Matrix{Float64}(I, np, np)

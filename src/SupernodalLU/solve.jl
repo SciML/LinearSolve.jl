@@ -420,6 +420,23 @@ function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::Abstr
     return X
 end
 
+# `mightalias` cannot tell two column selections of one matrix apart.
+_disjoint_columns(X, B) = false
+function _disjoint_columns(
+        X::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector}},
+        B::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector}}
+    )
+    return parent(X) === parent(B) && !any(in(parentindices(X)[2]), parentindices(B)[2])
+end
+
+# A function barrier, so that `B` has one type in the loop whether or not it was copied.
+function _refine_columns!(X, F::SupernodalLUFactor, B, nref::Integer)
+    for r in 1:size(B, 2)
+        solve!(view(X, :, r), F, view(B, :, r); refine = nref)
+    end
+    return X
+end
+
 # Refinement exists to recover the accuracy lost to *perturbed* pivots.  MC64
 # matching improves conditioning rather than degrading it, so a matched factor
 # with no perturbed pivot needs none — refining there measured a 2.0-2.2x cost
@@ -464,8 +481,16 @@ function _refine_solve!(
     # The residuals need the right-hand side after `x` has been written.
     if nref > 0 && Base.mightalias(x, b)
         _check_solve_args(x, F, b)                   # the copy would hide a bad `b`
-        b = copyto!(F.btmp, b)
+        return _refine_distinct!(x, F, copyto!(F.btmp, b), nref)
     end
+    return _refine_distinct!(x, F, b, nref)
+end
+
+# The steps of `_refine_solve!` once writing `x` leaves `b` intact; also a function
+# barrier, so that `b` has one type here.
+function _refine_distinct!(
+        x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
+    ) where {Tv}
     _solve_once!(x, F, b)
     rejected = false
     if nref > 0
@@ -505,13 +530,10 @@ function solve!(
     end
     # Writing one column of `X` must not change a later column of `B`. When `X === B`
     # the columns only alias themselves, which the vector solve handles.
-    if X !== B && Base.mightalias(X, B)
-        B = copy(B)
+    if X !== B && Base.mightalias(X, B) && !_disjoint_columns(X, B)
+        return _refine_columns!(X, F, copy(B), nref)
     end
-    for r in 1:size(B, 2)                            # refined: column-by-column
-        solve!(view(X, :, r), F, view(B, :, r); refine = nref)
-    end
-    return X
+    return _refine_columns!(X, F, B, nref)           # refined: column-by-column
 end
 
 function solve(F::SupernodalLUFactor{Tv}, b::AbstractVecOrMat; kwargs...) where {Tv}
@@ -534,17 +556,24 @@ function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, b::AbstractVector) where
     return solve!(b, F, F.btmp)
 end
 
+# Most columns `ldiv!(F, B)` solves at once, so that its workspace does not grow
+# with `size(B, 2)`.
+const INPLACE_RHS_BLOCK = 32
+
 function LinearAlgebra.ldiv!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix) where {Tv}
     require_one_based_indexing(B)
     n = F.sym.n
     size(B, 1) == n ||
         throw(DimensionMismatch("size(B) = $(size(B)), but the factorization is $(n)×$(n)"))
-    size(B, 2) == 0 && return B                      # whatever its element type
     if size(B, 2) == 1                               # the vector sweeps are faster
         ldiv!(F, view(B, :, 1))
         return B
     end
-    return solve!(B, F, B)
+    for cols in Iterators.partition(axes(B, 2), INPLACE_RHS_BLOCK)
+        block = view(B, :, cols)
+        solve!(block, F, block)
+    end
+    return B
 end
 
 Base.:\(F::SupernodalLUFactor, b::AbstractVecOrMat) = solve(F, b)

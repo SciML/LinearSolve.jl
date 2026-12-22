@@ -491,6 +491,47 @@ end
     @test A * X5 ≈ B5
 end
 
+@testset "in-place matrix ldiv! workspace does not grow with the RHS width" begin
+    A = poisson2d(12)
+    function first_solve_allocations(nrhs)
+        F = SNLU.snlu(A)
+        Xexact = randn(size(A, 1), nrhs)
+        B = A * Xexact
+        bytes = @allocated ldiv!(F, B)
+        @test B ≈ Xexact
+        return bytes
+    end
+    first_solve_allocations(2)                       # compile
+    @test first_solve_allocations(512) <= first_solve_allocations(70) + 1024
+end
+
+@testset "refined solve between disjoint column views of one matrix" begin
+    n, k = 2000, 16
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, n)))
+    function refined_allocations(X, F, B)
+        SNLU.solve!(X, F, B; refine = 1)
+        return @allocated SNLU.solve!(X, F, B; refine = 1)
+    end
+    for (ib, ix) in ((collect(1:2:(2k - 1)), collect(2:2:2k)), (1:2:(2k - 1), 2:2:2k))
+        C = zeros(n, 2k)
+        C[:, ib] .= 1
+        @test refined_allocations(view(C, :, ix), F, view(C, :, ib)) == 0
+        @test all(==(0.5), C[:, ix])
+        @test all(==(1), C[:, ib])
+    end
+end
+
+@testset "aliased refinement reaches the analytic accuracy" begin
+    # Pivot 2 is perturbed to 0.01, so each correction contracts its error by 1 - 0.999.
+    A = sparse(Diagonal([1.0, 0.00999]))
+    F = SNLU.snlu(A; matching = false, eps_pivot = 0.01)
+    @test SNLU.nperturbed(F) > 0
+    Xexact = [1.0 -2.0; 3.0 0.5]
+    X = A * Xexact
+    ldiv!(F, X)
+    @test norm(X - Xexact) <= (abs(1 - 0.00999 / 0.01)^4 + 32eps()) * norm(Xexact)
+end
+
 @testset "multi-RHS panel solve tiers" begin
     for np in (8, SNLU.PANEL_BLAS_MIN_NP, SNLU.PANEL_BLAS_MIN_NP + 256), nrhs in (1, 4)
         W = Matrix{Float64}(I, np, np)

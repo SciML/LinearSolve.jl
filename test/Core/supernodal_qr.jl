@@ -267,3 +267,101 @@ end
         @test solve!(cache; adjoint = true).u ≈ Matrix(A)' \ b
     end
 end
+
+@testset "rank-deficient min-norm cancellation" begin
+    b = [1.0, 1.0]
+    A = sparse([1, 2], [1, 1], [2.3e-14, 1.0], 2, 3)
+    x_ref = [(1 + 2.3e-14) / (1 + (2.3e-14)^2), 0.0, 0.0]
+    for rhs in (b, hcat(b, 2b))
+        sol = solve(LinearProblem(A, rhs), SupernodalQRFactorization(wide = :minnorm))
+        @test SciMLBase.successful_retcode(sol)
+        xref = rhs isa AbstractVector ? x_ref : hcat(x_ref, 2 .* x_ref)
+        @test sol.u ≈ xref
+        r = A * sol.u - rhs
+        @test norm(A' * r) <= 1.0e-12 * max(norm(A' * rhs), 1.0)
+    end
+
+    A = sparse([1, 2], [1, 1], [1.0e-20, 1.0], 2, 3)
+    x_ref = [1.0, 0.0, 0.0]
+    for ordering in (:amd, :natural), rhs in (b, hcat(b, b))
+        sol = solve(
+            LinearProblem(A, rhs),
+            SupernodalQRFactorization(wide = :minnorm, tol = 0.0, ordering = ordering)
+        )
+        @test SciMLBase.successful_retcode(sol)
+        xref = rhs isa AbstractVector ? x_ref : hcat(x_ref, x_ref)
+        @test sol.u ≈ xref
+        r = A * sol.u - rhs
+        @test norm(A' * r) <= 1.0e-12 * max(norm(A' * rhs), 1.0)
+    end
+end
+
+@testset "promoted RHS against a narrower factor" begin
+    A = sparse(reshape(Float32[1, 1], 2, 1))
+    b = [1.0e-60, 1.0e-60]
+    sol = solve(LinearProblem(A, b), SupernodalQRFactorization())
+    @test SciMLBase.successful_retcode(sol)
+    rtol32 = 10 * eps(Float32)
+    @test sol.u ≈ [1.0e-60] atol = 0 rtol = rtol32
+    cache = init(LinearProblem(A, b), SupernodalQRFactorization())
+    @test solve!(cache).u ≈ [1.0e-60] atol = 0 rtol = rtol32
+    @test SNQR.snqr(A) \ b ≈ [1.0e-60] atol = 0 rtol = rtol32
+
+    B = ComplexF64[
+        1.0e-60 + 1.0e-60im 1.0e-60 + 1.0e-60im;
+        1.0e-60 + 1.0e-60im 1.0e-60 + 1.0e-60im
+    ]
+    solB = solve(LinearProblem(A, B), SupernodalQRFactorization())
+    @test SciMLBase.successful_retcode(solB)
+    @test solB.u ≈ fill(1.0e-60 + 1.0e-60im, 1, 2) atol = 0 rtol = rtol32
+
+    bC = ComplexF64[1.0e40 + im, 1.0e40 + im]
+    solC = solve(LinearProblem(A, bC), SupernodalQRFactorization())
+    @test SciMLBase.successful_retcode(solC)
+    @test solC.u ≈ ComplexF64[1.0e40 + im] rtol = rtol32
+end
+
+@testset "extreme finite scaling and non-finite rejection" begin
+    alg = SupernodalQRFactorization()
+    for v in (1.1e308, 1.0e308)
+        A = sparse(reshape(fill(v, 3), 3, 1))
+        b = fill(v, 3)
+        sol = solve(LinearProblem(A, b), alg)
+        F = SNQR.snqr(A)
+        @test SciMLBase.successful_retcode(sol)
+        @test rank(F) == 1
+        @test isfinite(F.tol)
+        @test sol.u ≈ [1.0]
+    end
+
+    A = sparse(reshape([2.0, 2.0, 2.0], 3, 1))
+    b = [2.0, 2.0, 2.0]
+    cache = init(LinearProblem(A, b), alg)
+    @test solve!(cache).u ≈ [1.0]
+    cache.A = sparse(reshape(fill(1.1e308, 3), 3, 1))
+    cache.b = fill(1.1e308, 3)
+    sol = solve!(cache)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.u ≈ [1.0]
+    @test rank(cache.cacheval) == 1
+
+    Ainf = sparse(reshape([Inf, 1.0, 1.0], 3, 1))
+    sol = solve(LinearProblem(Ainf, [1.0, 1.0, 1.0]), alg)
+    @test !SciMLBase.successful_retcode(sol)
+end
+
+@testset "sparse Symmetric wrapper cache" begin
+    A = sparse([2.0 1.0; 1.0 2.0])
+    b = ones(2)
+    for reuse in (true, false)
+        cache = init(LinearProblem(Symmetric(A), b), SupernodalQRFactorization(reuse_symbolic = reuse))
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ Matrix(Symmetric(A)) \ b
+        A2 = sparse([3.0 1.0; 1.0 4.0])
+        cache.A = Symmetric(A2)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ Matrix(Symmetric(A2)) \ b
+    end
+end

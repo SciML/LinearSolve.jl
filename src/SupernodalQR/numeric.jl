@@ -42,8 +42,8 @@ pivot columns, the next `nrefl[s] - npiv[s]` to the contribution block.
 
 For a rank-deficient factorization of `Aᴴ`, the dead columns of `B` are rows
 of `A` whose equations the triangular solve cannot enforce; `dead` lists
-them and `Kfac` is the Cholesky factorization of the small `d × d` system
-that turns the solve into the minimum-norm least-squares solution (see
+them and `aux` is a sparse QR of the retained rows of `R` transposed and
+conjugated, whose least-squares solve is the minimum-norm correction (see
 solve.jl).  Column singletons (`sym.srow`/`sym.scol`) are not stored:
 their rows of R are rows of `A`, read back at solve time.
 """
@@ -64,7 +64,9 @@ mutable struct SupernodalQRFactor{Tv, Tr <: Real, Ti <: Integer}
     relmap::Vector{Int}            # multifrontal column -> front column
     dead::Vector{Int}              # dead multifrontal columns
     deadidx::Vector{Int}           # multifrontal column -> index into `dead`, 0 if live
-    Kfac::LinearAlgebra.Cholesky{Tv, Matrix{Tv}}
+    aux::Any                       # sparse QR of live Rᴴ rows, or nothing
+    scale::Tr                      # power-of-two factor applied to A, b, and usertol
+    finite::Bool                   # false when A has a non-finite entry
     # R rows of fronts that touch dead columns, packed to their live columns
     # for the back substitution (dead columns have x = 0): Rp[s] is
     # npiv × (npiv + |Rcols[s]|), live pivot block first (upper triangular),
@@ -86,11 +88,11 @@ mutable struct SupernodalQRFactor{Tv, Tr <: Real, Ti <: Integer}
     # solve workspaces, (re)sized for the widest right-hand-side block seen
     W::Matrix{Tv}                  # slot space (rows of B)
     C::Matrix{Tv}                  # multifrontal column space
-    T::Matrix{Tv}                  # multifrontal column space, rank-deficiency correction
     Y::Matrix{Tv}                  # front gather
     Z::Matrix{Tv}                  # pivot block
     U::Matrix{Tv}                  # update columns
     maxmf::Int
+    mixed::Any                     # promoted-type solve workspaces, or nothing
 end
 
 LinearAlgebra.rank(F::SupernodalQRFactor) = F.rank
@@ -98,13 +100,47 @@ LinearAlgebra.rank(F::SupernodalQRFactor) = F.rank
 # Value of the p-th entry of B's row-wise access.
 @inline function _bval(F::SupernodalQRFactor, nzA, p::Int)
     v = @inbounds nzA[F.sym.bpos[p]]
-    return F.sym.transposed ? conj(v) : v
+    v = F.sym.transposed ? conj(v) : v
+    s = F.scale
+    return isone(s) ? v : v / s
+end
+
+# Power-of-two scale so extreme finite entries sit near 1 before column norms
+# and Householder steps.  Non-finite entries are reported separately.
+function _matrix_scale(A::SparseMatrixCSC{Tv}) where {Tv}
+    Tr = real(float(Tv))
+    mx = zero(Tr)
+    finite = true
+    @inbounds for v in nonzeros(A)
+        a = Tr(abs(v))
+        if !isfinite(a)
+            finite = false
+        else
+            mx = max(mx, a)
+        end
+    end
+    finite || return zero(Tr), false
+    (iszero(mx) || !isfinite(mx)) && return one(Tr), true
+    lo = sqrt(floatmin(Tr))
+    hi = sqrt(floatmax(Tr))
+    if mx < lo || mx > hi
+        return ldexp(one(Tr), exponent(mx)), true
+    end
+    return one(Tr), true
 end
 
 # Dead-column tolerance: the SPQR rule for `tol = nothing`, else the explicit
 # `usertol` (a negative value disables rank detection: no pivot is ever dead).
+# Both are expressed in the scaled units used by the fronts.
 function _set_tol!(F::SupernodalQRFactor{Tv, Tr}) where {Tv, Tr}
-    F.tol = F.defaulttol ? Tr(_default_tol(F.A, F.sym.transposed)) : F.usertol
+    s = F.scale
+    if F.defaulttol
+        F.tol = Tr(_default_tol(F.A, F.sym.transposed; scale = s))
+    elseif F.usertol < 0
+        F.tol = F.usertol
+    else
+        F.tol = F.usertol / s
+    end
     return F.tol
 end
 
@@ -399,6 +435,8 @@ function _compact_singletons!(F::SupernodalQRFactor{Tv}) where {Tv}
         for p in sym.brp[i]:(sym.brp[i + 1] - 1)
             cp = sym.bcol[p]
             v = nzA[sym.bpos[p]]
+            s = F.scale
+            isone(s) || (v /= s)
             if cp == -l
                 F.spiv[l] = v
             elseif cp != 0
@@ -415,13 +453,23 @@ end
 # (the singleton set is fixed by the analysis; new values can invalidate it).
 function _singletons_ok(F::SupernodalQRFactor)
     nzA = nonzeros(F.A)
+    s = F.scale
     @inbounds for p in F.sym.spos
-        abs(nzA[p]) > F.tol || return false
+        a = abs(nzA[p])
+        isone(s) || (a /= s)
+        a > F.tol || return false
     end
     return true
 end
 
-function _factor_core!(F::SupernodalQRFactor{Tv}) where {Tv}
+function _factor_core!(F::SupernodalQRFactor{Tv, Tr}) where {Tv, Tr}
+    F.scale, F.finite = _matrix_scale(F.A)
+    if !F.finite
+        F.rank = 0
+        F.tol = Tr(NaN)
+        F.aux = nothing
+        return F
+    end
     _set_tol!(F)
     sym = F.sym
     ns = length(sym.sstart) - 1
@@ -440,12 +488,9 @@ function _factor_core!(F::SupernodalQRFactor{Tv}) where {Tv}
     end
     _find_dead!(F)
     _pack_R!(F)
-    F.Kfac = sym.transposed ? _deficiency_system(F) : _empty_chol(Tv)
+    _build_minnorm_aux!(F)
     return F
 end
-
-_empty_chol(::Type{Tv}) where {Tv} =
-    LinearAlgebra.Cholesky(Matrix{Tv}(undef, 0, 0), 'U', LinearAlgebra.BlasInt(0))
 
 # Pack the R rows of every front that touches a dead column (see `Rp`).
 function _pack_R!(F::SupernodalQRFactor{Tv}) where {Tv}

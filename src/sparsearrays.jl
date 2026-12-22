@@ -1119,6 +1119,9 @@ function LinearSolve.init_cacheval(
         maxiters::Int, abstol, reltol,
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     )
+    if A isa AbstractMatrix && !(A isa LinearSolve.GPUArraysCore.AnyGPUArray)
+        return _snqr_empty_factor(A)
+    end
     return nothing
 end
 
@@ -1182,6 +1185,13 @@ end
 _snqr_csc(A::SparseArrays.AbstractSparseMatrixCSC) =
     SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
 _snqr_csc(A::AbstractMatrix) = SparseMatrixCSC(A)
+
+function _snqr_empty_factor(A::AbstractMatrix)
+    As = _snqr_csc(A)
+    T = eltype(As)
+    Ti = eltype(getcolptr(As))
+    return SNQR.snqr(SparseMatrixCSC{T, Ti}(0, 0, [one(Ti)], Ti[], T[]))
+end
 
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalQRFactorization; kwargs...

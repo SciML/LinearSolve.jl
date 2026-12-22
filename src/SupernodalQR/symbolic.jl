@@ -66,7 +66,8 @@ end
 # the positions of the pivots in nonzeros(A), in discovery order — with rows
 # and columns in that order the singleton block is upper triangular.
 function _singletons(
-        A::SparseMatrixCSC, tp::Vector{Int}, tcol::Vector{Int}, tol::Real
+        A::SparseMatrixCSC, tp::Vector{Int}, tcol::Vector{Int}, tol::Real,
+        scale::Real = one(tol)
     )
     m, n = size(A)
     Ap = getcolptr(A)
@@ -95,7 +96,9 @@ function _singletons(
                 break
             end
         end
-        abs(Ax[pj]) > tol || continue
+        a = abs(Ax[pj])
+        isone(scale) || (a /= scale)
+        a > tol || continue
         i = Ai[pj]
         push!(srow, i)
         push!(scol, j)
@@ -584,28 +587,35 @@ end
 # The column norms are accumulated scaled by each column's largest magnitude
 # (as LAPACK's nrm2), so squaring huge or tiny entries cannot overflow or
 # underflow the tolerance of a well-scaled matrix.
-function _default_tol(A::SparseMatrixCSC{Tv}, transposed::Bool) where {Tv}
+function _default_tol(
+        A::SparseMatrixCSC{Tv}, transposed::Bool; scale::Real = one(real(float(Tv)))
+    ) where {Tv}
     Tr = real(float(Tv))
     mA, nA = size(A)
     nc = transposed ? mA : nA
-    scale = zeros(Tr, nc)
+    colscale = zeros(Tr, nc)
     ssq = zeros(Tr, nc)
     Ai = rowvals(A)
     Ax = nonzeros(A)
     Ap = getcolptr(A)
+    s = Tr(scale)
     @inbounds for j in 1:nA, p in Ap[j]:(Ap[j + 1] - 1)
         c = transposed ? Ai[p] : j
-        scale[c] = max(scale[c], Tr(abs(Ax[p])))
+        v = Ax[p]
+        isone(s) || (v /= s)
+        colscale[c] = max(colscale[c], Tr(abs(v)))
     end
     @inbounds for j in 1:nA, p in Ap[j]:(Ap[j + 1] - 1)
         c = transposed ? Ai[p] : j
-        sc = scale[c]
+        sc = colscale[c]
         (iszero(sc) || !isfinite(sc)) && continue
-        ssq[c] += abs2(Ax[p] / sc)
+        v = Ax[p]
+        isone(s) || (v /= s)
+        ssq[c] += abs2(v / sc)
     end
     mx = zero(Tr)
     @inbounds for c in 1:nc
-        mx = max(mx, isfinite(scale[c]) ? scale[c] * sqrt(ssq[c]) : scale[c])
+        mx = max(mx, isfinite(colscale[c]) ? colscale[c] * sqrt(ssq[c]) : colscale[c])
     end
     return 20 * (mA + nA) * eps(Tr) * mx
 end
@@ -644,8 +654,17 @@ function snqr_symbolic(
     end
     # 1. singletons
     srow, scol, spos = if singletons && !transposed
-        t = tol === nothing ? _default_tol(A, false) : tol
-        _singletons(A, tp, tcol, t)
+        ascale, finite = _matrix_scale(A)
+        t = if !finite
+            zero(real(float(eltype(A))))
+        elseif tol === nothing
+            _default_tol(A, false; scale = ascale)
+        elseif tol < 0
+            tol
+        else
+            tol / ascale
+        end
+        _singletons(A, tp, tcol, t, ascale)
     else
         Int[], Int[], Int[]
     end

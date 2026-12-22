@@ -70,12 +70,13 @@ function snqr(
     F = SupernodalQRFactor{Tv, Tr, Ti}(
         sym, A, fronts, taus, hcol, vend, frows, zeros(Int, ns), zeros(Int, ns),
         0, zero(Tr), usertol, tol === nothing, zeros(Int, sym.nmf),
-        Int[], zeros(Int, sym.nmf), _empty_chol(Tv),
+        Int[], zeros(Int, sym.nmf), nothing, one(Tr), true,
         Matrix{Tv}[], Vector{Int}[],
         Int[], Int[], Tv[], Tv[], Int[], Int[], Int[],
         Matrix{Tv}(undef, sym.m, 1), Matrix{Tv}(undef, sym.nmf, 1),
-        Matrix{Tv}(undef, sym.nmf, 1), Matrix{Tv}(undef, maxmf, 1),
-        Matrix{Tv}(undef, sym.maxnp, 1), Matrix{Tv}(undef, sym.maxnu, 1), maxmf
+        Matrix{Tv}(undef, maxmf, 1),
+        Matrix{Tv}(undef, sym.maxnp, 1), Matrix{Tv}(undef, sym.maxnu, 1), maxmf,
+        nothing
     )
     return _factor_core!(F)
 end
@@ -94,6 +95,8 @@ function snqr!(F::SupernodalQRFactor{Tv}, A::SparseMatrixCSC{Tv}) where {Tv}
         throw(ArgumentError("snqr! requires the same sparsity pattern as the analyzed matrix"))
     end
     F.A = A
+    F.scale, F.finite = _matrix_scale(A)
+    F.finite || return _factor_core!(F)
     _set_tol!(F)
     if !_singletons_ok(F)
         sym = F.sym

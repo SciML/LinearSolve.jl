@@ -24,7 +24,7 @@
 module SupernodalQR
 
 using SparseArrays: SparseMatrixCSC, sparse, getcolptr, rowvals, nonzeros, nnz
-using LinearAlgebra: LinearAlgebra, I, UpperTriangular, ldiv!, lmul!, mul!, norm, LAPACK
+using LinearAlgebra: LinearAlgebra, UpperTriangular, ldiv!, lmul!, mul!, norm, LAPACK
 using ..SupernodalLU: AMD, etree_sym, postorder_tree,
     _children_csr, permute_pattern, fundamental_supernodes
 

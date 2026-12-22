@@ -63,7 +63,7 @@ function chain_plan(A::SparseMatrixCSC{Float64})
             p, links = layout
             q = w - p
             # Wide, weakly linked cells are usually cheaper with sparse LU.
-            q > 3 && links < 2q * (m - 1) && return nothing
+            q > 3 && links < 2q * (m - 1) && continue
             return _chain_plan(A, m, w, byfield, Val(q))
         end
     end
@@ -94,8 +94,9 @@ function _chain_plan(A, m, w, byfield, ::Val{Q}) where {Q}
     )
 end
 
-chain_pattern_matches(F::BlockTridiagonalFactor, A) =
-    F.colptr == getcolptr(A) && F.rowval == rowvals(A)
+# Full-cell pivoting is a numeric fallback. Retry local elimination on updates.
+chain_pattern_matches(F::BlockTridiagonalFactor, cols, rows) =
+    !isempty(F.dinv) && F.colptr == cols && F.rowval == rows
 
 @inline function _entry(F, values, i, band, r, c, w)
     k = @inbounds F.slots[r + w * (c - 1), band, i]

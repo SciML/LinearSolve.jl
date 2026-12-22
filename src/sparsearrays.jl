@@ -974,16 +974,28 @@ function _snlu_try_chain!(cache, alg, A, F)
         if chain === nothing && alg.reuse_symbolic && !pattern_changed(F, A)
             return :stock
         end
-        if chain === nothing || !alg.reuse_symbolic || !SNLU.chain_pattern_matches(chain, A)
+        if chain === nothing || !alg.reuse_symbolic || !SNLU.chain_pattern_matches(chain, getcolptr(A), rowvals(A))
             chain = SNLU.chain_plan(A)
             F.chain = chain
         end
         chain === nothing && return :fallback
-        chain.active = try
-            SNLU.chain_refactor!(chain, nonzeros(A))
+        try
+            chain.active = SNLU.chain_refactor!(chain, nonzeros(A))
+            if !chain.active && alg.matching === false
+                # A coupled equation may supply a missing local pivot.
+                m = size(chain.dinv, 2)
+                w = size(A, 1) ÷ m
+                if w <= 8
+                    full = SNLU._chain_plan(A, m, w, chain.step == 1, Val(w))
+                    if SNLU.chain_refactor!(full, nonzeros(A))
+                        full.active = true
+                        F.chain = chain = full
+                    end
+                end
+            end
         catch error
             error isa LinearAlgebra.SingularException || rethrow()
-            false
+            chain.active = false
         end
         chain.active || return :fallback
     end
@@ -1041,7 +1053,7 @@ function SciMLBase.solve!(
             fact = SNLU.snlu!(cacheval, As)
             # Old matching scales can perturb a new pivot even when this RHS
             # is zero on that row. Refresh once before solving any RHS.
-            reused = !fact.matched || iszero(SNLU.nperturbed(fact))
+            reused = matching !== true || !fact.matched || iszero(SNLU.nperturbed(fact))
         end
         if !reused
             # `check = false`: static pivoting never aborts — numerically

@@ -185,7 +185,7 @@ end
         A[4, 10] = A[10, 4] = link
         for B in (A, A[perm, perm])
             cache = init(LinearProblem(B, B * ones(150)), alg)
-            for x in (ones(150), -ones(150), Float64.(diag(B) .< 1))
+            for x in (ones(150), -ones(150), Float64.(collect(diag(B)) .< 1))
                 cache.b = B * x
                 sol = solve!(cache)
                 @test sol.retcode == ReturnCode.Success
@@ -226,6 +226,80 @@ end
             @test sol.retcode == ReturnCode.Success
             @test sol.u ≈ expected
         end
+    end
+end
+
+@testset "SupernodalLU preserves automatic matching on ordinary updates" begin
+    for (n, alg) in ((20, SupernodalLUFactorization()), (1001, nothing))
+        a, b = ones(n), ones(n)
+        a[1:div(n, 10)] .= 1.0e-9
+        b[1:div(n, 10)] .= 0.02
+        a[1] = b[1] = 1.0e-10
+        b[end] = 0.19999
+        cache = init(LinearProblem(spdiagm(0 => a), copy(a)), alg)
+        for d in (a, b)
+            cache.A = spdiagm(0 => d)
+            cache.b = copy(d)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ ones(n)
+        end
+    end
+end
+
+@testset "SupernodalLU preserves matching across matrix updates" begin
+    n, k = 1001, 51
+    a, d = ones(n), ones(n)
+    a[1:k] .= 1.0e-9
+    d[1:k] .= 0.05
+    d[k + 1] = 0.1
+    A, B = spdiagm(0 => a), spdiagm(0 => d)
+    x = ones(n)
+    x[k + 1] = 0.0
+    cache = init(LinearProblem(A, copy(a)), nothing)
+    for (mat, expected) in ((A, ones(n)), (B, x), (A, ones(n)), (nothing, fill(-2.0, n)))
+        mat === nothing || (cache.A = mat)
+        cache.b = cache.A * expected
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
+    end
+end
+
+@testset "SupernodalLU tries later layouts after a sparse candidate" begin
+    d = vcat(fill(1.0e-9, 6), ones(114))
+    A = spdiagm(0 => d)
+    # Width five passes the adjacency check but has too few links.
+    v = [k + i for k in 0:30:90 for i in (4, 10, 12, 17, 22, 28)]
+    for (i, j) in zip(v, v[2:end])
+        A[i, j] = A[j, i] = 0.01 * min(d[i], d[j])
+    end
+    x = ones(120)
+    x[4:6] .= 0
+    x[10] = 0
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal)
+    cache = init(LinearProblem(A, A * x), alg)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ x
+    F = cache.cacheval.chain
+    @test F !== nothing && F.active && length(F.inverse) == 20
+end
+
+@testset "SupernodalLU pivots within a cell without matching" begin
+    s = 1.0e-9
+    A = spdiagm(0 => vcat(fill(s, 6), ones(6)))
+    A[1, 1] = 0
+    A[1, 4] = A[4, 1] = s
+    A[4, 10] = A[10, 4] = 0.1s
+    alg = SupernodalLUFactorization(; ordering = :block_tridiagonal, matching = false)
+    cache = init(LinearProblem(A, A * ones(12)), alg)
+    for x in (ones(12), -ones(12))
+        cache.b = A * x
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test cache.cacheval.chain.active
     end
 end
 

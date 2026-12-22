@@ -2324,18 +2324,23 @@ RecursiveFactorization/TriangularSolve automatically.
     error after each solve, refining once when needed. Unsuitable layouts, rejected
     block pivots, and failed residual checks use ordinary supernodal LU with
     AMD ordering for detected field-major chains and natural ordering otherwise.
-    On numeric fallback, `matching = :auto` requests matching and scaling.
+    If matching is disabled, cells of up to eight variables can use a full
+    block pivot when local elimination fails. On numeric fallback to ordinary
+    LU, `matching = :auto` requests matching and scaling.
     If fallback perturbs pivots, each row must also pass a residual check.
     The next matrix update can retry the same plan. This mode uses the full stored
-    pattern when using `NonstructuralZeros.None`.
+    pattern when using `NonstructuralZeros.None`. For a fixed wide cell-major
+    matrix with many right-hand sides, also benchmark `ordering = :natural`.
+    Block elimination checks the residual on every solve.
     For nearly singular systems a small backward error can still leave
     individual solution components with the wrong sign.
     Explicit matching, threading, a custom dense solver, or non-vector right-hand
     sides select the ordinary supernodal path.
   - `matching`: maximum-weight matching + scaling preprocessing, `:auto`
     (default — enabled when the diagonal is structurally weak), `true`, or
-    `false`. If a numeric update with reused matching perturbs pivots, the
-    solver repeats the analysis once with the current matrix values.
+    `false`. For explicit matching or automatic matching on block fallback,
+    a numerical update that perturbs pivots with reused matching triggers
+    one fresh analysis with the current matrix values.
   - `eps_pivot`: static pivoting perturbation threshold (relative to
     `‖A‖`). Defaults to `1e-8`.
   - `threaded`: opt-in supernodal-elimination-tree parallel factorization

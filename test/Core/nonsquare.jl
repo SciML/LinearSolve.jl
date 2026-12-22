@@ -124,36 +124,53 @@ end
     @test solve!(cache).u ≈ A2 \ b
 end
 
-# A real normal matrix is passed to `bunchkaufman` as `Symmetric`, the method that array
-# backends overload
-struct BackendMatrix <: AbstractMatrix{Float64}
-    data::Matrix{Float64}
+# A symmetric normal matrix, which includes every real one, is passed to `bunchkaufman` as
+# `Symmetric`, the method that array backends overload
+struct BackendMatrix{T} <: AbstractMatrix{T}
+    data::Matrix{T}
 end
 Base.size(A::BackendMatrix) = size(A.data)
 Base.getindex(A::BackendMatrix, i::Int, j::Int) = A.data[i, j]
 Base.setindex!(A::BackendMatrix, v, i::Int, j::Int) = setindex!(A.data, v, i, j)
-function Base.similar(::BackendMatrix, ::Type{Float64}, dims::Dims{2})
-    return BackendMatrix(Matrix{Float64}(undef, dims))
+function Base.similar(::BackendMatrix, ::Type{T}, dims::Dims{2}) where {T}
+    return BackendMatrix(Matrix{T}(undef, dims))
 end
-function Base.:*(L::Adjoint{Float64, BackendMatrix}, R::BackendMatrix)
+function Base.:*(L::Adjoint{T, BackendMatrix{T}}, R::BackendMatrix{T}) where {T}
     return BackendMatrix(parent(L).data' * R.data)
 end
 function LinearAlgebra.bunchkaufman(A::BackendMatrix, rook::Bool = false; check::Bool = true)
     return bunchkaufman(A.data, rook; check)
 end
 function LinearAlgebra.bunchkaufman(
-        A::Symmetric{Float64, BackendMatrix}, rook::Bool = false; check::Bool = true
-    )
+        A::Symmetric{T, BackendMatrix{T}}, rook::Bool = false; check::Bool = true
+    ) where {T}
     return bunchkaufman(Symmetric(parent(A).data, Symbol(A.uplo)), rook; check)
 end
 
-@testset "NormalBunchKaufmanFactorization array backend, rook = $rook" for rook in (false, true)
-    A = BackendMatrix([4.0 1.0; 1.0 3.0])
-    cache = init(LinearProblem(A, [2.0, -5.0]), NormalBunchKaufmanFactorization(; rook))
+# The common phase of the complex `A` cancels in the normal matrix, which is then real
+@testset "NormalBunchKaufmanFactorization array backend $T, rook = $rook" for (T, phase) in (
+            (Float64, 1.0), (ComplexF64, 1.0 + 1.0im),
+        ), rook in (false, true)
+
+    A = BackendMatrix(phase * [4.0 1.0; 1.0 3.0])
+    cache = init(LinearProblem(A, phase * [2.0, -5.0]), NormalBunchKaufmanFactorization(; rook))
     sol = solve!(cache)
     @test sol.retcode == ReturnCode.Success
     @test sol.u ≈ [1.0, -2.0]
     @test cache.cacheval.rook == rook
+end
+
+@testset "NormalBunchKaufmanFactorization $wrapper $T" for wrapper in (adjoint, transpose),
+        T in (Float64, ComplexF64, ComplexF32)
+
+    rng = MersenneTwister(123)
+    A1 = rand(rng, T, 4, 16) + Matrix{T}(4I, 4, 16)
+    A2 = rand(rng, T, 4, 16) + Matrix{T}(4I, 4, 16)
+    b = rand(rng, T, 16)
+    cache = init(LinearProblem(wrapper(A1), b), NormalBunchKaufmanFactorization())
+    @test solve!(cache).u ≈ Matrix(wrapper(A1)) \ b
+    cache.A = wrapper(A2)
+    @test solve!(cache).u ≈ Matrix(wrapper(A2)) \ b
 end
 
 # Underdetermined

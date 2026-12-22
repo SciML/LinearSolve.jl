@@ -2341,8 +2341,9 @@ end
     NormalBunchKaufmanFactorization(; rook = false)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Bunch-Kaufman factorization of `Symmetric(A' * A)` for real element types and
-`Hermitian(A' * A)` otherwise. Can be much faster than LU factorization, but squares the condition number of `A` and thus should only be
+Bunch-Kaufman factorization of `Symmetric(A' * A)` if the normal matrix is symmetric, as
+it is for every real `A`, and of `Hermitian(A' * A)` otherwise. Can be much faster than LU
+factorization, but squares the condition number of `A` and thus should only be
 applied to well-conditioned matrices.
 
 ## Keyword Arguments
@@ -2366,9 +2367,12 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     A_ = convert(AbstractMatrix, A)
-    # `bunchkaufman_instance` factorizes a non-square view itself, and on Julia 1.10 LAPACK
+    # `bunchkaufman_instance` factorizes a non-square view or adjoint itself, and on Julia 1.10 LAPACK
     # rejects its empty complex matrix unless it is wrapped in `Symmetric`
-    if A_ isa Union{Matrix{<:BLASELTYPES}, SubArray{<:BLASELTYPES, 2, <:Matrix}}
+    if A_ isa Union{
+            Matrix{<:BLASELTYPES}, SubArray{<:BLASELTYPES, 2, <:Matrix},
+            Adjoint{<:BLASELTYPES, <:Matrix}, Transpose{<:BLASELTYPES, <:Matrix},
+        }
         return bunchkaufman(Symmetric(similar(A_, 0, 0)); check = false)
     end
     return ArrayInterface.bunchkaufman_instance(A_)
@@ -2382,8 +2386,10 @@ function SciMLBase.solve!(
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         AᴴA = (A)' * A
-        # Array backends overload the `Symmetric` method for real matrices
-        fact = bunchkaufman(eltype(AᴴA) <: Real ? Symmetric(AᴴA) : Hermitian(AᴴA), alg.rook)
+        # Array backends overload the `Symmetric` method. The `eltype` test comes first so
+        # that real matrices are never indexed
+        S = eltype(AᴴA) <: Real || issymmetric(AᴴA) ? Symmetric(AᴴA) : Hermitian(AᴴA)
+        fact = bunchkaufman(S, alg.rook)
         cache.cacheval = fact
         cache.isfresh = false
     end

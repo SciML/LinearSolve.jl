@@ -36,7 +36,7 @@ prob = LinearProblem(A, b)
 sol = solve(prob, OpenBLASLUFactorization())
 ```
 """
-struct OpenBLASLUFactorization <: AbstractFactorization
+struct OpenBLASLUFactorization <: AbstractDenseFactorization
     residualsafety::Bool
 end
 
@@ -424,8 +424,10 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            singular = info_value > 0 && _matrix_allfinite(A_work)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false
@@ -462,7 +464,7 @@ end
 default_alias_A(::OpenBLAS32MixedLUFactorization, ::Any, ::Any) = false
 default_alias_b(::OpenBLAS32MixedLUFactorization, ::Any, ::Any) = false
 
-const PREALLOCATED_OPENBLAS32_LU = begin
+const PREALLOCATED_OPENBLAS32_LU = let
     A = rand(Float32, 0, 0)
     luinst = ArrayInterface.lu_instance(A), Ref{BlasInt}()
 end
@@ -504,8 +506,10 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            singular = info_value > 0 && eltype(A) === T32 && _matrix_allfinite(A_32)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false

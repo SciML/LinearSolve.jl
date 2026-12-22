@@ -35,11 +35,6 @@ end
 @from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, Nothing} true ReverseMode
 
 # rrules for solve!
-# NOTE - Avoid Mooncake.prepare_gradient_cache, only use Mooncake.prepare_pullback_cache (and therefore Mooncake.value_and_pullback!!)
-# calling Mooncake.prepare_gradient_cache for functions with solve! will activate unsupported Adjoint case exception for below rrules
-# This is because in Mooncake.prepare_gradient_cache we reset stacks + state by passing in zero gradient in the reverse pass once.
-# However, if one has a valid cache then they can directly use Mooncake.value_and_gradient!!.
-
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, Nothing, Vararg}
 
@@ -60,7 +55,6 @@ function Mooncake.rrule!!(
 
     cache = primal(_cache)
     alg = primal(_alg)
-    _args = map(primal, args)
 
     (; A, b, sensealg) = cache
     A_orig = copy(A)
@@ -85,17 +79,37 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
-    cache.A = A_orig
+    # The route this solve took: a later solve on the same matrix can fall back to QR
+    # after this one used LU, and the pullback must still use this solve's LU.
+    fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
+        cache.cacheval.fell_back_to_qr && !cache.isfresh
+    # The matrix a dense QR fallback solved: a later solve overwrites the cache's backup of
+    # it, and `cache.A` can hold QR factors.
+    A_fwd = sensealg.linsolve === missing && fell_back &&
+        !LinearSolve._used_sparse_qr_fallback(cache.alg) ? copy(cache.cacheval.A_backup) : nothing
+    # Keep the forward solution for the pullback, so it need not re-factorise and
+    # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
+    u_fwd = copy(sol.x.u)
+    setfield!(cache, :A, convert(typeof(cache.A), A_orig))
     cache.b = b_orig
 
     function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
-        alg = cache.alg
-        cachenew = init(LinearProblem(cache.A, cache.b), alg, _args...; kwargs...)
-        new_sol = solve!(cachenew)
         ∂u = sol.dx.data.u
+        # Only a direct read of `cache.u` puts a cotangent on it; `sol.u` has its own.
+        if !iszero(fdata(_cache.dx).fields.u)
+            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
+        end
+        if iszero(∂u)
+            return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
+        end
 
-        if sensealg.linsolve === missing
+        if sensealg.linsolve === missing && A_fwd !== nothing
+            λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
+        elseif sensealg.linsolve === missing &&
+                LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
+            λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
+        elseif sensealg.linsolve === missing
             # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
             # above when the factorization may have overwritten `cache.A`.
             λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
@@ -103,24 +117,19 @@ function Mooncake.rrule!!(
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr
             )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
+            invprob = LinearProblem(LinearSolve._adjoint_operand(sensealg.linsolve, A_), ∂u)
             λ = solve(
                 invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
                 Pl = adj_Pl, Pr = adj_Pr
             ).u
         end
 
-        tu = adjoint(new_sol.u)
+        tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
         ∂b = λ
 
-        if (iszero(∂b) || iszero(∂A)) && !iszero(tu)
-            error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
-        end
-
         fdata(_cache.dx).fields.A .+= ∂A
         fdata(_cache.dx).fields.b .+= ∂b
-        fdata(_cache.dx).fields.u .+= ∂u
 
         # rdata for cache is a struct with NoRdata field values
         return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)

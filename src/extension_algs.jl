@@ -618,6 +618,7 @@ struct FastLUFactorization <: AbstractDenseFactorization end
 
 """
     FastQRFactorization()
+    FastQRFactorization(ColumnNorm())
     FastQRFactorization(pivot, blocksize)
 
 A high-performance QR factorization using the FastLapackInterface.jl package.
@@ -656,7 +657,7 @@ using FastLapackInterface, LinearAlgebra
 # QR without pivoting, block size 36
 alg1 = FastQRFactorization()
 # QR with column pivoting
-alg2 = FastQRFactorization(ColumnNorm(), 36)
+alg2 = FastQRFactorization(ColumnNorm())
 # Custom block size
 alg3 = FastQRFactorization(NoPivot(), 64)
 ```
@@ -669,6 +670,8 @@ end
 # is 36 or 16 better here? LinearAlgebra and FastLapackInterface use 36,
 # but QRFactorization uses 16.
 FastQRFactorization() = FastQRFactorization(NoPivot(), 36)
+# Column pivoting does not use the block size.
+FastQRFactorization(pivot::ColumnNorm) = FastQRFactorization(pivot, 0)
 
 """
 ```julia
@@ -696,8 +699,8 @@ refactorization.
   - `nprocs`: number of threads, passed to `Pardiso.set_nprocs!`. Defaults to `nothing`
     (Pardiso's default).
   - `matrix_type`: Pardiso matrix type (`Pardiso.MatrixType` or its integer code),
-    overriding the automatic choice of `Pardiso.REAL_NONSYM` for real and
-    `Pardiso.COMPLEX_NONSYM` for complex element types. Defaults to `nothing`.
+    overriding the automatic choice from the matrix values described in `PardisoJL`.
+    Defaults to `nothing`.
   - `cache_analysis`: when `true`, disables Pardiso's scaling and matching defaults
     (`iparm[11] = iparm[13] = 0`), runs the analysis phase once at `init`, and reuses it
     for all further factorizations with this solver. Defaults to `false`.
@@ -742,8 +745,8 @@ Square sparse systems (`SparseMatrixCSC`, real or complex) are supported.
   - `nprocs`: number of threads, passed to `Pardiso.set_nprocs!`. Defaults to `nothing`
     (Pardiso's default).
   - `matrix_type`: Pardiso matrix type (`Pardiso.MatrixType` or its integer code),
-    overriding the automatic choice of `Pardiso.REAL_NONSYM` for real and
-    `Pardiso.COMPLEX_NONSYM` for complex element types. Defaults to `nothing`.
+    overriding the automatic choice from the matrix values described in `PardisoJL`.
+    Defaults to `nothing`.
   - `cache_analysis`: when `true`, disables Pardiso's scaling and matching defaults
     (`iparm[11] = iparm[13] = 0`), runs the analysis phase once at `init`, and reuses it
     for all further factorizations with this solver. Defaults to `false`.
@@ -785,8 +788,8 @@ likely to converge without a refactorization.
   - `nprocs`: number of threads. Defaults to `nothing` (Pardiso's default). The
     extension currently applies this only for the MKL vendor, so it has no effect here.
   - `matrix_type`: Pardiso matrix type (`Pardiso.MatrixType` or its integer code),
-    overriding the automatic choice of `Pardiso.REAL_NONSYM` for real and
-    `Pardiso.COMPLEX_NONSYM` for complex element types. Defaults to `nothing`.
+    overriding the automatic choice from the matrix values described in `PardisoJL`.
+    Defaults to `nothing`.
   - `cache_analysis`: when `true`, disables Pardiso's scaling and matching defaults
     (`iparm[11] = iparm[13] = 0`), runs the analysis phase once at `init`, and reuses it
     for all further factorizations with this solver. Defaults to `false`.
@@ -833,8 +836,8 @@ are supported.
   - `nprocs`: number of threads. Defaults to `nothing` (Pardiso's default). The
     extension currently applies this only for the MKL vendor, so it has no effect here.
   - `matrix_type`: Pardiso matrix type (`Pardiso.MatrixType` or its integer code),
-    overriding the automatic choice of `Pardiso.REAL_NONSYM` for real and
-    `Pardiso.COMPLEX_NONSYM` for complex element types. Defaults to `nothing`.
+    overriding the automatic choice from the matrix values described in `PardisoJL`.
+    Defaults to `nothing`.
   - `cache_analysis`: when `true`, disables Pardiso's scaling and matching defaults
     (`iparm[11] = iparm[13] = 0`), runs the analysis phase once at `init`, and reuses it
     for all further factorizations with this solver. Defaults to `false`.
@@ -890,9 +893,12 @@ Pardiso's default (direct) solver is used.
   - `nprocs`: number of threads, passed to `Pardiso.set_nprocs!`. Defaults to `nothing`
     (Pardiso's default). The extension currently applies this only for `vendor = :MKL`.
   - `matrix_type`: Pardiso matrix type (`Pardiso.MatrixType` or its integer code),
-    passed to `Pardiso.set_matrixtype!`. Defaults to `nothing`, which selects
-    `Pardiso.REAL_NONSYM` for real and `Pardiso.COMPLEX_NONSYM` for complex element
-    types.
+    passed to `Pardiso.set_matrixtype!`. Defaults to `nothing`, which selects a type
+    from the matrix values: symmetric / Hermitian inputs use the corresponding
+    indefinite Pardiso type (`Pardiso.COMPLEX_SYM` for complex symmetric), with
+    triangular storage via `Pardiso.get_matrix`; all other inputs, including those
+    with only a symmetric sparsity pattern, use `Pardiso.REAL_NONSYM` /
+    `Pardiso.COMPLEX_NONSYM`. The automatic choice is refreshed when `cache.A` changes.
   - `cache_analysis`: when `true`, disables Pardiso's scaling and matching defaults
     (`iparm[11] = iparm[13] = 0`), runs the analysis phase once at `init`, and reuses it
     for every later factorization, so only the numerical factorization is repeated when
@@ -1521,7 +1527,7 @@ sol = solve(LinearProblem(A, b), BLISLUFactorization())
 `LinearSolveAutotune` can also select BLIS for the default algorithm on hardware where it
 benchmarks fastest, in which case `solve(prob)` uses it without naming it explicitly.
 """
-struct BLISLUFactorization <: AbstractFactorization
+struct BLISLUFactorization <: AbstractDenseFactorization
     residualsafety::Bool
     function BLISLUFactorization(; throwerror = true, residualsafety::Bool = false)
         ext = Base.get_extension(@__MODULE__, :LinearSolveBLISExt)
@@ -1985,7 +1991,10 @@ sides.
     left as `0`, a near-square grid is chosen automatically from the
     communicator size.
   - `options`: either `nothing`, a `NamedTuple` of `SuperLUDIST.Options` field
-    updates, or a prebuilt `SuperLUDIST.Options` object.
+    updates, or a prebuilt `SuperLUDIST.Options` object. Option values must be
+    representable in the field types of the selected SuperLU_DIST backend. The
+    solver uses `Int32` indices when the matrix dimensions and `nnz(A) + 1` fit
+    in `Int32`, and `Int64` indices otherwise.
   - `threads`: optional OpenMP thread count passed through
     `SuperLUDIST.superlu_set_num_threads`.
 

@@ -32,6 +32,33 @@ end
     end
 end
 
+@testset "update_gamma! skips the reshift when γ is unchanged" begin
+    # Regression for the hot path: `update_gamma!` used to re-form `σI + τH` on every call,
+    # even when γ (and so σ, τ) had not moved. Repeating a γ must still solve correctly, and
+    # a later γ change must still be picked up.
+    n = 50
+    J = randn(MersenneTwister(50), n, n)
+    b = randn(MersenneTwister(51), n)
+    cache = init(LinearProblem(wop(J, 0.3), b), LHLFactorization())
+    solve!(cache)
+    for γ in (0.3, 0.3, 0.9, 0.9, 0.9, 0.05, 0.05)
+        update_gamma!(cache, γ)
+        u = copy(solve!(cache).u)
+        @test u ≈ dense(J, γ) \ b rtol = 1.0e-9
+        @test u ≈ solve(LinearProblem(wop(J, γ), b), LHLFactorization()).u rtol = 1.0e-9
+    end
+
+    Js = sparse([1, 2, 2, 3, 1], [1, 2, 3, 3, 3], [1.5, 2.0, 0.7, 1.1, 0.3], 3, 3)
+    bs = randn(MersenneTwister(52), 3)
+    scache = init(LinearProblem(wop(Js, 0.4; u = zeros(3)), bs), LHLFactorization())
+    solve!(scache)
+    for γ in (0.4, 0.4, 1.2, 1.2, 0.02)
+        update_gamma!(scache, γ)
+        u = copy(solve!(scache).u)
+        @test u ≈ dense(Js, γ) \ bs rtol = 1.0e-9
+    end
+end
+
 @testset "mark_jacobian_updated! forces a new reduction" begin
     n = 50
     J = randn(MersenneTwister(7), n, n)
@@ -126,8 +153,11 @@ end
     J = randn(MersenneTwister(15), n, n)
     b = randn(MersenneTwister(16), n)
     # A general mass matrix would need a Hessenberg–triangular reduction of the pencil.
-    Wm = WOperator{true}(Diagonal(collect(1.0:n)), 0.1, J, zeros(n))
-    @test_throws ArgumentError solve(LinearProblem(Wm, b), LHLFactorization())
+    Wm = WOperator{true}(Tridiagonal(ones(n - 1), ones(n), ones(n - 1)), 0.1, J, zeros(n))
+    @test_throws "scalar multiple of I or a Diagonal" solve(LinearProblem(Wm, b), LHLFactorization())
+    @test @inferred LinearSolve.supports_diagonal_mass_matrix(LHLFactorization())
+    @test !(@inferred LinearSolve.supports_diagonal_mass_matrix(LUFactorization()))
+    @test !(@inferred LinearSolve.supports_diagonal_mass_matrix(KrylovJL_GMRES()))
     @test_throws ArgumentError update_gamma!(
         init(LinearProblem(rand(3, 3), rand(3)), LHLFactorization()), 0.1
     )
@@ -476,4 +506,653 @@ end
     Wc = WOperator{true}(I, γc, Js, zeros(ComplexF64, ns))
     bc = randn(MersenneTwister(7), ComplexF64, ns)
     @test solve(LinearProblem(Wc, bc), LHLFactorization()).u ≈ (Js - I / γc) \ bc rtol = 1.0e-8
+end
+
+@testset "sparse WOperator update step is allocation-free" begin
+    m = 20
+    Tm = spdiagm(-1 => -ones(m - 1), 0 => 4ones(m), 1 => -ones(m - 1))
+    Sm = spdiagm(-1 => -ones(m - 1), 1 => -ones(m - 1))
+    Js = kron(sparse(I, m, m), Tm) + kron(Sm, sparse(I, m, m))
+    n = size(Js, 1)
+    b = randn(MersenneTwister(5), n)
+    W = wop(Js, 0.1; u = zeros(n))
+    cache = init(LinearProblem(W, b), LHLFactorization(; refine = 0))
+    solve!(cache)
+    ref = copy(cache.u)
+    for _ in 1:3
+        mark_jacobian_updated!(W)
+        solve!(cache)
+    end
+    @test copy(cache.u) == ref
+    # The update must add no allocations over a warmed plain re-solve: the
+    # `Union{Nothing,JT}` identity field boxes the immutable sparse matrix on
+    # an unconditional store. Relative bound because Julia 1.10's plain
+    # re-solve allocates 48 B of its own.
+    plain = @allocated solve!(cache)
+    mark_jacobian_updated!(W)
+    @test (@allocated solve!(cache)) == plain
+    @test copy(cache.u) == ref
+end
+
+@testset "diagonal mass and index-1 elimination" begin
+    rng = MersenneTwister(118)
+    n = 9
+    b = randn(rng, n)
+    J0 = randn(rng, n, n) - 7I
+    for J in (J0, sparse(J0)), refine in (0, 1)
+        M = Diagonal(collect(1.0:n))
+        W = WOperator{true}(M, 0.1, J, zeros(n))
+        cache = init(LinearProblem(W, b), LHLFactorization(; refine))
+        for idx in (Int[], [2, 5], [1, 3, 5], Int[])
+            M.diag .= 1:n
+            M.diag[idx] .= 0
+            @test solve!(cache).u ≈ (J - M / W.gamma) \ b
+            c = cache.cacheval
+            old = c.ws
+            schur = c.schur
+            @test (schur === nothing) == isempty(idx)
+            @test !jacobian_stale(W)
+            for γ in (0.03, -0.5, 0.4)
+                update_gamma!(cache, γ)
+                x = solve!(cache).u
+                @test x ≈ (J - M / γ) \ b rtol = 1.0e-10
+                @test old === c.ws && schur === c.schur
+                @test solve!(cache; adjoint = true).u ≈ (J - M / γ)' \ b rtol = 1.0e-10
+            end
+            J[1, 1] -= 0.2
+            mark_jacobian_updated!(W)
+            @test solve!(cache).u ≈ (J - M / W.gamma) \ b
+        end
+    end
+end
+
+@testset "singular algebraic block and recovery" begin
+    b = [1.0, -2.0]
+    for J in ([0.0 1.0; 1.0 0.0], sparse([0.0 1.0; 1.0 0.0]))
+        M = Diagonal([1.0, 0.0])
+        W = WOperator{true}(M, 1.0, J, zeros(2))
+        cache = init(LinearProblem(W, b), LHLFactorization(; refine = 0))
+        for pivot in (0.0, 1.0e-25, -2.0)
+            J[2, 2] = pivot
+            mark_jacobian_updated!(W)
+            for γ in (1.0, 0.3)
+                update_gamma!(cache, γ)
+                @test solve!(cache).u ≈ (J - M / γ) \ b
+                @test cache.cacheval.assembled == (pivot != -2.0)
+            end
+        end
+        fill!(M.diag, 2.0)
+        @test solve!(cache).u ≈ (J - M / W.gamma) \ b
+        fill!(M.diag, 0.0)
+        @test solve!(cache).u ≈ J \ b
+    end
+end
+
+@testset "complex diagonal shifts and interleaved algebraic rows" begin
+    J = [-4.0 1 1 2; 1 -3 2 1; 0 1 -4 1; 1 0 1 -5]
+    M = Diagonal([0.0, 1.0, 0.0, 2.0])
+    b = ComplexF64[1, 2im, 3, 4]
+    for A in (J, sparse(J))
+        W = WOperator{true}(M, 0.5 + 0.1im, A, zero(b))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+        update_gamma!(cache, -0.5im)
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+    end
+end
+
+@testset "singular differential shift" begin
+    J = [2.0 0.0; 0.0 -3.0]
+    W = WOperator{true}(Diagonal([2.0, 0.0]), 1.0, J, zeros(2))
+    cache = init(LinearProblem(W, ones(2)), LHLFactorization())
+    @test !LinearSolve.SciMLBase.successful_retcode(solve!(cache))
+    update_gamma!(cache, 0.1)
+    @test solve!(cache).u ≈ (J - W.mass_matrix / W.gamma) \ ones(2)
+end
+
+@testset "assembled fallback preserves complex shifts" begin
+    for A in ([0.0 1.0; 1.0 0.0], sparse([0.0 1.0; 1.0 0.0]))
+        M = Diagonal([1.0, 0.0])
+        b = ComplexF64[1, 2im]
+        W = WOperator{true}(M, 0.25im, A, zero(b))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+        update_gamma!(cache, 1.0im)
+        @test solve!(cache).u ≈ (A - M / W.gamma) \ b
+    end
+end
+
+struct LHLWrappedCSC{T, I} <: SparseArrays.AbstractSparseMatrixCSC{T, I}
+    data::SparseMatrixCSC{T, I}
+end
+
+Base.size(A::LHLWrappedCSC) = size(A.data)
+SparseArrays.getcolptr(A::LHLWrappedCSC) = SparseArrays.getcolptr(A.data)
+SparseArrays.rowvals(A::LHLWrappedCSC) = rowvals(A.data)
+SparseArrays.nonzeros(A::LHLWrappedCSC) = nonzeros(A.data)
+
+@testset "diagonal mass stability and multiple right-hand sides" begin
+    @testset "algebraic inverse growth with unit pivots" begin
+        n = 70
+        D = Matrix{Float64}(I, n, n)
+        U = diagm(0 => ones(n), 1 => fill(3.0, n - 1))
+        M = Diagonal([ones(n); zeros(n)])
+        b = randn(MersenneTwister(100), 2n)
+        J = [D D; D U]
+        for A in (J, sparse(J))
+            W = WOperator{true}(M, 1.0, A, zero(b))
+            c = init(LinearProblem(W, b), LHLFactorization())
+            for γ in (1.0, 0.9)
+                update_gamma!(c, γ)
+                x = solve!(c).u
+                @test c.cacheval.assembled
+                @test (J - M / γ) * x ≈ b
+                @test x ≈ (J - M / γ) \ b
+            end
+        end
+    end
+
+    J = [-4.0 1 0; 1 -3 1; 0 1 -5]
+    B = [1.0 4; 2 5; 3 6]
+    for A in (J, sparse(J), LHLWrappedCSC(sparse(J))), refine in (0, 1)
+        @testset "matrix right-hand sides, $(typeof(A)), refinement $refine" begin
+            for m in (0.0, 1.0)
+                M = Diagonal([2.0, m, 3])
+                W = WOperator{true}(M, 1.0, A, zeros(3))
+                c = init(LinearProblem(W, B), LHLFactorization(; refine))
+                for γ in (1.0, 0.25)
+                    update_gamma!(c, γ)
+                    @test solve!(c).u ≈ (J - M / γ) \ B
+                end
+            end
+        end
+    end
+end
+
+@testset "LHL resizes batches and preserves unread right-hand sides" begin
+    J = [-4.0 1 0; 1 -3 1; 0 2 -5]
+    M = Diagonal([2.0, 0, 3])
+    B = [1.0 4 7; 2 5 8; 3 6 9]
+    for A in (J, sparse(J)), refine in (0, 1)
+        W = WOperator{true}(M, 0.5, A, zeros(3))
+        alg = LHLFactorization(; refine)
+        c = init(LinearProblem(W, B[:, 1:2]), alg)
+        solve!(c)
+        for rhs in (B, B[:, 1:1])
+            c.b = rhs
+            @test solve!(c).u ≈ (J - 2M) \ rhs
+        end
+        for rhs in (B, B[:, 1:1])
+            c.b = rhs
+            y = solve!(c; adjoint = true).u
+            @test axes(y) == axes(rhs)
+            @test (J - 2M)' * y ≈ rhs
+        end
+        buf = reshape(collect(1.0:12.0), 3, 4)
+        rhs = view(buf, :, 1:2)
+        saved = copy(rhs)
+        prob = LinearProblem(W, rhs; u0 = view(buf, :, 2:3))
+        alias = SciMLBase.LinearAliasSpecifier(; alias_b = true)
+        @test (J - 2M) * solve!(init(prob, alg; alias)).u ≈ saved
+        for mass in (I, M)
+            op = WOperator{true}(mass, 0.5, A, zeros(3))
+            b = B[:, 1]
+            c = init(LinearProblem(op, b; u0 = b), alg; alias)
+            @test (J - 2mass) * solve!(c).u ≈ B[:, 1]
+        end
+    end
+end
+
+@testset "LHL mixed precision, promotion and reuse" begin
+    for A in (identity, sparse)
+        J = A(Float32[-4 1 0; 1 -3 1; 0 2 -5])
+        b = Float32[1, 2, 3]
+        M = Diagonal([0.1, 0.0, 0.3])
+        W = WOperator{true}(M, 0.25, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        ws = c.cacheval.ws
+        solve!(c)
+        plan = c.cacheval.schur
+        @test plan !== nothing
+        @test c.cacheval.ws === ws
+        for γ in (0.25, 0.125, 0.25)
+            update_gamma!(c, γ)
+            @test (J - M / γ) * solve!(c).u ≈ b rtol = 4eps(Float32)
+            @test c.cacheval.schur === plan
+        end
+        M.diag[1] = 0.2
+        @test (J - M / W.gamma) * solve!(c).u ≈ b rtol = 4eps(Float32)
+        @test c.cacheval.schur !== plan
+        for v in ([2.0^(-25), 2.0^(-24)], Float32[2, 3] .* eps(Float32))
+            δ = first(v)
+            D = Diagonal(one(δ) .+ v)
+            op = WOperator{true}(D, one(δ), A(Matrix{Float32}(I, 2, 2)), zeros(Float32, 2))
+            @test solve(LinearProblem(op, Float32.(v)), LHLFactorization()).u ≈ -ones(Float32, 2)
+        end
+    end
+end
+
+@testset "LHL promoted forward and adjoint shifts" begin
+    m = Float32[1, 2]
+    b = ones(2)
+    for form in (identity, sparse), refine in (0, 1), δ in (5.0e-9, 1.0e-8, 0.5), callback in (false, true)
+        J = form(diagm(Float64.(m) / 3 .+ δ))
+        W = WOperator{true}(Diagonal(m), 3.0f0, J, zero(b), callback ? J : nothing)
+        c = init(LinearProblem(W, b), LHLFactorization(; refine))
+        K = BigFloat.(Matrix(J)) - Diagonal(BigFloat.(m)) / 3
+        @test K * solve!(c).u ≈ b rtol = sqrt(eps(Float64))
+        @test K' * solve!(c; adjoint = true).u ≈ b rtol = sqrt(eps(Float64))
+    end
+end
+
+@testset "LHL preserves the state precision in scalar refinement" begin
+    b = fill(128.0, 32)
+    J = diagm(fill(Float16(512), 32))
+    W = WOperator{true}(I, 1 / 511, J, zero(b))
+    p = LinearProblem(W, b)
+    @test mul!(similar(b), W, b) == b
+    @test solve(p).u == b
+    @test solve(p, LHLFactorization()).u == b
+end
+
+mutable struct LHLOutput32
+    calls::Int
+end
+
+function LinearAlgebra.mul!(r::Vector{Float32}, op::LHLOutput32, x::AbstractVector)
+    op.calls += 1
+    @. r = -2 * x
+    return r
+end
+
+@testset "LHL callbacks use the operator's destination type" begin
+    J = diagm(fill(-2.0f0, 32))
+    for M in (I, UInt8(0) * I, UInt8(1) * I, Diagonal(repeat([1.0, 2.0], 16)))
+        b = M isa Diagonal ? ones(Float32, 32) : ones(32)
+        K = Float64.(J) - 2.0 * M
+        for alg in (nothing, LHLFactorization(), LHLFactorization(; refine = 0))
+            M isa Diagonal && alg === nothing && continue
+            op = LHLOutput32(0)
+            W = WOperator{true}(M, 0.5, J, zeros(Float32, 32), op)
+            p = LinearProblem(W, b)
+            c = alg === nothing ? init(p) : init(p, alg)
+            s = solve!(c)
+            @test SciMLBase.successful_retcode(s)
+            @test K * s.u ≈ b rtol = 4eps(Float32)
+            @test op.calls == (M isa Diagonal) + (alg === nothing || alg.refine > 0)
+            @test W.mass_matrix == M && W.gamma == 0.5
+        end
+    end
+end
+
+mutable struct LHLStateProduct
+    calls::Int
+end
+
+function LinearAlgebra.mul!(r::Vector{T}, op::LHLStateProduct, x::Vector{T}) where {T}
+    op.calls += 1
+    @. r = -2 * x
+    return r
+end
+
+@testset "LHL keeps the WOperator state prototype for jacvec" begin
+    b = ones(32)
+    # Sparse LHL requires the factorization to hold the RHS precision.
+    for J in (diagm(fill(-2.0f0, 32)), spdiagm(fill(-2.0, 32))), default in (true, false), mass in (I, UInt8(1) * I, UInt8(0) * I)
+        op = LHLStateProduct(0)
+        W = WOperator{true}(mass, 0.5, J, zero(b), op)
+        p = LinearProblem(W, b)
+        s = default ? solve(p) : solve(p, LHLFactorization())
+        @test s.u == -b / (2 + 2 * Int(mass.λ))
+        @test op.calls == 1
+    end
+end
+
+mutable struct LHLProductOnly
+    J::Matrix{Float64}
+    calls::Int
+end
+
+function LinearAlgebra.mul!(r::AbstractVector, op::LHLProductOnly, x::AbstractVector)
+    op.calls += 1
+    return mul!(r, op.J, x)
+end
+
+function lhl_warm_bytes(W, b, refine)
+    c = init(LinearProblem(W, b), LHLFactorization(; refine))
+    sum(solve!(c).u)
+    return @allocated sum(solve!(c).u)
+end
+
+@testset "LHL reuses callback storage and follows product changes" begin
+    b = ones(32)
+    J = diagm(fill(-2.0f0, 32))
+    for M in (UInt8(1) * I, Diagonal(repeat([1.0, 2.0], 16)))
+        W = WOperator{true}(M, 0.5, J, zero(b), LHLStateProduct(0))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        solve!(c)
+        op = W.jacvec = LHLStateProduct(0)
+        @test (Float64.(J) - 2.0 * M) * solve!(c).u ≈ b
+        @test op.calls > 0
+        replacement = LHLStateProduct(0)
+        c.A = WOperator{true}(M, 0.25, J, zero(b), replacement)
+        # Keep the residual in the promoted precision through subtraction.
+        @test (Float64.(J) - 4.0 * M) * solve!(c).u ≈ b
+        if M isa UniformScaling
+            c.b = fill(3.0, 32)
+            @test (Float64.(J) - 4.0 * M) * solve!(c).u ≈ c.b
+            update_gamma!(c, 1 / 6)
+            @test solve!(c).u == fill(-3 / 8, 32)
+        end
+        @test replacement.calls > 0
+        @test lhl_warm_bytes(W, b, 1) == lhl_warm_bytes(W, b, 0)
+    end
+end
+
+@testset "LHL scalar refinement with a product-only Jacobian" begin
+    J = [-4.0 1 0; 1 -3 1; 0 2 -5]
+    b = ones(3)
+    for λ in UInt8[0, 1]
+        op = LHLProductOnly(J, 0)
+        W = WOperator{true}(λ * I, 0.5, J, zero(b), op)
+        c = init(LinearProblem(W, b), LHLFactorization())
+        @test (J - (2.0 * λ) * I) * solve!(c).u ≈ b
+        @test op.calls == 1
+    end
+    # The unsigned correction must not add allocations over an ordinary
+    # identity shift with refinement disabled or enabled.
+    for A in (J, sparse(J))
+        W = WOperator{true}(I, 0.5, A, zero(b))
+        U = WOperator{true}(UInt8(1) * I, 0.5, A, zero(b))
+        @test lhl_warm_bytes(W, b, 0) == lhl_warm_bytes(U, b, 1) == lhl_warm_bytes(W, b, 1)
+    end
+end
+
+@testset "LHL checks diagonal callback corrections at working precision" begin
+    b = ones(Float32, 2)
+    for form in (identity, sparse), refine in (0, 1)
+        for (j, m) in (
+                ([3.0f0, 5.0f0], [3.0, 5.0] .- 3.0e-9),
+                (fill(1.0 + 2.0^-28, 2), ones(2)),
+            )
+            J = form(diagm(j))
+            M = Diagonal(m)
+            W = WOperator{true}(M, 1.0, J, zero(b), J)
+            K = Float64.(Matrix(J)) - M
+            s = solve(LinearProblem(W, b), LHLFactorization(; refine))
+            @test SciMLBase.successful_retcode(s)
+            @test K * s.u ≈ b rtol = 4eps(Float32)
+        end
+    end
+end
+
+@testset "LHL checks cancellation before splitting a constant diagonal" begin
+    for form in (identity, sparse), callback in (true, false), (a, m, rhs) in (
+                (5.0000000000179785, 5.0, 2.0^-36),
+                (2.9375112f0, 2.9375f0, 2.0f0^-16),
+            )
+        J = form(diagm(fill(a, 2)))
+        M = Diagonal(fill(m, 2))
+        b = fill(rhs, 2)
+        W = WOperator{true}(M, one(a), J, zeros(Float32, 2), callback ? J : nothing)
+        c = init(LinearProblem(W, b), LHLFactorization())
+        for γ in (one(a), oftype(a, 2), one(a))
+            update_gamma!(c, γ)
+            s = solve!(c)
+            @test SciMLBase.successful_retcode(s)
+            @test norm((J - M / γ) * s.u - b, Inf) <= sqrt(eps(typeof(a))) * norm(b, Inf)
+            @test c.cacheval.assembled == isone(γ)
+        end
+    end
+end
+
+@testset "LHL leaves view and range masses intact" begin
+    b = ones(2)
+    J = diagm([-3.0, -2.0])
+    for m in (view([1.0, 2.0, 3.0], 1:2), 1:2), refine in (0, 1)
+        @testset "diagonal storage" begin
+            op = LHLProductOnly(J, 0)
+            W = WOperator{true}(Diagonal(m), 1.0, J, zero(b), op)
+            s = solve(LinearProblem(W, b), LHLFactorization(; refine))
+            @test s.u == fill(-0.25, 2)
+            @test op.calls > 0
+            @test W.mass_matrix.diag === m && m == [1, 2]
+        end
+    end
+end
+
+@testset "LHL checks mixed precision before rounding the output" begin
+    for form in (identity, sparse), refine in (0, 1)
+        J = form([-4.0 1 0; 1 -3 1; 0 2 -5])
+        M = Diagonal(Float32[2, 0, 3])
+        b = Float32[1, 2, 3]
+        W = WOperator{true}(M, 0.3f0, J, zero(b))
+        alg = LHLFactorization(; refine, balance = false, thread = false)
+        c = init(LinearProblem(W, b), alg)
+        sol = solve!(c)
+        K = Matrix(J) - Diagonal(Float64.(M.diag)) / Float64(W.gamma)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ K \ Float64.(b) rtol = 4eps(Float32)
+    end
+end
+
+@testset "LHL mixed precision does not rebuild on a warm shift" begin
+    n = 64
+    J = randn(MersenneTwister(78), Float32, n, n) - n * I
+    b = ones(Float32, n)
+    for m in (repeat([0.1, 0.2], n ÷ 2), [fill(0.1, n - 1); 0.0])
+        W = WOperator{true}(Diagonal(m), 0.25, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        solve!(c)
+        update_gamma!(c, 0.125)
+        solve!(c)
+        @test (@allocated solve!(c)) < sizeof(J)
+    end
+end
+
+@testset "LHL reuses diagonal factors with a narrower callback shift" begin
+    n = 64
+    J = randn(MersenneTwister(73), n, n) * (0.01 / sqrt(n)) - 0.01I
+    M = Diagonal(repeat(Float32[1, 2], n ÷ 2))
+    b = ones(n)
+    for refine in (0, 1)
+        W = WOperator{true}(M, 3.0f0, J, zero(b), J)
+        c = init(LinearProblem(W, b), LHLFactorization(; refine))
+        solve!(c)
+        for γ in (3.0f0, 6.0f0, 3.0f0)
+            update_gamma!(c, γ)
+            K = J - M / Float64(γ)
+            for _ in 1:2
+                @test (@allocated solve!(c)) < sizeof(J)
+                s = solve!(c)
+                @test SciMLBase.successful_retcode(s)
+                @test norm(K * s.u - b, Inf) < sqrt(eps(Float64))
+            end
+        end
+    end
+end
+
+function lhl_shift_sum(c, γ)
+    update_gamma!(c, γ)
+    return sum(solve!(c).u)
+end
+
+@testset "LHL constant CSC shift and solve avoid per-row allocations" begin
+    n = 4096
+    J = spdiagm(-1 => ones(n - 1), 0 => fill(-5.0, n), 1 => ones(n - 1))
+    M = Diagonal(ones(n))
+    b = ones(n)
+    W = WOperator{true}(M, 2.0, J, zero(b))
+    c = init(LinearProblem(W, b), LHLFactorization())
+    lhl_shift_sum(c, 3.0)
+    lhl_shift_sum(c, 4.0)
+    @test (@allocated lhl_shift_sum(c, 5.0)) < sizeof(b)
+    @test (J - M / 5.0) * c.u ≈ b
+    @test !c.cacheval.assembled
+end
+
+@testset "LHL owns and reuses the scalar CSC pattern" begin
+    J = sparse([-3.0 1; 2 -4])
+    W = WOperator{true}(Diagonal(ones(2)), 0.5, J, zeros(2))
+    b = ones(2)
+    c = init(LinearProblem(W, b), LHLFactorization())
+    solve!(c)
+    owned = c.cacheval.effective
+    @test owned !== J
+    nonzeros(J) .*= 2
+    mark_jacobian_updated!(W)
+    @test (J - 2I) * solve!(c).u ≈ b
+    @test c.cacheval.effective === owned
+    @test owned == J
+
+    A = sparse([-3.0 0 0; 1 -4 0; 0 0 -5])
+    op = WOperator{true}(Diagonal(ones(3)), 0.5, A, zeros(3))
+    cache = init(LinearProblem(op, ones(3)), LHLFactorization())
+    old = cache.cacheval.ws
+    A[2, 1] = 0
+    dropzeros!(A)
+    A[3, 1] = 2
+    mark_jacobian_updated!(op)
+    @test (A - 2I) * solve!(cache).u ≈ ones(3)
+    @test cache.cacheval.ws !== old
+end
+
+@testset "LHL sparse refresh and recovery" begin
+    J = sparse(Float32[0 1 1; 1 -1 0; 1 0 0])
+    M = Diagonal(ones(Float32, 3))
+    b = Float32[1, 1, 3]
+    W = WOperator{true}(M, 0.5, J, zero(b))
+    c = init(LinearProblem(W, b), LHLFactorization())
+    solve!(c)
+    M.diag[3] = 0
+    K = Matrix(J) - M / W.gamma
+    @test K * solve!(c).u ≈ b rtol = 4eps(Float32)
+    LinearSolve.reinit!(c; A = W, b = copy(b))
+    @test K * solve!(c).u ≈ b rtol = 4eps(Float32)
+
+    # A rejected refresh must leave both the cache and the operator stale.
+    push!(M.diag, 0)
+    J[1, 2] = 2
+    mark_jacobian_updated!(W)
+    @test_throws DimensionMismatch solve!(c)
+    @test jacobian_stale(W)
+    @test c.cacheval.jac === nothing
+    pop!(M.diag)
+    @test (J - M / W.gamma) * solve!(c).u ≈ b rtol = 4eps(Float32)
+
+    for drop in (false, true)
+        J = sparse([-3.0 1; 2 -4])
+        M = Diagonal(ones(2))
+        W = WOperator{true}(M, 0.5, J, zeros(2))
+        c = init(LinearProblem(W, ones(2)), LHLFactorization())
+        solve!(c)
+        J[1, 1] = 0
+        drop && dropzeros!(J)
+        mark_jacobian_updated!(W)
+        M.diag[2] = 1.0e-12
+        update_gamma!(c, 0.25)
+        @test (J - M / W.gamma) * solve!(c).u ≈ ones(2)
+    end
+end
+
+@testset "LHL coupled singular shift and recovery" begin
+    for J in ([0.0 -7; 29 7], sparse([0.0 -7; 29 7])), refine in (0, 1)
+        M = Diagonal([29.0, 0])
+        b = ones(2)
+        W = WOperator{true}(M, 0.5, J, zero(b))
+        alg = LHLFactorization(; refine, balance = false, thread = false)
+        c = init(LinearProblem(W, b), alg)
+        @test (J - M / W.gamma) * solve!(c).u ≈ b
+        update_gamma!(c, 1.0)
+        @test !SciMLBase.successful_retcode(solve!(c))
+        update_gamma!(c, 0.75)
+        @test (J - M / W.gamma) * solve!(c).u ≈ b
+    end
+end
+
+@testset "LHL bounds row multipliers on the matrix and RHS" begin
+    for T in (Float16, Float32, Float64), form in (identity, sparse), algebraic in (false, true)
+        γ = T === Float16 ? T(2)^(-10) : T(16) / floatmax(T)
+        m = algebraic ? T[γ, 2γ, 0] : T[γ, 2γ]
+        for a in T[1, 64]
+            J = form(diagm(fill(-a, length(m))))
+            b = ones(T, length(m))
+            W = WOperator{true}(Diagonal(m), γ, J, zero(b))
+            c = init(LinearProblem(W, b), LHLFactorization())
+            for value in T[1, 64]
+                c.b = fill(value, length(m))
+                s = solve!(c)
+                @test SciMLBase.successful_retcode(s)
+                @test all(isfinite, s.u)
+                K = Matrix{Float64}(J) - Diagonal(Float64.(m)) / Float64(γ)
+                @test s.u ≈ K \ Float64.(c.b) rtol = 4eps(T)
+            end
+        end
+    end
+end
+
+@testset "LHL unsigned scalar mass" begin
+    J = diagm([-2.0, -3.0])
+    b = [3.0, 4.0]
+    M = Diagonal(UInt8[1, 0])
+    for m in (M, UInt8(1) * I)
+        W = WOperator{true}(m, 1.0, J, zero(b))
+        c = init(LinearProblem(W, b), LHLFactorization())
+        K = m === M ? J - Diagonal(Float64.(M.diag)) : J - I
+        @test K * solve!(c).u ≈ b
+        M.diag[2] = 1
+        @test solve!(c).u ≈ -ones(2)
+    end
+end
+
+@testset "LHL refinement streams repeated sparse diagonals" begin
+    rng = MersenneTwister(33)
+    n = 96
+    for T in (Float32, Float64), Ti in (Int32, Int64)
+        J = spdiagm(-2 => randn(rng, T, n - 2), 0 => fill(T(4), n), 1 => randn(rng, T, n - 1))
+        J = convert(SparseMatrixCSC{T, Ti}, J)
+        m = Diagonal(fill(T(-1), n))
+        b, x = randn(rng, T, n), randn(rng, T, n)
+        W = WOperator{true}(m, T(0.1), J, zeros(T, n))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        function check_product()
+            @test (J - m / W.gamma) * solve!(cache).u ≈ b
+            c = cache.cacheval
+            @test c.product !== nothing
+            expected = mul!(similar(x), W, x)
+            LinearSolve._lhl_residual!(c.residual, c, W, x, b)
+            @test c.residual ≈ b - expected
+        end
+        check_product()
+        packed = cache.cacheval.product
+        update_gamma!(cache, T(0.2))
+        check_product()
+        @test cache.cacheval.product === packed
+        nonzeros(J) .*= T(0.75)
+        mark_jacobian_updated!(W)
+        check_product()
+        @test cache.cacheval.product === packed
+        # Same nnz, different positions and run boundaries.
+        J[3, 1] = 0
+        dropzeros!(J)
+        J[5, 1] = T(0.25)
+        mark_jacobian_updated!(W)
+        check_product()
+        @test cache.cacheval.product !== packed
+        # Losing and regaining the original dimension requires repacking.
+        m.diag[2] = zero(T)
+        @test (J - m / W.gamma) * solve!(cache).u ≈ b
+        @test cache.cacheval.product === nothing
+        m.diag[2] = -one(T)
+        check_product()
+        plain = init(LinearProblem(W, b), LHLFactorization(refine = 0))
+        solve!(plain)
+        @test plain.cacheval.product === nothing
+    end
+    J = sprand(rng, n, n, 0.1) + 10I
+    W = WOperator{true}(Diagonal(ones(n)), 0.01, J, zeros(n))
+    b = randn(rng, n)
+    cache = init(LinearProblem(W, b), LHLFactorization())
+    @test (J - 100I) * solve!(cache).u ≈ b
+    @test cache.cacheval.product === nothing
 end

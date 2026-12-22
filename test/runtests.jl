@@ -9,7 +9,7 @@ const HAS_EXTENSIONS = true
 
 # Note on the dependency direction: LinearSolve is an "inverted-leaf" monorepo.
 # The root LinearSolve package does NOT depend on its lib/* sublibraries;
-# instead each sublibrary (LinearSolveAutotune, LinearSolvePyAMG) depends on the
+# instead each sublibrary (LinearSolveAutotune, LinearSolvePyAMG, BorderedLinearSolve) depends on the
 # root LinearSolve via its own [sources] entry. That is why the root Project.toml
 # has no [sources] section pointing at lib/* (the sublibs are not root deps).
 lib_dir = joinpath(dirname(@__DIR__), "lib")
@@ -62,6 +62,7 @@ else
         default = "All",
         core = function ()
             @time @safetestset "Basic Tests" include("Core/basictests.jl")
+            @time @safetestset "AlgSpec Metadata" include("Core/alg_spec.jl")
             @time @safetestset "EigenvalueProblem" include("Core/eigenvalue.jl")
             @time @safetestset "Batched RHS" include("Core/batch.jl")
             @time @safetestset "GenericLU naive back-solve" include("Core/genericlu_naive_ldiv.jl")
@@ -78,6 +79,7 @@ else
             @time @safetestset "SupernodalLU internals" include("Core/supernodal_lu.jl")
             @time @safetestset "SupernodalQR internals" include("Core/supernodal_qr.jl")
             @time @safetestset "Krylov warm start" include("Core/warm_start.jl")
+            @time @safetestset "Krylov workspace reuse" include("Core/krylov_workspace_reuse.jl")
             @time @safetestset "Zero Initialization Tests" include("Core/zeroinittests.jl")
             @time @safetestset "Non-Square Tests" include("Core/nonsquare.jl")
             @time @safetestset "SparseVector b Tests" include("Core/sparse_vector.jl")
@@ -165,7 +167,8 @@ else
             # former bespoke GPU.yml workflow). LinearSolveCUDA kept as an alias.
             "GPU" => (;
                 env = joinpath(@__DIR__, "GPU"), body = function ()
-                    return @time @safetestset "CUDA" include("GPU/cuda.jl")
+                    @time @safetestset "CUDA" include("GPU/cuda.jl")
+                    return @time @safetestset "Reactant CUDA callback" include("GPU/reactant.jl")
                 end
             ),
             "LinearSolvePardiso" => (;

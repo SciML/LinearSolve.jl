@@ -25,7 +25,8 @@ using Base: Bool, convert, copyto!, adjoint, transpose, /, \, require_one_based_
 using LinearAlgebra: LinearAlgebra, BlasInt, LU, Adjoint, BLAS, Bidiagonal, BunchKaufman,
     ColumnNorm, cond, Diagonal, Factorization, Hermitian, I, LAPACK, NoPivot,
     RowMaximum, RowNonZero, SymTridiagonal, Symmetric, Transpose,
-    Tridiagonal, UniformScaling, axpby!, axpy!, bunchkaufman,
+    Tridiagonal, UniformScaling, UnitLowerTriangular, UnitUpperTriangular,
+    UpperTriangular, LowerTriangular, axpby!, axpy!, bunchkaufman,
     bunchkaufman!,
     cholesky, cholesky!, diagind, dot, inv, issuccess, ldiv!, ldlt!, lu, lu!, mul!,
     norm,
@@ -328,6 +329,9 @@ __is_extension_loaded(::Val) = false
 
 # Check if a sparsity pattern has changed
 pattern_changed(fact, A) = false
+
+# Whether `fact` is a placeholder cacheval shared between caches, which `lu!` must not mutate.
+is_shared_placeholder(fact) = false
 
 function _fast_sym_givens! end
 
@@ -634,6 +638,22 @@ end
 @inline _notsuccessful(F) = hasmethod(LinearAlgebra.issuccess, (typeof(F),)) ?
     !LinearAlgebra.issuccess(F) : false
 
+@inline _failure_retcode(alg, F::LinearAlgebra.LU) =
+    F.info > 0 && !_unpivoted_lu(alg) ? ReturnCode.Singular : ReturnCode.Failure
+# A custom factorization can use unpivoted LU without exposing its pivot policy.
+@inline _failure_retcode(::GenericFactorization, ::LinearAlgebra.LU) = ReturnCode.Failure
+@inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
+@inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
+
+# An unpivoted LU can break down on an invertible matrix. Older LU kernels
+# report the zero pivot with a positive info value even without pivoting.
+@inline _unpivoted_lu(::Any) = false
+@inline _unpivoted_lu(alg::Union{LUFactorization, GenericLUFactorization}) =
+    _normalize_pivot(alg.pivot) isa NoPivot
+
+@inline _alg_failure_retcode(::Any) = ReturnCode.Failure
+@inline _alg_failure_retcode(::Union{LUFactorization, QRFactorization}) = ReturnCode.Singular
+
 """
     _qr_rank_deficient(F)
 
@@ -781,10 +801,22 @@ useblis(x) = false
 usecuda(x) = false
 usemetal(x) = false
 
+const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
+error_no_cudss_lu(A) = nothing
+cudss_loaded(A) = false
+cudss_lu_instance(A) = nothing
+is_cusparse(A) = false
+is_cusparse_csr(A) = false
+
+is_cusparse_csc(A) = false
+
 # Formerly ext/LinearSolveSparseArraysExt.jl; kept as one excisable unit, see its
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
+    include("alg_specs.jl")
+end
 
 PrecompileTools.@compile_workload begin
     A = rand(4, 4)
@@ -801,13 +833,17 @@ PrecompileTools.@compile_workload begin
     sol = solve(LinearProblem(Ablocked, bblocked), GenericLUFactorization())
 end
 
-ALREADY_WARNED_CUDSS = Ref{Bool}(false)
-error_no_cudss_lu(A) = nothing
-cudss_loaded(A) = false
-is_cusparse(A) = false
-is_cusparse_csr(A) = false
+PrecompileTools.@compile_workload begin
+    Asparse = SparseArrays.sprand(4, 4, 0.3) + I
+    solve(LinearProblem(Asparse, rand(4)))
+end
 
-is_cusparse_csc(A) = false
+# These fail to precompile if moved into the first workload above.
+PrecompileTools.@compile_workload begin
+    for T in (Float32, ComplexF64)
+        solve(LinearProblem(rand(T, 4, 4), rand(T, 4)))
+    end
+end
 
 export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
     LowRankUpdatedMatrix,

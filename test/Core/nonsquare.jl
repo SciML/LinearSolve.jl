@@ -124,19 +124,22 @@ end
     @test solve!(cache).u ≈ A2 \ b
 end
 
-# A symmetric normal matrix, which includes every real one, is passed to `bunchkaufman` as
-# `Symmetric`, the method that array backends overload
+# An array backend's normal matrix is passed to `bunchkaufman` as `Symmetric`, the method
+# that backends overload, without indexing individual entries
 struct BackendMatrix{T} <: AbstractMatrix{T}
     data::Matrix{T}
 end
 Base.size(A::BackendMatrix) = size(A.data)
-Base.getindex(A::BackendMatrix, i::Int, j::Int) = A.data[i, j]
+Base.getindex(::BackendMatrix, ::Int, ::Int) = error("scalar indexing is disabled")
 Base.setindex!(A::BackendMatrix, v, i::Int, j::Int) = setindex!(A.data, v, i, j)
 function Base.similar(::BackendMatrix, ::Type{T}, dims::Dims{2}) where {T}
     return BackendMatrix(Matrix{T}(undef, dims))
 end
 function Base.:*(L::Adjoint{T, BackendMatrix{T}}, R::BackendMatrix{T}) where {T}
     return BackendMatrix(parent(L).data' * R.data)
+end
+function Base.:*(L::Adjoint{T, BackendMatrix{T}}, b::Vector{T}) where {T}
+    return parent(L).data' * b
 end
 function LinearAlgebra.bunchkaufman(A::BackendMatrix, rook::Bool = false; check::Bool = true)
     return bunchkaufman(A.data, rook; check)
@@ -158,6 +161,22 @@ end
     @test sol.retcode == ReturnCode.Success
     @test sol.u ≈ [1.0, -2.0]
     @test cache.cacheval.rook == rook
+end
+
+# A non-real normal matrix on a backend gets the same `Symmetric` call, and the factor still
+# fits the cache
+@testset "NormalBunchKaufmanFactorization array backend non-symmetric normal matrix" begin
+    data = ComplexF64[4 im; im 3]
+    b = ComplexF64[2, -5]
+    cache = init(
+        LinearProblem(BackendMatrix((1.0 + 1.0im) * [4.0 1.0; 1.0 3.0]), b),
+        NormalBunchKaufmanFactorization()
+    )
+    solve!(cache)
+    cache.A = BackendMatrix(data)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ bunchkaufman(Symmetric(data' * data)) \ (data' * b)
 end
 
 @testset "NormalBunchKaufmanFactorization $wrapper $T" for wrapper in (adjoint, transpose),

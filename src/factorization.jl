@@ -2341,10 +2341,10 @@ end
     NormalBunchKaufmanFactorization(; rook = false)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Bunch-Kaufman factorization of `Symmetric(A' * A)` if the normal matrix is symmetric, as
-it is for every real `A`, and of `Hermitian(A' * A)` otherwise. Can be much faster than LU
-factorization, but squares the condition number of `A` and thus should only be
-applied to well-conditioned matrices.
+Bunch-Kaufman factorization of `Hermitian(A' * A)` if the normal matrix is a complex `Matrix`
+or sparse CSC matrix, and of `Symmetric(A' * A)` otherwise. Can be much faster than LU
+factorization, but squares the condition number of `A` and thus should only be applied to
+well-conditioned matrices.
 
 ## Keyword Arguments
 
@@ -2386,10 +2386,10 @@ function SciMLBase.solve!(
     A = convert(AbstractMatrix, A)
     if cache.isfresh
         AᴴA = (A)' * A
-        # Array backends overload the `Symmetric` method. The `eltype` test comes first so
-        # that real matrices are never indexed
-        S = eltype(AᴴA) <: Real || issymmetric(AᴴA) ? Symmetric(AᴴA) : Hermitian(AᴴA)
-        fact = bunchkaufman(S, alg.rook)
+        # Array backends overload the `Symmetric` method and set up the cache for its factor,
+        # so only a complex `Matrix` or sparse CSC normal matrix is passed as `Hermitian`
+        hermitian = eltype(AᴴA) <: Complex && (AᴴA isa Matrix || issparsematrixcsc(AᴴA))
+        fact = bunchkaufman(hermitian ? Hermitian(AᴴA) : Symmetric(AᴴA), alg.rook)
         cache.cacheval = fact
         cache.isfresh = false
     end

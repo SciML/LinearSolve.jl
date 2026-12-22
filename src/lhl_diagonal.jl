@@ -158,11 +158,21 @@ function _lhl_plan(J, m, γ, old = nothing)
     return _lhl_assembled(J, m, γ), nothing, T[], zero(T), true
 end
 
+@inline _lhl_same_mass(a, b) = a == b
+function _lhl_same_mass(a::Vector{T}, b::Vector{T}) where {T <: Union{Float32, Float64}}
+    length(a) == length(b) || return false
+    same = true
+    @inbounds @simd for i in eachindex(a, b)
+        same &= a[i] == b[i]
+    end
+    return same
+end
+
 function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     original = _lhl_jacobian(A)
     m, γ = A.mass_matrix.diag, A.gamma
     fresh = c.jac !== original || jacobian_stale(A)
-    changed = c.mass != m
+    changed = !_lhl_same_mass(c.mass, m)
     fresh || changed || c.gamma != γ || return c.ws
     T = eltype(c.residual)
     rebuild = fresh || c.assembled || (changed && (!isempty(c.scale) || length(m) != length(c.mass) || !_lhl_scalar(m)))
@@ -300,7 +310,7 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
 end
 
 function _update_gamma!(cache::LinearCache, c::LHLDiagonalCache, A::WOperator)
-    if cache.isfresh || jacobian_stale(A) || c.jac !== _lhl_jacobian(A) || c.mass != A.mass_matrix.diag
+    if cache.isfresh || jacobian_stale(A) || c.jac !== _lhl_jacobian(A) || !_lhl_same_mass(c.mass, A.mass_matrix.diag)
         cache.isfresh = true
     else
         _lhl_sync!(c, A, cache.alg, false)

@@ -1125,6 +1125,18 @@ end
         end
         check_product()
         packed = cache.cacheval.product
+        # The vector residual must consume the packed values. Views use the CSC.
+        saved = packed.values[1]
+        try
+            packed.values[1] = T(NaN)
+            c = cache.cacheval
+            LinearSolve._lhl_residual!(c.residual, c, W, x, b)
+            @test any(isnan, c.residual)
+            LinearSolve._lhl_residual!(c.residual, c, W, view(x, :), b)
+            @test all(isfinite, c.residual)
+        finally
+            packed.values[1] = saved
+        end
         update_gamma!(cache, T(0.2))
         check_product()
         @test cache.cacheval.product === packed
@@ -1155,4 +1167,63 @@ end
     cache = init(LinearProblem(W, b), LHLFactorization())
     @test (J - 100I) * solve!(cache).u ≈ b
     @test cache.cacheval.product === nothing
+end
+
+@testset "Packed spans follow numerical zeros at fixed sparsity" begin
+    rng = MersenneTwister(44)
+    for T in (Float32, Float64), Ti in (Int32, Int64)
+        n = 144
+        J = spdiagm(-1 => zeros(T, n - 1), 0 => ones(T, n), 1 => zeros(T, n - 1))
+        J = convert(SparseMatrixCSC{T, Ti}, J)
+        p = LinearSolve._lhl_product(J)
+        x = randn(rng, T, n)
+        k = n ÷ 2
+        for mode in (:diagonal, :lower, :single, :empty, :full)
+            if mode === :lower
+                for i in 1:(n - 1)
+                    J[i + 1, i] = T(2)
+                end
+            elseif mode === :single
+                for i in 1:(n - 1)
+                    J[i + 1, i] = zero(T)
+                end
+                J[k, k + 1] = T(3)
+            elseif mode === :empty
+                fill!(nonzeros(J), zero(T))
+            elseif mode === :full
+                randn!(rng, nonzeros(J))
+            end
+            LinearSolve._lhl_pack!(p, J)
+            if mode === :empty
+                @test isempty(p.spans)
+            elseif mode === :full
+                @test length(p.spans) == p.ndiags
+            else
+                @test 0 < length(p.spans) < p.ndiags
+            end
+            for val in (zero(T), one(T), T(NaN), T(Inf))
+                x[k] = val
+                actual = LinearSolve._lhl_product_mul!(similar(x), p, rowvals(J), x)
+                expected = J * x
+                @test all(i -> isapprox(actual[i], expected[i]; nans = true, atol = 10eps(T)), eachindex(x))
+            end
+        end
+    end
+end
+
+@testset "LHL mass snapshots preserve vector equality" begin
+    for T in (Float32, Float64)
+        v = ones(T, 144)
+        for i in (1, 35, length(v)), val in (T(-0.0), zero(T), T(NaN), T(Inf), one(T), T(1.1))
+            a = copy(v)
+            b = copy(v)
+            a[i] = val
+            @test LinearSolve._lhl_same_mass(a, b) == (a == b)
+            b[i] = val
+            @test LinearSolve._lhl_same_mass(a, b) == (a == b)
+            @test LinearSolve._lhl_same_mass(a, view(b, :)) == (a == b)
+        end
+        @test !LinearSolve._lhl_same_mass(v, v[1:(end - 1)])
+        @test LinearSolve._lhl_same_mass(T[-0.0], T[0.0])
+    end
 end

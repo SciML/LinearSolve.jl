@@ -167,6 +167,8 @@ end
 # have no cacheval here. On 32-bit `Int32` is `Int`, which does.
 @static if Base.USE_GPL_LIBS && Sys.WORD_SIZE == 64
     const SparseInt32 = SparseMatrixCSC{Float64, Int32}
+    # The method outlives this file, so it is inert outside the testset below.
+    const BARE_FACTOR = Ref(false)
 
     function LinearSolve.init_cacheval(
             ::CHOLMODFactorization, A::Union{SparseInt32, Symmetric{Float64, SparseInt32}},
@@ -174,13 +176,14 @@ end
             verbose::Union{LinearSolve.LinearVerbosity, Bool},
             assumptions::LinearSolve.OperatorAssumptions
         )
-        return cholesky(A; check = false)
+        return BARE_FACTOR[] ? cholesky(A; check = false) : nothing
     end
 
     @testset "CHOLMOD bare factor cacheval" begin
         A1 = SparseInt32(lap1(30) + I)
         A2 = SparseInt32(lap1(30) + 2I)
         b = rand(MersenneTwister(6), 30)
+        BARE_FACTOR[] = true
 
         for (wrap, alg) in ((identity, CHOLMODFactorization()), (Symmetric, nothing))
             cache = init(LinearProblem(wrap(A1), b), alg)
@@ -192,5 +195,6 @@ end
             end
             @test solve!(cache; adjoint = true).u ≈ Matrix(A2) \ b
         end
+        BARE_FACTOR[] = false
     end
 end

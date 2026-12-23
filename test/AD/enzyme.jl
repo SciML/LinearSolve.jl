@@ -632,6 +632,87 @@ end
     end
 end
 
+@testset "cache.A = X converts X to the type of the cache" begin
+    n = 6
+    A0 = rand(n, n) + n * I
+    b = rand(n)
+
+    function loss(X, A0, b, wrap, alias_A)
+        cache = init(
+            LinearProblem(copy(A0), b), LUFactorization();
+            alias = LinearAliasSpecifier(; alias_A)
+        )
+        cache.A = wrap(X)
+        return sum(solve!(cache).u)
+    end
+
+    upper(X) = Symmetric(X, :U)
+    lower(X) = Symmetric(X, :L)
+    wraps = (
+        adjoint, transpose, upper, lower, Hermitian, UpperTriangular, LowerTriangular,
+        Diagonal,
+    )
+    for wrap in wraps, alias_A in (false, true)
+        X = rand(n, n) + n * I
+        X_given = copy(X)
+        dX = zeros(n, n)
+        Enzyme.autodiff(
+            Enzyme.set_runtime_activity(Enzyme.Reverse), loss, Active,
+            Duplicated(X, dX), Const(A0), Const(b), Const(wrap), Const(alias_A)
+        )
+        @test dX ≈ ForwardDiff.gradient(Y -> sum(Matrix(wrap(Y)) \ b), X_given) rtol = 1.0e-8
+        @test X == X_given
+    end
+
+    X = Float32.(rand(n, n) + n * I)
+    dX = zeros(Float32, n, n)
+    Enzyme.autodiff(
+        Enzyme.set_runtime_activity(Enzyme.Reverse), loss, Active,
+        Duplicated(X, dX), Const(A0), Const(b), Const(identity), Const(false)
+    )
+    B = Float64.(X)
+    @test dX ≈ -(B' \ ones(n)) * (B \ b)' rtol = 1.0e-5
+
+    # A constant replacement of another element type.
+    for Xc in (X, B)
+        db = zeros(n)
+        Enzyme.autodiff(
+            Enzyme.set_runtime_activity(Enzyme.Reverse), loss, Active,
+            Const(Xc), Const(A0), Duplicated(copy(b), db), Const(identity), Const(false)
+        )
+        @test db ≈ B' \ ones(n)
+    end
+end
+
+@testset "writing to X after cache.A = X" begin
+    function overwrite(X, A0, b, alias_A)
+        cache = init(
+            LinearProblem(copy(A0), b), LUFactorization();
+            alias = LinearAliasSpecifier(; alias_A)
+        )
+        cache.A = X
+        X[1, 1] = 9.0
+        return sum(solve!(cache).u)
+    end
+
+    b = [1.0, 2.0]
+    X0 = [8.0 2.0; 1.0 3.0]
+    for alias_A in (false, true)
+        # Without `alias_A` the cache solves with the matrix from before the write.
+        X = copy(X0)
+        alias_A && (X[1, 1] = 9.0)
+        grad = -(X' \ ones(2)) * (X \ b)'
+        alias_A && (grad[1, 1] = 0)
+
+        dX = zeros(2, 2)
+        Enzyme.autodiff(
+            Enzyme.set_runtime_activity(Enzyme.Reverse), overwrite, Active,
+            Duplicated(copy(X0), dX), Const([4.0 1.0; 1.0 3.0]), Const(b), Const(alias_A)
+        )
+        @test dX ≈ grad
+    end
+end
+
 # A `LinearProblem` holds `A` and `b` in one struct, so building one from an active `A`
 # and a constant `b` used to make Enzyme store constant memory into a differentiable
 # object and demand runtime activity. The rule on the constructor gives it a zero for the

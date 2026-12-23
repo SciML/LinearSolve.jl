@@ -126,6 +126,45 @@ function _safe_add!(dst::LinearAlgebra.SymTridiagonal, src::LinearAlgebra.SymTri
 end
 
 """
+    _add_converted!(dst, src)
+
+Add `src`, the cotangent of the copy that a cache keeps of a matrix, to `dst`, the shadow
+of that matrix. The copy may have a different type. Entries that a wrapper reads from
+the same stored value are summed into that value.
+"""
+_add_converted!(dst, src) = _safe_add!(dst, src)
+
+function _add_converted!(dst::LinearAlgebra.Adjoint, src)
+    _add_converted!(parent(dst), copy(adjoint(src)))
+    return dst
+end
+
+function _add_converted!(dst::LinearAlgebra.Transpose, src)
+    _add_converted!(parent(dst), copy(transpose(src)))
+    return dst
+end
+
+function _add_converted!(
+        dst::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::Matrix
+    )
+    mirrored = dst isa LinearAlgebra.Hermitian ? adjoint(src) : transpose(src)
+    full = src .+ mirrored
+    full[LinearAlgebra.diagind(full)] ./= 2
+    parent(dst) .+= dst.uplo == 'U' ? LinearAlgebra.triu!(full) : LinearAlgebra.tril!(full)
+    return dst
+end
+
+function _add_converted!(dst::LinearAlgebra.UpperTriangular, src::Matrix)
+    parent(dst) .+= LinearAlgebra.triu(src)
+    return dst
+end
+
+function _add_converted!(dst::LinearAlgebra.LowerTriangular, src::Matrix)
+    parent(dst) .+= LinearAlgebra.tril(src)
+    return dst
+end
+
+"""
     _safe_zero!(A)
 
 Zero out `A` in a way that preserves the sparsity pattern of sparse matrices.
@@ -717,6 +756,7 @@ function EnzymeRules.augmented_primal(
     old_cacheval = field === :A ? deepcopy(getfield(cache.val, :cacheval)) : nothing
 
     func.val(cache.val, field, x.val)
+    old_dAs = copied_dAs = nothing
     if !(cache isa Const)
         dcaches = EnzymeRules.width(config) == 1 ? (cache.dval,) : cache.dval
         dxs = if x isa Const
@@ -726,18 +766,28 @@ function EnzymeRules.augmented_primal(
         else
             x.dval
         end
-        for (dcache, dx) in zip(dcaches, dxs)
-            if field === :A
-                # The primal may store a copy of `x`, but the shadow must be `dx` itself
-                # so the cotangent of `A` reaches the caller.
-                setfield!(dcache, :A, dx)
-            else
+        if field === :A
+            # If the cache stores `x` itself, its shadow is `dx` itself. If it stores a
+            # copy, the copy needs its own shadow, which reverse adds to `dx`. Otherwise
+            # reversing a later write to `x` would also erase the cotangent of the copy.
+            A = getfield(cache.val, :A)
+            copied = A isa AbstractArray && A !== x.val
+            dAs = copied ? map(_ -> EnzymeCore.make_zero(A), dxs) : dxs
+            old_dAs = map(dcache -> getfield(dcache, :A), dcaches)
+            for (dcache, dA) in zip(dcaches, dAs)
+                setfield!(dcache, :A, dA)
+            end
+            copied && !(x isa Const) && (copied_dAs = dAs)
+        else
+            for (dcache, dx) in zip(dcaches, dxs)
                 func.val(dcache, field, dx)
             end
         end
     end
 
-    tape = (field, old, old_isfresh, old_precsisfresh, old_cacheval)
+    tape = (
+        field, old, old_isfresh, old_precsisfresh, old_cacheval, old_dAs, copied_dAs,
+    )
     primal = EnzymeRules.needs_primal(config) ? x.val : nothing
     return EnzymeRules.AugmentedReturn(primal, nothing, tape)
 end
@@ -747,7 +797,17 @@ function EnzymeRules.reverse(
         cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
         name::Const{Symbol}, x::EnzymeCore.Annotation
     ) where {RT}
-    field, old, old_isfresh, old_precsisfresh, old_cacheval = tape
+    field, old, old_isfresh, old_precsisfresh, old_cacheval, old_dAs, copied_dAs = tape
+    if copied_dAs !== nothing
+        dxs = EnzymeRules.width(config) == 1 ? (x.dval,) : x.dval
+        foreach(_add_converted!, dxs, copied_dAs)
+    end
+    if old_dAs !== nothing
+        dcaches = EnzymeRules.width(config) == 1 ? (cache.dval,) : cache.dval
+        for (dcache, dA) in zip(dcaches, old_dAs)
+            setfield!(dcache, :A, dA)
+        end
+    end
     # `setfield!` rather than `setproperty!`: this is a rewind, so it must not re-run the
     # bookkeeping that the forward assignment already did.
     setfield!(cache.val, field, old)

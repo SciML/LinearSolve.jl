@@ -23,7 +23,8 @@ The following are the options these algorithms take, along with their defaults.
 
     With `alias_A = false`, `cache.A = A2` stores a copy of `A2`, as `init` does, so the
     solver never writes to `A2`. Refilling the cache's own matrix with
-    `copyto!(cache.A, A2); cache.A = cache.A` avoids that copy.
+    `copyto!(cache.A, A2); cache.A = cache.A` avoids that copy. A `SparseMatrixCSC` is
+    stored without a copy in both cases.
   - `verbose`: Whether to print extra information. Defaults to `false`.
   - `assumptions`: Sets the assumptions of the operator in order to effect the default
     choice algorithm. See the [Operator Assumptions page for more details](@ref assumptions).

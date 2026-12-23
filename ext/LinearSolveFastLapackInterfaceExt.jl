@@ -45,7 +45,7 @@ function SciMLBase.solve!(
         )
         cache.cacheval = ws_and_fact
         if !LinearAlgebra.issuccess(ws_and_fact.factors)
-            retcode = LinearSolve._failure_retcode(alg, ws_and_fact.factors)
+            retcode = ws_and_fact.factors.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode)
         end
         cache.isfresh = false

@@ -435,23 +435,25 @@ end
 _mightalias(x, b::LinearAlgebra.Diagonal) = _mightalias(x, parent(b))
 
 # `mightalias` cannot tell two column selections of one matrix apart, and gives up on rows
-# selected by vectors. Two views of one array are distinct if any dimension selects apart.
+# selected by vectors. Two views of one matrix are distinct if their rows or columns are. Only
+# selectors that each index one dimension qualify, so that the two views' selectors line up.
+const _LineSelector = Union{AbstractVector{<:Integer}, AbstractVector{CartesianIndex{1}}}
+const _MatrixView = SubArray{<:Any, 2, <:Matrix, <:Tuple{_LineSelector, _LineSelector}}
+
 _disjoint_views(X, B) = false
-function _disjoint_views(X::SubArray{<:Any, 2, <:Array}, B::SubArray{<:Any, 2, <:Array})
-    a, b = parentindices(X), parentindices(B)
-    return parent(X) === parent(B) && length(a) == length(b) && any(map(_disjoint_selectors, a, b))
+function _disjoint_views(X::_MatrixView, B::_MatrixView)
+    # Separate matrices stay distinct even when the views share a selector vector.
+    parent(X) === parent(B) || return !Base.mightalias(parent(X), parent(B))
+    return any(map(_disjoint_selectors, parentindices(X), parentindices(B)))
 end
 
 # A `CartesianIndex{1}` never compares equal to the same integer position.
-_positions(i::Integer) = i:i
 _positions(i::AbstractVector{<:Integer}) = i
-_positions(i::AbstractVector{<:CartesianIndex{1}}) = reinterpret(Int, i)
-_positions(i) = nothing
+_positions(i::AbstractVector{CartesianIndex{1}}) = reinterpret(Int, i)
 
 # Allocation-free: unsorted selectors with interleaved ranges count as overlapping.
 _disjoint_selectors(a, b) = _disjoint_positions(_positions(a), _positions(b))
-_disjoint_positions(a, b) = false
-function _disjoint_positions(a::AbstractVector, b::AbstractVector)
+function _disjoint_positions(a, b)
     (isempty(a) || isempty(b)) && return true
     (lo_a, hi_a), (lo_b, hi_b) = extrema(a), extrema(b)
     (hi_a < lo_b || hi_b < lo_a) && return true
@@ -467,10 +469,12 @@ function _disjoint_positions(a::AbstractVector, b::AbstractVector)
     return true
 end
 
-# A function barrier, so that `B` has one type in the loop whether or not it was copied.
+# A function barrier, so that `B` has one type in the loop whether or not it was copied. Writing
+# `X` leaves `B` intact unless they are one array, so the columns need no alias check of their own.
 function _refine_columns!(X, F::SupernodalLUFactor, B, nref::Integer)
     for r in 1:size(B, 2)
-        solve!(view(X, :, r), F, view(B, :, r); refine = nref)
+        x, b = view(X, :, r), view(B, :, r)
+        X === B ? _refine_solve!(x, F, b, nref) : _refine_distinct!(x, F, b, nref)
     end
     return X
 end

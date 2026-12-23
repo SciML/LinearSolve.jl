@@ -496,7 +496,7 @@ end
 
 @testset "refined solve between disjoint blocks of one matrix does not copy it" begin
     n, k = 2000, 16
-    F = SNLU.snlu(spdiagm(0 => fill(2.0, n)))
+    A = spdiagm(0 => fill(2.0, n))
     function refined_allocations(X, F, B)
         SNLU.solve!(X, F, B; refine = 1)
         return @allocated SNLU.solve!(X, F, B; refine = 1)
@@ -513,9 +513,9 @@ end
             (collect(top), :, collect(bottom), :),
             (1:2:(2n), cart, 2:2:(2n), cart),
             (collect(1:2:(2n)), :, collect(reverse(2:2:(2n))), :),
-            (shuffle(1:2:(2n)), :, shuffle(2:2:(2n)), :),      # copied into the workspace
             (top, :, shuffle(bottom), shuffle(ints)),
         )
+        F = SNLU.snlu(A)
         C = zeros(2n, k)
         B, X = view(C, ib, jb), view(C, ix, jx)
         B .= 4
@@ -524,10 +524,21 @@ end
         separate = view(copy(C), ib, jb)
         @test refined_allocations(X, F, B) <
             refined_allocations(X, F, separate) + sizeof(Float64) * n
+        @test isempty(F.solve_scratch)                  # nothing was copied
         @test all(==(2), X)
         @test all(==(4), B)
     end
-    # Blocks that only a copy can separate reuse the workspace too.
+    # Blocks that only a copy can separate reuse the workspace.
+    F = SNLU.snlu(A)
+    C = zeros(2n, k)
+    ib, ix = shuffle(1:2:(2n)), shuffle(2:2:(2n))
+    B, X = view(C, ib, :), view(C, ix, :)
+    B .= 4
+    @test refined_allocations(X, F, B) <
+        refined_allocations(X, F, view(copy(C), ib, :)) + sizeof(Float64) * n
+    @test size(F.solve_scratch, 2) == k
+    @test all(==(2), X)
+    @test all(==(4), B)
     C = zeros(2n * k)
     B = reshape(view(C, 1:(n * k)), n, k)
     X = reshape(view(C, (n * k + 1):(2n * k)), n, k)
@@ -535,6 +546,16 @@ end
     @test refined_allocations(X, F, B) < sizeof(Float64) * n
     @test all(==(2), X)
     @test all(==(4), B)
+end
+
+@testset "refined solve with CartesianIndex selectors spanning several dimensions" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0]))
+    C = reshape(collect(1.0:6.0), 1, 1, 2, 3)
+    X = view(C, [CartesianIndex(1, 1)], 2, 2:3)
+    B = view(C, 1:1, 1, [CartesianIndex(2, 1), CartesianIndex(2, 2)])
+    expected = B ./ 2
+    SNLU.solve!(X, F, B; refine = 1)
+    @test X == expected
 end
 
 @testset "refined solve between overlapping row selections of one matrix" begin

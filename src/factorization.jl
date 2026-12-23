@@ -2687,8 +2687,8 @@ function SciMLBase.solve!(
     )
     A = convert(AbstractMatrix, cache.A)
     u, b = cache.u, cache.b
-    # A complex diagonal gains nothing from the unchecked loop and `ComplexF32` gets slower
-    if A isa Diagonal{<:Real} && u isa Vector && b isa Vector
+    # only all-real solves take the unchecked loop: complex ones are slower in it at some sizes
+    if A isa Diagonal{<:Real} && u isa Vector{<:Real} && b isa Vector{<:Real}
         d = A.diag
         checkbounds(b, eachindex(u))
         checkbounds(d, eachindex(u))

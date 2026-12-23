@@ -89,7 +89,7 @@ function _lhl_schur(J, mass)
         LinearAlgebra.opnorm(inv(F), Inf) * tol < 1 || return nothing
         ad = convert(typeof(ad), F \ Matrix(ad))
     end
-    S = J[d, d] - da * ad
+    S = _lhl_sparse_sub(J[d, d], da * ad)
     plan = LHLSchur{T, typeof(da)}(
         d, a, F, da, ad, zeros(T, length(d)), zeros(T, length(a))
     )
@@ -109,6 +109,11 @@ function _lhl_cancellation(J, m, γ, ::Type{T}) where {T}
     end
     return false
 end
+
+# SparseArrays subtraction drops stored and cancelled zeros, which breaks CSC
+# pattern reuse across numeric refreshes in diagonal-mass LHL solves.
+# The SparseMatrixCSC methods live in src/sparsearrays.jl.
+_lhl_sparse_sub(A, B) = A - B
 
 function _lhl_assembled(J, m, γ)
     return convert(typeof(J), J - Diagonal(convert.(eltype(J), m) ./ γ))

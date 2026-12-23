@@ -1297,3 +1297,112 @@ end
         @test !Base.isexported(LinearSolve, :supports_diagonal_mass_matrix)
     end
 end
+
+@testset "LHL diagonal sparse assembly and Schur preserve stored zeros" begin
+    @testset "helper operations" begin
+        A = SparseMatrixCSC(3, 3, [1, 3, 5, 7], [1, 2, 1, 2, 2, 3], [1.0, 0.0, 2.0, 3.0, 0.0, 4.0])
+        B = SparseMatrixCSC(3, 3, [1, 3, 5, 7], [1, 2, 1, 2, 2, 3], [1.0, 0.0, 0.0, 3.0, 0.0, 1.0])
+        C = LinearSolve._lhl_sparse_sub(A, B)
+        @test C.colptr == A.colptr && C.rowval == A.rowval
+        @test nnz(C) == nnz(A)
+        @test Matrix(C) == Matrix(A) - Matrix(B)
+
+        D = SparseMatrixCSC(3, 3, [1, 2, 3, 4], [3, 2, 1], [5.0, 0.0, -2.0])
+        E = LinearSolve._lhl_sparse_sub(A, D)
+        @test Matrix(E) == Matrix(A) - Matrix(D)
+        @test nnz(E) == 8 # union keeps stored and cancelled zeros
+
+        Z = spzeros(Float64, 0, 0)
+        @test nnz(LinearSolve._lhl_sparse_sub(Z, Z)) == 0
+
+        # _lhl_assembled with all shifted diagonals already stored
+        m = [1.0, 0.0, 4.0]
+        S1 = LinearSolve._lhl_assembled(A, m, 1.0)
+        @test S1.colptr == A.colptr && S1.rowval == A.rowval
+        @test nnz(S1) == nnz(A)
+        @test Matrix(S1) == Matrix(A) - Diagonal(m)
+
+        # _lhl_assembled inserts missing shifted diagonal while preserving stored zeros
+        A_nodiag = SparseMatrixCSC(2, 2, [1, 2, 3], [2, 1], [0.0, 2.0])
+        m2 = [3.0, 0.0]
+        S2 = LinearSolve._lhl_assembled(A_nodiag, m2, 1.5)
+        @test nnz(S2) == 3
+        @test Matrix(S2) == Matrix(A_nodiag) - Diagonal(m2 ./ 1.5)
+        @test iszero(S2[2, 1])
+    end
+
+    @testset "assembled sparse diagonal reuses symbolic plan across zero toggles" begin
+        # Trigger assembled mode via huge mass ratio (lo <= sqrt(eps) * hi)
+        pattern = SparseMatrixCSC(
+            3, 3, [1, 3, 6, 8], [1, 2, 1, 2, 3, 2, 3],
+            [4.0, 0.0, 0.5, 2.0, 0.0, 0.3, 5.0]
+        )
+        m = [1.0, 1.0e12, 2.0]
+        γ = 1.0
+        J = copy(pattern)
+        W = WOperator{true}(Diagonal(m), γ, J, zeros(3))
+        b = [1.0, 2.0, 3.0]
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        @test c.assembled
+        @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γ) \ b
+        colptr0, rowval0, ws0 = copy(c.effective.colptr), copy(c.effective.rowval), c.ws
+        @test colptr0 == pattern.colptr && rowval0 == pattern.rowval
+
+        # Toggle stored zeros -> nonzeros -> zeros and exact diagonal cancellation
+        for vals in (
+                [4.0, 0.4, 0.5, 2.0, -0.2, 0.3, 5.0],
+                [4.0, 0.4, 0.5, 1.0e12, -0.2, 0.3, 5.0],
+                [4.0, 0.0, 0.5, 2.0, 0.0, 0.3, 5.0],
+            )
+            nonzeros(J) .= vals
+            mark_jacobian_updated!(W)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test c.assembled
+            @test c.effective.colptr == colptr0 && c.effective.rowval == rowval0
+            @test c.ws === ws0
+            @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γ) \ b
+        end
+    end
+
+    @testset "sparse index-1 Schur reuses symbolic plan across zero toggles" begin
+        # d = [1, 2], a = [3]; uncoupled diagonal aa = [-2.0].
+        # (da * ad)[1, 1] = (1.0 * 1.0) / (-2.0) = -0.5; setting J[1, 1] = -0.5
+        # makes S[1, 1] = J[1, 1] - (da * ad)[1, 1] = 0.0 exactly.
+        pattern = SparseMatrixCSC(
+            3, 3, [1, 4, 6, 9], [1, 2, 3, 1, 2, 1, 2, 3],
+            [-0.5, 0.0, 1.0, 0.2, -3.0, 1.0, 0.4, -2.0]
+        )
+        m = [1.0, 2.0, 0.0]
+        γ = 0.5
+        J = copy(pattern)
+        W = WOperator{true}(Diagonal(m), γ, J, zeros(3))
+        b = [1.0, -1.0, 0.5]
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        @test !c.assembled && c.schur !== nothing
+        @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γ) \ b
+        colptr0, rowval0, ws0 = copy(c.effective.colptr), copy(c.effective.rowval), c.ws
+        @test nnz(c.effective) == 4 # all 2x2 slots kept including stored/cancelled zeros
+
+        for (jvals, γi) in (
+                ([-1.5, 0.3, 1.0, 0.2, -3.0, 1.0, 0.4, -2.0], 0.25),
+                ([-0.5, 0.0, 1.0, 0.2, -3.0, 1.0, 0.4, -2.0], 0.5),
+            )
+            nonzeros(J) .= jvals
+            mark_jacobian_updated!(W)
+            update_coefficients!(W; gamma = γi)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test !c.assembled && c.schur !== nothing
+            @test c.effective.colptr == colptr0 && c.effective.rowval == rowval0
+            @test c.ws === ws0
+            @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γi) \ b
+        end
+    end
+end

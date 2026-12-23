@@ -93,7 +93,8 @@ EnumX.@enumx NonstructuralZeros begin
     """
     `NonstructuralZeros.Auto`
 
-    Default. Detect from the starting matrix: enable the reduction when a
+    Default. If the stored entries are all zero or all one, defer detection
+    until the first matrix with other values. Enable the reduction when a
     sufficient fraction of the stored entries are numerically zero (see
     `LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD`), starting in cached-union
     mode and switching to per-solve `dropzeros` if the zeros prove non-persistent
@@ -168,8 +169,8 @@ sol = solve!(cache)
     and how a sparse factorization should drop them (see `NonstructuralZeros`).
     Defaults to `NonstructuralZeros.Auto`.
 
-      + `NonstructuralZeros.Auto` (default): detect from the starting matrix and
-        adapt (cached union, falling back to per-solve dropzeros if non-persistent).
+      + `NonstructuralZeros.Auto` (default): skip all-zero and all-one prototypes
+        when detecting zeros, then adapt using a cached union or per-solve `dropzeros`.
       + `NonstructuralZeros.None`: none worth dropping; never reduce (bit-identical).
       + `NonstructuralZeros.Persistent`: present at stable positions; cached-union
         reduction.
@@ -228,8 +229,11 @@ const NONPERSISTENT_ZERO_FRACTION = 0.5
 # `init_sparse_reduction(A, assumptions)` returns either `nothing` (no reduction
 # for this A) or a concrete reduction-state object; `reduce_operand!(red, A)`
 # returns the matrix to factor (the reduced operand when active, else `A`).
+# `solve!` passes `cache.isfresh` as a third argument, which lets a warm solve skip
+# a reduction that would only copy `A`.
 init_sparse_reduction(A, assumptions) = nothing
 reduce_operand!(::Nothing, A) = A
+reduce_operand!(::Nothing, A, isfresh) = A
 
 """
     LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, issq, S}
@@ -256,7 +260,7 @@ calling the constructor directly.
   - `verbose::Tlv`: Verbosity specification.
   - `assumptions::OperatorAssumptions{issq}`: Properties promised about `A`.
   - `sensealg::S`: Sensitivity algorithm associated with the solve.
-  - `sparse_reduction::Tred`: State for persistent sparse-pattern reduction, or `nothing`.
+  - `sparse_reduction::Tred`: Sparse reduction state, a checked cuDSS pattern, or `nothing`.
   - `alias_A::Bool`: Whether the solver may use the caller's coefficient matrix directly,
     including for in-place factorization when supported by the algorithm.
 
@@ -296,9 +300,8 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     verbose::Tlv
     assumptions::OperatorAssumptions{issq}
     sensealg::S
-    # Persistent-nonstructural-zero reduction state for standalone sparse
-    # factorizations (`nothing` otherwise; the default solver carries its own in
-    # `DefaultLinearSolverInit`). Set once at `init`; persists across `reinit!`.
+    # Standalone sparse reduction or a cuDSS analysis snapshot. The default
+    # solver carries its CSC reduction in `DefaultLinearSolverInit`.
     sparse_reduction::Tred
     # Resolved `LinearAliasSpecifier.alias_A` from `init` (defaults applied, so
     # never `nothing`). `true` means the user permitted overwriting `A`, which
@@ -922,10 +925,12 @@ function __init(
     isfresh = true
     precsisfresh = false
 
-    # Standalone sparse factorizations may drop persistent nonstructural zeros (the
-    # default carries its own reduction in DefaultLinearSolverInit, so skip it here).
-    sparse_reduction = alg isa AbstractSparseFactorization ?
-        init_sparse_reduction(A, assumptions) : nothing
+    sparse_reduction = if alg isa AbstractSparseFactorization
+        init_sparse_reduction(A, assumptions)
+    elseif _checks_lu_pattern(alg) && cudss_loaded(A)
+        # lu_instance has already run analysis before the first solve.
+        _CSRPattern(A)
+    end
 
     return _build_linear_cache(
         A, b, u0_, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
@@ -961,7 +966,8 @@ function SciMLBase.reinit!(
     )
     (; alg, cacheval, abstol, reltol, maxiters, verbose, assumptions, sensealg) = cache
 
-    isfresh = !isnothing(A)
+    A_changed = !isnothing(A)
+    isfresh = A_changed
     precsisfresh = !reuse_precs && (isfresh || !isnothing(p))
     isfresh |= cache.isfresh
     precsisfresh |= cache.precsisfresh
@@ -974,7 +980,9 @@ function SciMLBase.reinit!(
     Pl = cache.Pl
     Pr = cache.Pr
 
-    cache.A = A
+    # Assigning `A` discards the factorization state (including the default
+    # solver's QR fallback), so only do it for a new `A`.
+    A_changed && (cache.A = A)
     cache.generic_factorization_invalid = invalid
     cache.b = b
     cache.u = u
@@ -1052,9 +1060,23 @@ solution is written into `cache.u` as usual.
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
+function _batch_buffer!(cache, src)
+    u = cache.u
+    if u isa AbstractMatrix && src isa AbstractMatrix && axes(u) != axes(src)
+        dest = similar(u, axes(src))
+        dest isa typeof(u) || throw(DimensionMismatch("cannot resize the solution buffer"))
+        cache.u = dest
+        return dest
+    end
+    return u
+end
+
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     alg = cache.alg
+    b = cache.b
     if cache.isfresh
+        # The forward setup solve writes cache.u before the adjoint uses b.
+        Base.mightalias(cache.u, b) && (b = copy(b))
         setup = solve!(cache, alg, args...; kwargs...)
         if cache.isfresh && !SciMLBase.successful_retcode(setup.retcode) &&
                 (
@@ -1064,10 +1086,10 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
             return setup
         end
     end
-    u, retcode = _adjoint_solve_result(cache, cache.b)
-    copyto!(cache.u, u)
+    u, retcode = _adjoint_solve_result(cache, b)
+    copyto!(_batch_buffer!(cache, u), u)
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, cache; retcode
+        alg, cache.u, nothing, nothing; retcode
     )
 end
 
@@ -1157,11 +1179,11 @@ function SciMLBase.solve(
     elseif alg isa LUFactorization
         F = lu(prob.A, check = false)
         if !LinearAlgebra.issuccess(F)
-            # Match dense `LUFactorization` on singular input: report Failure
+            # Match dense `LUFactorization` on singular input: report Singular
             # with the (zero-)initialized `u` instead of throwing.
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
             return SciMLBase.build_linear_solution(
-                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
         u = F \ prob.b
@@ -1176,7 +1198,7 @@ function SciMLBase.solve(
         if !gesv_ok
             u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
             return SciMLBase.build_linear_solution(
-                alg, u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, u, nothing, nothing; retcode = ReturnCode.Singular
             )
         end
     elseif alg isa QRFactorization

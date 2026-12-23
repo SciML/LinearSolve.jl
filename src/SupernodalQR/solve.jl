@@ -109,11 +109,21 @@ function _apply_front_q!(W::AbstractVecOrMat, F::SupernodalQRFactor, ws, s::Int,
         τ = adj ? conj(tau[q]) : tau[q]
         iszero(τ) && continue
         last = ve[q]                 # the reflector's staircase end
-        acc = Y[q, c]
+        mx = abs(Y[q, c])
+        for i in (q + 1):last
+            mx = max(mx, abs(Y[i, c]))
+        end
+        Tr = typeof(mx)
+        ys = one(Tr)
+        if isfinite(mx) && mx > sqrt(floatmax(Tr))
+            ys = ldexp(one(Tr), exponent(mx))
+        end
+        acc = Y[q, c] / ys
         @simd for i in (q + 1):last
-            acc += conj(Fs[i, j]) * Y[i, c]
+            acc += conj(Fs[i, j]) * (Y[i, c] / ys)
         end
         acc *= τ
+        acc *= ys
         Y[q, c] -= acc
         @simd for i in (q + 1):last
             Y[i, c] -= Fs[i, j] * acc
@@ -305,6 +315,42 @@ end
     return isone(s) ? v : v / s
 end
 
+# Power-of-two RHS scale used only when every nonzero entry survives the
+# division; mixed tiny entries stay unscaled so they are not flushed to zero.
+function _safe_rhs_scale(B::AbstractVecOrMat)
+    Tr = real(float(eltype(B)))
+    mx = zero(Tr)
+    mn = Tr(Inf)
+    @inbounds for v in B
+        a = Tr(abs(v))
+        isfinite(a) || return one(Tr)
+        iszero(a) && continue
+        mx = max(mx, a)
+        mn = min(mn, a)
+    end
+    (iszero(mx) || mx <= sqrt(floatmax(Tr))) && return one(Tr)
+    s = ldexp(one(Tr), exponent(mx))
+    iszero(mn / s) && return one(Tr)
+    return s
+end
+
+function _unscale_cols!(X::AbstractVecOrMat, F::SupernodalQRFactor)
+    cs = F.colscale
+    @inbounds for c in 1:size(X, 2), j in 1:size(X, 1)
+        s = cs[j]
+        isone(s) || (X[j, c] /= s)
+    end
+    return X
+end
+
+function _scale_rhs_sol!(X::AbstractVecOrMat, sb)
+    isone(sb) && return X
+    @inbounds for c in 1:size(X, 2), j in 1:size(X, 1)
+        X[j, c] *= sb
+    end
+    return X
+end
+
 function _solve_block!(X::AbstractVecOrMat, F::SupernodalQRFactor{Tv}, B::AbstractVecOrMat) where {Tv}
     T = promote_type(Tv, eltype(B), eltype(X))
     sym = F.sym
@@ -313,10 +359,16 @@ function _solve_block!(X::AbstractVecOrMat, F::SupernodalQRFactor{Tv}, B::Abstra
     ws = _ensure_ws!(F, T, k)
     W = _bview(ws.W, B)
     C = _bview(ws.C, B)
-    s = F.scale
     if sym.transposed
         @inbounds for c in 1:k, i in eachindex(qf)
-            C[i, c] = _scaled_rhs(B[qf[i], c], s)
+            j = qf[i]
+            C[i, c] = _scaled_rhs(B[j, c], F.colscale[j])
+        end
+        sb = _safe_rhs_scale(C)
+        if !isone(sb)
+            @inbounds for c in 1:k, i in eachindex(qf)
+                C[i, c] = _scaled_rhs(C[i, c], sb)
+            end
         end
         if F.aux === nothing
             if isempty(F.dead)
@@ -347,9 +399,11 @@ function _solve_block!(X::AbstractVecOrMat, F::SupernodalQRFactor{Tv}, B::Abstra
         _cols_to_slots!(W, F, C)
         _apply_q!(F, ws, W, false)
         copyto!(X, W)
+        _scale_rhs_sol!(X, sb)
     else
+        sb = _safe_rhs_scale(B)
         @inbounds for c in 1:k, i in axes(B, 1)
-            W[i, c] = _scaled_rhs(B[i, c], s)
+            W[i, c] = _scaled_rhs(B[i, c], sb)
         end
         _apply_q!(F, ws, W, true)
         _slots_to_cols!(C, F, W)
@@ -362,15 +416,19 @@ function _solve_block!(X::AbstractVecOrMat, F::SupernodalQRFactor{Tv}, B::Abstra
                 X[j, c] = zero(eltype(X))
             end
         end
-        _singleton_solve!(X, F, B, s)
+        _singleton_solve!(X, F, B, sb)
+        _unscale_cols!(X, F)
+        _scale_rhs_sol!(X, sb)
     end
     return X
 end
 
 # x1 = R11⁻¹ (b1 - R12 x2) by substitution over the compacted singleton rows,
 # in reverse discovery order (R11 is upper triangular in that order).
+# Singleton R is stored in column-scaled units, so X holds S x until
+# `_unscale_cols!`.
 function _singleton_solve!(
-        X::AbstractVecOrMat, F::SupernodalQRFactor, B::AbstractVecOrMat, s
+        X::AbstractVecOrMat, F::SupernodalQRFactor, B::AbstractVecOrMat, sb
     )
     sym = F.sym
     nsing = length(sym.scol)
@@ -379,7 +437,7 @@ function _singleton_solve!(
     scolx = F.scolx
     sval = F.sval
     @inbounds for c in axes(B, 2), l in nsing:-1:1
-        acc = _scaled_rhs(B[sym.srow[l], c], s)
+        acc = _scaled_rhs(B[sym.srow[l], c], sb)
         for p in sptr[l]:(sptr[l + 1] - 1)
             acc -= sval[p] * X[scolx[p], c]
         end

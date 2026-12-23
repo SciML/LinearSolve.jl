@@ -348,6 +348,29 @@ end
     Ainf = sparse(reshape([Inf, 1.0, 1.0], 3, 1))
     sol = solve(LinearProblem(Ainf, [1.0, 1.0, 1.0]), alg)
     @test !SciMLBase.successful_retcode(sol)
+
+    # Mixed column magnitudes must keep a tiny pivot when rank detection is off.
+    Amix = sparse(Diagonal([1.0e200, 1.0e-200]))
+    bmix = [1.0e200, 1.0e-200]
+    xref = [1.0, 1.0]
+    for tol in (0.0, -1.0)
+        sol = solve(LinearProblem(Amix, bmix), SupernodalQRFactorization(tol = tol))
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ xref atol = 0 rtol = 8 * eps()
+        F = SNQR.snqr(Amix; tol = tol, singletons = false)
+        @test rank(F) == 2
+        @test F \ bmix ≈ xref atol = 0 rtol = 8 * eps()
+    end
+
+    # Mixed row magnitudes on the min-norm path (factors Aᴴ).
+    Amn = sparse([1.0e200 0.0 0.0; 0.0 1.0e-200 0.0])
+    bmn = [1.0e200, 1.0e-200]
+    xrefn = [1.0, 1.0, 0.0]
+    for tol in (0.0, -1.0)
+        sol = solve(LinearProblem(Amn, bmn), SupernodalQRFactorization(tol = tol, wide = :minnorm))
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ xrefn atol = 0 rtol = 8 * eps()
+    end
 end
 
 @testset "sparse Symmetric wrapper cache" begin

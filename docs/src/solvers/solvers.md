@@ -365,7 +365,9 @@ SupernodalQRFactorization
     SuiteSparse's GPL components (`Base.USE_GPL_LIBS = false`), where SPQR is
     not. It returns least-squares solutions — basic ones (as SPQR) for wide or
     rank-deficient systems, or minimum-norm ones for wide systems with
-    `wide = :minnorm`.
+    `wide = :minnorm`. Columns whose largest magnitude lies outside
+    `[sqrt(floatmin), sqrt(floatmax)]` are scaled by a power of two before
+    factorization; explicit `tol` values stay in the original units.
 
 ### ParU (SuiteSparse)
 

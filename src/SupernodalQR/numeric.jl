@@ -65,7 +65,7 @@ mutable struct SupernodalQRFactor{Tv, Tr <: Real, Ti <: Integer}
     dead::Vector{Int}              # dead multifrontal columns
     deadidx::Vector{Int}           # multifrontal column -> index into `dead`, 0 if live
     aux::Any                       # sparse QR of live Rᴴ rows, or nothing
-    scale::Tr                      # power-of-two factor applied to A, b, and usertol
+    colscale::Vector{Tr}           # per-column power-of-two scales of B
     finite::Bool                   # false when A has a non-finite entry
     # R rows of fronts that touch dead columns, packed to their live columns
     # for the back substitution (dead columns have x = 0): Rp[s] is
@@ -97,49 +97,67 @@ end
 
 LinearAlgebra.rank(F::SupernodalQRFactor) = F.rank
 
-# Value of the p-th entry of B's row-wise access.
+@inline function _b_column(sym::QRSymbolic, c::Int)
+    c > 0 && return sym.qf[c]
+    c < 0 && return sym.scol[-c]
+    return 0
+end
+
+@inline function _col_scale(F::SupernodalQRFactor, bcol::Int)
+    bcol == 0 && return one(eltype(F.colscale))
+    return @inbounds F.colscale[bcol]
+end
+
+# Value of the p-th entry of B's row-wise access, divided by that column's scale.
 @inline function _bval(F::SupernodalQRFactor, nzA, p::Int)
     v = @inbounds nzA[F.sym.bpos[p]]
     v = F.sym.transposed ? conj(v) : v
-    s = F.scale
+    s = _col_scale(F, _b_column(F.sym, F.sym.bcol[p]))
     return isone(s) ? v : v / s
 end
 
-# Power-of-two scale so extreme finite entries sit near 1 before column norms
-# and Householder steps.  Non-finite entries are reported separately.
-function _matrix_scale(A::SparseMatrixCSC{Tv}) where {Tv}
+# Per-column power-of-two scales so extreme finite columns sit near 1 before
+# column norms and Householder steps.  Non-finite entries are reported separately.
+function _column_scales(A::SparseMatrixCSC{Tv}, transposed::Bool) where {Tv}
     Tr = real(float(Tv))
-    mx = zero(Tr)
+    mA, nA = size(A)
+    nc = transposed ? mA : nA
+    colmax = zeros(Tr, nc)
     finite = true
-    @inbounds for v in nonzeros(A)
-        a = Tr(abs(v))
+    Ai = rowvals(A)
+    Ax = nonzeros(A)
+    Ap = getcolptr(A)
+    @inbounds for j in 1:nA, p in Ap[j]:(Ap[j + 1] - 1)
+        a = Tr(abs(Ax[p]))
         if !isfinite(a)
             finite = false
         else
-            mx = max(mx, a)
+            c = transposed ? Ai[p] : j
+            colmax[c] = max(colmax[c], a)
         end
     end
-    finite || return zero(Tr), false
-    (iszero(mx) || !isfinite(mx)) && return one(Tr), true
+    colscale = ones(Tr, nc)
+    finite || return colscale, false
     lo = sqrt(floatmin(Tr))
     hi = sqrt(floatmax(Tr))
-    if mx < lo || mx > hi
-        return ldexp(one(Tr), exponent(mx)), true
+    @inbounds for c in 1:nc
+        mx = colmax[c]
+        (iszero(mx) || !isfinite(mx)) && continue
+        if mx < lo || mx > hi
+            colscale[c] = ldexp(one(Tr), exponent(mx))
+        end
     end
-    return one(Tr), true
+    return colscale, true
 end
 
 # Dead-column tolerance: the SPQR rule for `tol = nothing`, else the explicit
 # `usertol` (a negative value disables rank detection: no pivot is ever dead).
-# Both are expressed in the scaled units used by the fronts.
+# Both stay in the original units of A.
 function _set_tol!(F::SupernodalQRFactor{Tv, Tr}) where {Tv, Tr}
-    s = F.scale
     if F.defaulttol
-        F.tol = Tr(_default_tol(F.A, F.sym.transposed; scale = s))
-    elseif F.usertol < 0
-        F.tol = F.usertol
+        F.tol = Tr(_default_tol(F.A, F.sym.transposed))
     else
-        F.tol = F.usertol / s
+        F.tol = F.usertol
     end
     return F.tol
 end
@@ -368,8 +386,10 @@ function _factor_front!(F::SupernodalQRFactor{Tv}, s::Int) where {Tv}
             ok = true
             for q in 1:npc
                 # `!(… > tol)` so that a NaN pivot also sends the panel down
-                # the checked path
-                if !(abs(Fs[r + q - 1, j + q - 1]) > tol)
+                # the checked path.  Fronts store column-scaled values; restore
+                # the original remaining norm before comparing to `tol`.
+                cs = _col_scale(F, F.sym.qf[F.sym.sstart[s] + (j + q - 1) - 1])
+                if !(abs(Fs[r + q - 1, j + q - 1]) * cs > tol)
                     ok = false
                     break
                 end
@@ -391,7 +411,9 @@ function _factor_front!(F::SupernodalQRFactor{Tv}, s::Int) where {Tv}
             for jj in j:jend
                 r > mf && break
                 nrm = norm(view(Fs, r:mf, jj))
-                if jj <= np && nrm <= tol
+                cs = jj <= np ? _col_scale(F, F.sym.qf[F.sym.sstart[s] + jj - 1]) :
+                    one(tol)
+                if jj <= np && nrm * cs <= tol
                     for i in r:mf
                         Fs[i, jj] = zero(Tv)
                     end
@@ -435,7 +457,7 @@ function _compact_singletons!(F::SupernodalQRFactor{Tv}) where {Tv}
         for p in sym.brp[i]:(sym.brp[i + 1] - 1)
             cp = sym.bcol[p]
             v = nzA[sym.bpos[p]]
-            s = F.scale
+            s = _col_scale(F, _b_column(sym, cp))
             isone(s) || (v /= s)
             if cp == -l
                 F.spiv[l] = v
@@ -453,17 +475,14 @@ end
 # (the singleton set is fixed by the analysis; new values can invalidate it).
 function _singletons_ok(F::SupernodalQRFactor)
     nzA = nonzeros(F.A)
-    s = F.scale
     @inbounds for p in F.sym.spos
-        a = abs(nzA[p])
-        isone(s) || (a /= s)
-        a > F.tol || return false
+        abs(nzA[p]) > F.tol || return false
     end
     return true
 end
 
 function _factor_core!(F::SupernodalQRFactor{Tv, Tr}) where {Tv, Tr}
-    F.scale, F.finite = _matrix_scale(F.A)
+    F.colscale, F.finite = _column_scales(F.A, F.sym.transposed)
     if !F.finite
         F.rank = 0
         F.tol = Tr(NaN)

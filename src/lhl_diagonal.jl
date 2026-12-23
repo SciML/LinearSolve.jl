@@ -37,7 +37,14 @@ end
 function _lhl_matrix(J, T)
     if issparsematrixcsc(J)
         csc = make_SparseMatrixCSC(J)
-        return convert(SparseArrays.SparseMatrixCSC{T, eltype(rowvals(csc))}, csc)
+        Ti = eltype(rowvals(csc))
+        # Retaining stored and cancelled zeros during Schur fill or diagonal
+        # insertion can exceed narrow CSC index types even when the input fits.
+        m, n = size(csc)
+        if typemax(Ti) < typemax(Int) && Int128(m) * Int128(n) + 1 > typemax(Ti)
+            Ti = Int
+        end
+        return convert(SparseArrays.SparseMatrixCSC{T, Ti}, csc)
     end
     return convert(Matrix{T}, J)
 end

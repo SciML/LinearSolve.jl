@@ -860,6 +860,9 @@ export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
     CKTSOFactorization
 
 export LHLFactorization, lhl_for_newton, update_gamma!
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Expr(:public, :supports_diagonal_mass_matrix))
+end
 
 export LinearSolveFunction, DirectLdiv!, show_algorithm_choices, InvPreconditioner
 

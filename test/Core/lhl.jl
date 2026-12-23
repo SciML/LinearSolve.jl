@@ -1297,3 +1297,217 @@ end
         @test !Base.isexported(LinearSolve, :supports_diagonal_mass_matrix)
     end
 end
+
+@testset "LHL diagonal sparse assembly and Schur preserve stored zeros" begin
+    @testset "helper operations" begin
+        A = SparseMatrixCSC(3, 3, [1, 3, 5, 7], [1, 2, 1, 2, 2, 3], [1.0, 0.0, 2.0, 3.0, 0.0, 4.0])
+        B = SparseMatrixCSC(3, 3, [1, 3, 5, 7], [1, 2, 1, 2, 2, 3], [1.0, 0.0, 0.0, 3.0, 0.0, 1.0])
+        C = LinearSolve._lhl_sparse_sub(A, B)
+        @test C.colptr == A.colptr && C.rowval == A.rowval
+        @test nnz(C) == nnz(A)
+        @test Matrix(C) == Matrix(A) - Matrix(B)
+
+        D = SparseMatrixCSC(3, 3, [1, 2, 3, 4], [3, 2, 1], [5.0, 0.0, -2.0])
+        E = LinearSolve._lhl_sparse_sub(A, D)
+        @test Matrix(E) == Matrix(A) - Matrix(D)
+        @test nnz(E) == 8 # union keeps stored and cancelled zeros
+
+        Z = spzeros(Float64, 0, 0)
+        @test nnz(LinearSolve._lhl_sparse_sub(Z, Z)) == 0
+
+        # _lhl_assembled with all shifted diagonals already stored
+        m = [1.0, 0.0, 4.0]
+        S1 = LinearSolve._lhl_assembled(A, m, 1.0)
+        @test S1.colptr == A.colptr && S1.rowval == A.rowval
+        @test nnz(S1) == nnz(A)
+        @test Matrix(S1) == Matrix(A) - Diagonal(m)
+
+        # _lhl_assembled inserts missing shifted diagonal while preserving stored zeros
+        A_nodiag = SparseMatrixCSC(2, 2, [1, 2, 3], [2, 1], [0.0, 2.0])
+        m2 = [3.0, 0.0]
+        S2 = LinearSolve._lhl_assembled(A_nodiag, m2, 1.5)
+        @test nnz(S2) == 3
+        @test Matrix(S2) == Matrix(A_nodiag) - Diagonal(m2 ./ 1.5)
+        @test iszero(S2[2, 1])
+    end
+
+    @testset "assembled sparse diagonal reuses symbolic plan across zero toggles" begin
+        # Trigger assembled mode via huge mass ratio (lo <= sqrt(eps) * hi)
+        pattern = SparseMatrixCSC(
+            3, 3, [1, 3, 6, 8], [1, 2, 1, 2, 3, 2, 3],
+            [4.0, 0.0, 0.5, 2.0, 0.0, 0.3, 5.0]
+        )
+        m = [1.0, 1.0e12, 2.0]
+        γ = 1.0
+        J = copy(pattern)
+        W = WOperator{true}(Diagonal(m), γ, J, zeros(3))
+        b = [1.0, 2.0, 3.0]
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        @test c.assembled
+        @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γ) \ b
+        colptr0, rowval0, ws0 = copy(c.effective.colptr), copy(c.effective.rowval), c.ws
+        @test colptr0 == pattern.colptr && rowval0 == pattern.rowval
+
+        # Toggle stored zeros -> nonzeros -> zeros and exact diagonal cancellation
+        for vals in (
+                [4.0, 0.4, 0.5, 2.0, -0.2, 0.3, 5.0],
+                [4.0, 0.4, 0.5, 1.0e12, -0.2, 0.3, 5.0],
+                [4.0, 0.0, 0.5, 2.0, 0.0, 0.3, 5.0],
+            )
+            nonzeros(J) .= vals
+            mark_jacobian_updated!(W)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test c.assembled
+            @test c.effective.colptr == colptr0 && c.effective.rowval == rowval0
+            @test c.ws === ws0
+            @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γ) \ b
+        end
+    end
+
+    @testset "sparse index-1 Schur reuses symbolic plan across zero toggles" begin
+        # d = [1, 2], a = [3]; uncoupled diagonal aa = [-2.0].
+        # (da * ad)[1, 1] = (1.0 * 1.0) / (-2.0) = -0.5; setting J[1, 1] = -0.5
+        # makes S[1, 1] = J[1, 1] - (da * ad)[1, 1] = 0.0 exactly.
+        pattern = SparseMatrixCSC(
+            3, 3, [1, 4, 6, 9], [1, 2, 3, 1, 2, 1, 2, 3],
+            [-0.5, 0.0, 1.0, 0.2, -3.0, 1.0, 0.4, -2.0]
+        )
+        m = [1.0, 2.0, 0.0]
+        γ = 0.5
+        J = copy(pattern)
+        W = WOperator{true}(Diagonal(m), γ, J, zeros(3))
+        b = [1.0, -1.0, 0.5]
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        @test !c.assembled && c.schur !== nothing
+        @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γ) \ b
+        colptr0, rowval0, ws0 = copy(c.effective.colptr), copy(c.effective.rowval), c.ws
+        @test nnz(c.effective) == 4 # all 2x2 slots kept including stored/cancelled zeros
+
+        for (jvals, γi) in (
+                ([-1.5, 0.3, 1.0, 0.2, -3.0, 1.0, 0.4, -2.0], 0.25),
+                ([-0.5, 0.0, 1.0, 0.2, -3.0, 1.0, 0.4, -2.0], 0.5),
+            )
+            nonzeros(J) .= jvals
+            mark_jacobian_updated!(W)
+            update_coefficients!(W; gamma = γi)
+            sol = solve!(cache)
+            @test SciMLBase.successful_retcode(sol)
+            @test !c.assembled && c.schur !== nothing
+            @test c.effective.colptr == colptr0 && c.effective.rowval == rowval0
+            @test c.ws === ws0
+            @test sol.u ≈ (Matrix(J) - Diagonal(m) ./ γi) \ b
+        end
+    end
+
+    @testset "narrow Int16 CSC widens before preserving zeros" begin
+        J = spdiagm(0 => fill(-2.0, 183))
+        J[1:181, 183] .= -0.5
+        J[183, 1:181] .= 0.5
+        J[182, 1:10] .= 0.125
+        J[1, 2:11] .= 0.125
+        A = SparseMatrixCSC{Float64, Int16}(J)
+        M = Diagonal([ones(182); 0.0])
+        b = ones(183)
+        W = WOperator{true}(M, 1.0, A, zero(b))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        @test !c.assembled && c.schur !== nothing
+        @test eltype(c.effective.rowval) === Int
+        @test sol.u ≈ (Matrix(A) - M) \ b
+        colptr0, rowval0, ws0 = copy(c.effective.colptr), copy(c.effective.rowval), c.ws
+        mark_jacobian_updated!(W)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test c.effective.colptr == colptr0 && c.effective.rowval == rowval0
+        @test c.ws === ws0
+        @test sol.u ≈ (Matrix(A) - M) \ b
+
+        n = 3650
+        J2 = spdiagm(
+            -4 => fill(0.01, n - 4), -3 => fill(0.01, n - 3), -2 => fill(0.01, n - 2),
+            -1 => fill(0.01, n - 1), 1 => fill(0.01, n - 1), 2 => fill(0.01, n - 2),
+            3 => fill(0.01, n - 3), 4 => fill(0.0, n - 4)
+        )
+        J2[1, 1] = -2.0
+        A2 = SparseMatrixCSC{Float64, Int16}(J2)
+        m2 = ones(n)
+        m2[1] = 1.0e-10
+        M2 = Diagonal(m2)
+        b2 = ones(n)
+        W2 = WOperator{true}(M2, 1.0, A2, zero(b2))
+        cache2 = init(LinearProblem(W2, b2), LHLFactorization())
+        sol2 = solve!(cache2)
+        c2 = cache2.cacheval
+        @test SciMLBase.successful_retcode(sol2)
+        @test c2.assembled
+        @test eltype(c2.effective.rowval) === Int
+        @test nnz(c2.effective) == 32830
+        @test norm(A2 * sol2.u - M2 * sol2.u - b2, Inf) <= 1.0e-10 * norm(b2, Inf)
+        colptr2, rowval2, ws2 = copy(c2.effective.colptr), copy(c2.effective.rowval), c2.ws
+        A2[1, 1] = -3.0
+        mark_jacobian_updated!(W2)
+        sol2 = solve!(cache2)
+        @test SciMLBase.successful_retcode(sol2)
+        @test c2.effective.colptr == colptr2 && c2.effective.rowval == rowval2
+        @test c2.ws === ws2
+        @test norm(A2 * sol2.u - M2 * sol2.u - b2, Inf) <= 1.0e-10 * norm(b2, Inf)
+    end
+
+    @testset "BigInt CSC indices stay supported" begin
+        J = sparse(BigInt[1, 2], BigInt[1, 2], [-2.0, -3.0])
+        W = WOperator{true}(Diagonal([1.0, 2.0]), 1.0, J, zeros(2))
+        cache = init(LinearProblem(W, ones(2)), LHLFactorization())
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [-1 / 3, -1 / 5]
+        J[1, 1] = -4.0
+        mark_jacobian_updated!(W)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [-1 / 5, -1 / 5]
+    end
+
+    @testset "large Int32 scalar CSC refresh avoids full matrix reallocation" begin
+        n = 46341
+        J = SparseMatrixCSC{Float64, Int32}(
+            spdiagm((k => fill(k == 0 ? -3.0 : 0.01, n - k) for k in 0:7)...)
+        )
+        M = Diagonal(ones(n))
+        b = ones(n)
+        W = WOperator{true}(M, 0.5, J, zeros(n))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        ws0 = c.ws
+        # Warm once before measuring a marked numeric refresh
+        J[1, 1] = -4.0
+        mark_jacobian_updated!(W)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        J[1, 1] = -3.0
+        mark_jacobian_updated!(W)
+        alloc = @allocated solve!(cache)
+        @test alloc < sizeof(nonzeros(J))
+        @test c.ws === ws0
+        @test norm(J * cache.u - 2.0 * cache.u - b, Inf) <= 1.0e-12 * norm(b, Inf)
+        # Moving a stored position must still trigger reanalysis
+        J2 = copy(J)
+        J2[3, 1] = 0.02
+        W2 = WOperator{true}(M, 0.5, J2, zeros(n))
+        cache.A = W2
+        sol2 = solve!(cache)
+        @test SciMLBase.successful_retcode(sol2)
+        @test c.ws !== ws0
+        @test norm(J2 * cache.u - 2.0 * cache.u - b, Inf) <= 1.0e-12 * norm(b, Inf)
+    end
+end

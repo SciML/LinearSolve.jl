@@ -494,6 +494,64 @@ end
     end
 end
 
+@testset "refined solve between disjoint blocks of one matrix does not copy it" begin
+    n, k = 2000, 16
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, n)))
+    function refined_allocations(X, F, B)
+        SNLU.solve!(X, F, B; refine = 1)
+        return @allocated SNLU.solve!(X, F, B; refine = 1)
+    end
+    top, bottom = 1:n, (n + 1):2n
+    cart = CartesianIndex.(1:k)
+    ints = 1:k
+    # (rows of B, columns of B, rows of X, columns of X)
+    for (ib, jb, ix, jx) in (
+            (top, cart, bottom, :),
+            (top, ints, bottom, cart),
+            (CartesianIndex.(top), :, CartesianIndex.(bottom), :),
+            (CartesianIndex.(top), ints, bottom, ints),
+            (collect(top), :, collect(bottom), :),
+            (1:2:(2n), cart, 2:2:(2n), cart),
+            (collect(1:2:(2n)), :, collect(reverse(2:2:(2n))), :),
+            (shuffle(1:2:(2n)), :, shuffle(2:2:(2n)), :),      # copied into the workspace
+            (top, :, shuffle(bottom), shuffle(ints)),
+        )
+        C = zeros(2n, k)
+        B, X = view(C, ib, jb), view(C, ix, jx)
+        B .= 4
+        # A right-hand side in its own array needs no copy. Vector row selectors allocate in the
+        # residual product either way, so allow well under one column more than that.
+        separate = view(copy(C), ib, jb)
+        @test refined_allocations(X, F, B) <
+            refined_allocations(X, F, separate) + sizeof(Float64) * n
+        @test all(==(2), X)
+        @test all(==(4), B)
+    end
+    # Blocks that only a copy can separate reuse the workspace too.
+    C = zeros(2n * k)
+    B = reshape(view(C, 1:(n * k)), n, k)
+    X = reshape(view(C, (n * k + 1):(2n * k)), n, k)
+    B .= 4
+    @test refined_allocations(X, F, B) < sizeof(Float64) * n
+    @test all(==(2), X)
+    @test all(==(4), B)
+end
+
+@testset "refined solve between overlapping row selections of one matrix" begin
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, 2)))
+    for (out, rhs) in (
+            ([2, 3], [1, 2]),
+            (CartesianIndex.([2, 3]), 1:2),
+            (2:3, CartesianIndex.([1, 2])),
+            ([3, 2], CartesianIndex.([2, 1])),
+        )
+        C = [2.0 4.0; 6.0 8.0; 10.0 12.0]
+        expected = C[rhs, :] ./ 2
+        SNLU.solve!(view(C, out, :), F, view(C, rhs, :); refine = 1)
+        @test C[out, :] == expected
+    end
+end
+
 @testset "refined solve with column selectors of different index types" begin
     F = SNLU.snlu(spdiagm(0 => fill(2.0, 2)))
     C = reshape(collect(1.0:6.0), 2, 3)

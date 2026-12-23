@@ -432,23 +432,31 @@ function _mightalias(x, b)
 end
 
 # `Diagonal` has no `dataids` of its own, so `mightalias` never sees its storage.
-_mightalias(x, b::LinearAlgebra.Diagonal) = _mightalias(x, b.diag)
+_mightalias(x, b::LinearAlgebra.Diagonal) = _mightalias(x, parent(b))
 
-# `mightalias` cannot tell two column selections of one matrix apart.
-# Integer selectors only: a `CartesianIndex` never compares equal to the same column number.
-_disjoint_columns(X, B) = false
-function _disjoint_columns(
-        X::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector{<:Integer}}},
-        B::SubArray{<:Any, 2, <:Matrix, <:Tuple{Any, AbstractVector{<:Integer}}}
-    )
-    return parent(X) === parent(B) && _disjoint_selectors(parentindices(X)[2], parentindices(B)[2])
+# `mightalias` cannot tell two column selections of one matrix apart, and gives up on rows
+# selected by vectors. Two views of one array are distinct if any dimension selects apart.
+_disjoint_views(X, B) = false
+function _disjoint_views(X::SubArray{<:Any, 2, <:Array}, B::SubArray{<:Any, 2, <:Array})
+    a, b = parentindices(X), parentindices(B)
+    return parent(X) === parent(B) && length(a) == length(b) && any(map(_disjoint_selectors, a, b))
 end
 
-# `isdisjoint` builds a `Set` for wide vectors; monotonic selectors can be merged instead.
-function _disjoint_selectors(a, b)
+# A `CartesianIndex{1}` never compares equal to the same integer position.
+_positions(i::Integer) = i:i
+_positions(i::AbstractVector{<:Integer}) = i
+_positions(i::AbstractVector{<:CartesianIndex{1}}) = reinterpret(Int, i)
+_positions(i) = nothing
+
+# Allocation-free: unsorted selectors with interleaved ranges count as overlapping.
+_disjoint_selectors(a, b) = _disjoint_positions(_positions(a), _positions(b))
+_disjoint_positions(a, b) = false
+function _disjoint_positions(a::AbstractVector, b::AbstractVector)
+    (isempty(a) || isempty(b)) && return true
+    (lo_a, hi_a), (lo_b, hi_b) = extrema(a), extrema(b)
+    (hi_a < lo_b || hi_b < lo_a) && return true
     up_a, up_b = issorted(a), issorted(b)
-    (up_a || issorted(a; rev = true)) && (up_b || issorted(b; rev = true)) ||
-        return isdisjoint(a, b)
+    (up_a || issorted(a; rev = true)) && (up_b || issorted(b; rev = true)) || return false
     # Walk both from their smallest element.
     i, di = up_a ? (firstindex(a), 1) : (lastindex(a), -1)
     j, dj = up_b ? (firstindex(b), 1) : (lastindex(b), -1)
@@ -492,9 +500,11 @@ number of iterative-refinement steps; `:auto` refines (up to 3 steps,
 stopping early on stagnation) whenever the factorization was numerically
 delicate — static pivot perturbation occurred or MC64 matching preprocessing
 was applied — and does 0 steps otherwise.  This is the accuracy-recovery
-mechanism the Schenk–Gärtner method prescribes for restricted pivoting.  Allocation-free after
-warmup.  A destination with repeated storage, such as a view selecting one column twice, is not
-supported.
+mechanism the Schenk–Gärtner method prescribes for restricted pivoting.  Unrefined solves reuse
+the factor's workspaces once they are large enough.  Some refined solves allocate a copy of the
+right-hand side when it may share storage with the destination.  A destination with repeated
+storage, such as a view selecting one column twice, is not supported.  Storage shared through a
+view of a `Diagonal` or through a `Bidiagonal` band is not detected.
 """
 function solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector;
@@ -508,6 +518,11 @@ end
 # row scaling brings it into range.
 _copy_rhs!(F::SupernodalLUFactor{Tv}, b::AbstractVector{Tv}) where {Tv} = copyto!(F.btmp, b)
 _copy_rhs!(::SupernodalLUFactor, b::AbstractVector) = Vector(b)
+# The column-by-column path leaves the matrix workspace free to hold the copy.
+function _copy_rhs!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix{Tv}) where {Tv}
+    return copyto!(_scratch_mat!(F, size(B, 2)), B)
+end
+_copy_rhs!(::SupernodalLUFactor, B::AbstractMatrix) = copy(B)
 
 # Solve with up to `nref` refinement steps. Returns `true` if a step was rejected
 # because it did not lower the residual.
@@ -566,8 +581,8 @@ function solve!(
     end
     # Writing one column of `X` must not change a later column of `B`. When `X === B`
     # each column aliases only itself, which the vector solve handles.
-    if X !== B && _mightalias(X, B) && !_disjoint_columns(X, B)
-        return _refine_columns!(X, F, copy(B), nref)
+    if X !== B && _mightalias(X, B) && !_disjoint_views(X, B)
+        return _refine_columns!(X, F, _copy_rhs!(F, B), nref)
     end
     return _refine_columns!(X, F, B, nref)           # refined: column-by-column
 end

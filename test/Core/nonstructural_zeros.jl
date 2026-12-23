@@ -136,11 +136,11 @@ reduction(cache) = cache.cacheval.sparse_reduction
         @test !red.cache_union          # per-solve from the first solve, no union caching
     end
 
-    @testset "inconsistent zeros: auto switches to per-solve dropzeros" begin
+    @testset "inconsistent zeros: auto deactivates, Present drops per solve" begin
         # Fixed stored pattern = diagonal + 5 super-diagonal bands, but each step
-        # only ONE band is nonzero (rotating). The union of ever-nonzero positions
-        # grows to the full pattern, so the cached-union reduction bloats; auto must
-        # switch to dropping each matrix's own zeros per solve.
+        # only ONE band is nonzero (rotating). Under Auto the union grows past
+        # NONPERSISTENT_ZERO_FRACTION, so Auto deactivates to preserve symbolic reuse
+        # on the full pattern. Under Present, per-solve dropzeros stays active.
         m = 16
         bands = 1:5
         I = Int[]
@@ -168,15 +168,35 @@ reduction(cache) = cache.cacheval.sparse_reduction
         steps = [inc_step(Pin, m, s) for s in 0:11]
         bin = collect(1.0:m)
         cache = init(LinearProblem(copy(steps[1]), copy(bin)))   # auto
+        nanalyze_at_deactivate = nothing
         for A in steps
             cache.A = copy(A)
             cache.b = copy(bin)
             sol = solve!(cache)
             @test sol.u ≈ Matrix(A) \ bin rtol = 1.0e-8
+            red = reduction(cache)
+            if !red.active && nanalyze_at_deactivate === nothing
+                nanalyze_at_deactivate = red.nanalyze
+            end
         end
         red = reduction(cache)
-        @test red.active
-        @test !red.cache_union          # bloated union => switched to per-solve dropzeros
+        @test !red.active
+        @test nanalyze_at_deactivate !== nothing
+        @test red.nanalyze == nanalyze_at_deactivate
+
+        cpresent = init(
+            LinearProblem(copy(steps[1]), copy(bin));
+            assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+        )
+        for A in steps
+            cpresent.A = copy(A)
+            cpresent.b = copy(bin)
+            @test solve!(cpresent).u ≈ Matrix(A) \ bin rtol = 1.0e-8
+        end
+        rpresent = reduction(cpresent)
+        @test rpresent.active
+        @test !rpresent.cache_union
+        @test rpresent.nanalyze == length(steps)
     end
 
     @testset "standalone sparse solvers apply the reduction" begin
@@ -463,9 +483,11 @@ reduction(cache) = cache.cacheval.sparse_reduction
         ]
         Base.USE_GPL_LIBS && push!(algs, UMFPACKFactorization)
         seqs = ["fill-in" => As, "switch" => As_switch]
-        for Alg in algs, check_pattern in (true, false), (seqname, seq) in seqs
-            @testset "$(nameof(Alg)) $seqname check_pattern = $check_pattern" begin
-                cache = init(LinearProblem(copy(seq[1]), b), Alg(; check_pattern))
+        for Alg in algs, check_pattern in (true, false), (seqname, seq) in seqs,
+                nz in (NonstructuralZeros.Auto, NonstructuralZeros.Present)
+            @testset "$(nameof(Alg)) $seqname check_pattern = $check_pattern $nz" begin
+                assumptions = OperatorAssumptions(true; nonstructural_zeros = nz)
+                cache = init(LinearProblem(copy(seq[1]), b), Alg(; check_pattern); assumptions)
                 for A in seq
                     cache.A = copy(A)
                     sol = solve!(cache)
@@ -668,7 +690,11 @@ reduction(cache) = cache.cacheval.sparse_reduction
         cache.A = cache.A
         cache.b = B * x
         @test solve!(cache).u ≈ x
-        @test !red.cache_union && red.structure_changed
+        @test !red.active && red.structure_changed
+        cache.A = copy(B)
+        cache.b = B * x
+        @test solve!(cache).u ≈ x
+        @test !red.active && !red.structure_changed
     end
 
     @testset "a warm solve leaves the reduction pattern check intact" begin
@@ -804,4 +830,179 @@ end
     for alg in (KLUFactorization(), PureKLUFactorization())
         @test solve(LinearProblem(A, [4.0, 12.0]), alg).u ≈ [2.0, 3.0]
     end
+end
+
+# https://github.com/SciML/LinearSolve.jl/issues/1596
+@testset "Auto deactivates on non-persistent zeros with flickering leftovers" begin
+    m = 24
+    I_idx = Int[]
+    J_idx = Int[]
+    for j in 1:m
+        push!(I_idx, j); push!(J_idx, j)
+        for d in (-1, 1, -2, 2)
+            i = j + d
+            1 <= i <= m && (push!(I_idx, i); push!(J_idx, j))
+        end
+    end
+    P = sparse(I_idx, J_idx, ones(length(I_idx)), m, m)
+    cp = SparseArrays.getcolptr(P)
+    rv = rowvals(P)
+    offdiag = [p for j in 1:m for p in cp[j]:(cp[j + 1] - 1) if rv[p] != j]
+    # ~45% of stored entries start at zero (indices in `offdiag[1:start_zeros]`).
+    start_zeros = length(offdiag) ÷ 2
+    zero_set = Set(offdiag[1:start_zeros])
+    flicker_pool = offdiag[1:4]
+
+    function make_step(step)
+        nz = Vector{Float64}(undef, length(rv))
+        active_zeros = if step == 1
+            zero_set
+        elseif step == 2
+            # Activate >50% of starting zeros while leaving the flickering entries zero.
+            Set(flicker_pool)
+        else
+            # Keep 2 moving entries zero so dropzeros(A) changes pattern every step.
+            k = ((step - 3) % (length(flicker_pool) - 1)) + 1
+            Set((flicker_pool[k], flicker_pool[k + 1]))
+        end
+        @inbounds for j in 1:m, p in cp[j]:(cp[j + 1] - 1)
+            if rv[p] == j
+                nz[p] = 10.0 + 0.01 * step
+            elseif p in active_zeros
+                nz[p] = 0.0
+            else
+                nz[p] = 0.25 + 0.01 * (step % 7)
+            end
+        end
+        return SparseMatrixCSC(m, m, copy(cp), copy(rv), nz)
+    end
+
+    mats = [make_step(s) for s in 1:8]
+    b = collect(1.0:m)
+    refs = [Matrix(A) \ b for A in mats]
+
+    for (name, alg, get_red, get_fact) in (
+            (
+                "default", nothing,
+                c -> c.cacheval.sparse_reduction,
+                c -> c.cacheval.KLUFactorization,
+            ),
+            (
+                "KLU", KLUFactorization(),
+                c -> c.sparse_reduction,
+                c -> c.cacheval,
+            ),
+            (
+                "PureKLU", PureKLUFactorization(),
+                c -> c.sparse_reduction,
+                c -> c.cacheval,
+            ),
+            (
+                "SupernodalLU", SupernodalLUFactorization(),
+                c -> c.sparse_reduction,
+                c -> c.cacheval,
+            ),
+        )
+        @testset "$name" begin
+            cache = init(LinearProblem(copy(mats[1]), copy(b)), alg)
+            @test solve!(cache).u ≈ refs[1] rtol = 1.0e-8
+            red = get_red(cache)
+            @test red.active && red.cache_union
+
+            cache.A = copy(mats[2])
+            @test solve!(cache).u ≈ refs[2] rtol = 1.0e-8
+            @test !red.active
+
+            # First solve on the full pattern establishes the cached factorization.
+            cache.A = copy(mats[3])
+            @test solve!(cache).u ≈ refs[3] rtol = 1.0e-8
+            fact = get_fact(cache)
+            nanalyze0 = red.nanalyze
+            for s in 4:length(mats)
+                cache.A = copy(mats[s])
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ refs[s] rtol = 1.0e-8
+                @test !red.active
+                @test get_fact(cache) === fact
+                @test red.nanalyze == nanalyze0
+            end
+        end
+    end
+end
+
+@testset "Present counts nanalyze on pattern changes and nrefactor on value updates" begin
+    A1 = sparse(Float64[4 0 1 0; 1 4 0 1; 0 1 4 0; 0 0 1 4])
+    A1[1, 2] = 0.0
+    A1[2, 3] = 0.0
+    A2 = copy(A1)
+    A2[1, 2] = 0.5
+    A3 = copy(A2)
+    A3[1, 2] = 0.75
+    A4 = copy(A3)
+    A4[2, 3] = 0.5
+    A5 = copy(A4)
+    A5[1, 2] = 0.0
+    b = ones(4)
+    assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
+    cache = init(LinearProblem(copy(A1), copy(b)), PureKLUFactorization(); assumptions)
+    red = cache.sparse_reduction
+    @test solve!(cache).u ≈ Matrix(A1) \ b
+    @test red.nanalyze == 1
+    @test red.nrefactor == 1
+
+    cache.A = copy(A2)
+    @test solve!(cache).u ≈ Matrix(A2) \ b
+    @test red.nanalyze == 2 && red.nrefactor == 1
+
+    cache.A = copy(A3)
+    @test solve!(cache).u ≈ Matrix(A3) \ b
+    @test red.nanalyze == 2 && red.nrefactor == 2
+
+    cache.A = copy(A4)
+    @test solve!(cache).u ≈ Matrix(A4) \ b
+    @test red.nanalyze == 3 && red.nrefactor == 2
+
+    cache.A = copy(A5)
+    @test solve!(cache).u ≈ Matrix(A5) \ b
+    @test red.nanalyze == 4 && red.nrefactor == 2
+end
+
+@testset "Sparspak rebuilds when Auto deactivates ($case)" for (case, activate!) in (
+        ("partial", A -> (A[1, 2] = 1.0; A[2, 1] = 1.0; A[3, 4] = 1.0)),
+        ("full", A -> (nonzeros(A) .= ifelse.(iszero.(nonzeros(A)), 1.0, nonzeros(A)))),
+    )
+    initial = sparse(Float64[4 1 1 1; 1 4 1 1; 1 1 4 1; 1 1 1 4])
+    for (i, j) in ((1, 2), (2, 1), (3, 4), (4, 3), (1, 4))
+        initial[i, j] = 0.0
+    end
+    grown = copy(initial)
+    activate!(grown)
+    updated = copy(grown)
+    updated[1, 1] = 6.0
+    x = [1.0, 2.0, 3.0, 4.0]
+
+    alg = LinearSolve.DefaultLinearSolver(
+        LinearSolve.DefaultAlgorithmChoice.SparspakFactorization
+    )
+    cache = init(LinearProblem(copy(initial), initial * x), alg)
+    @test solve!(cache).u ≈ x
+    red = cache.cacheval.sparse_reduction
+    @test red.active && red.cache_union
+    old_fact = cache.cacheval.SparspakFactorization
+
+    cache.A = copy(grown)
+    cache.b = grown * x
+    @test solve!(cache).u ≈ x
+    @test !red.active
+    @test red.structure_changed
+    new_fact = cache.cacheval.SparspakFactorization
+    @test new_fact !== old_fact
+
+    cache.A = copy(updated)
+    cache.b = updated * x
+    @test solve!(cache).u ≈ x
+    @test !red.active
+    @test !red.structure_changed
+    @test cache.cacheval.SparspakFactorization === new_fact
 end

@@ -1288,3 +1288,12 @@ end
         @test LinearSolve._lhl_same_mass(T[-0.0], T[0.0])
     end
 end
+
+@testset "supports_diagonal_mass_matrix public API" begin
+    @test LinearSolve.supports_diagonal_mass_matrix(LHLFactorization()) === true
+    @test LinearSolve.supports_diagonal_mass_matrix(LUFactorization()) === false
+    @static if VERSION >= v"1.11.0-DEV.469"
+        @test Base.ispublic(LinearSolve, :supports_diagonal_mass_matrix)
+        @test !Base.isexported(LinearSolve, :supports_diagonal_mass_matrix)
+    end
+end

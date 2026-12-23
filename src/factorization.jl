@@ -2687,7 +2687,8 @@ function SciMLBase.solve!(
     )
     A = convert(AbstractMatrix, cache.A)
     u, b = cache.u, cache.b
-    if A isa Diagonal && u isa Vector && b isa Vector
+    # A complex diagonal gains nothing from the unchecked loop and `ComplexF32` gets slower
+    if A isa Diagonal{<:Real} && u isa Vector && b isa Vector
         d = A.diag
         checkbounds(b, eachindex(u))
         checkbounds(d, eachindex(u))
@@ -2696,8 +2697,8 @@ function SciMLBase.solve!(
             u[i] = d[i] \ b[i]
         end
     elseif u isa Vector && b isa Vector
-        for i in eachindex(u)
-            u[i] = A.diag[i] \ b[i]
+        @simd ivdep for i in eachindex(cache.u)
+            cache.u[i] = A.diag[i] \ cache.b[i]
         end
     else
         cache.u .= A.diag .\ cache.b

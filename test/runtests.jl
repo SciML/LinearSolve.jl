@@ -62,6 +62,7 @@ else
         default = "All",
         core = function ()
             @time @safetestset "Basic Tests" include("Core/basictests.jl")
+            @time @safetestset "AlgSpec Metadata" include("Core/alg_spec.jl")
             @time @safetestset "EigenvalueProblem" include("Core/eigenvalue.jl")
             @time @safetestset "Batched RHS" include("Core/batch.jl")
             @time @safetestset "GenericLU naive back-solve" include("Core/genericlu_naive_ldiv.jl")
@@ -92,7 +93,11 @@ else
             @time @safetestset "ComponentArrays" include("Core/componentarrays.jl")
             @time @safetestset "Adjoint Sensitivity" include("Core/adjoint.jl")
             @time @safetestset "ForwardDiff Overloads" include("Core/forwarddiff_overloads.jl")
-            @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            # JLArrays 0.5 runs on KernelAbstractions 0.10's PoCL backend, whose
+            # pocl_standalone_jll aborts in pthread_scheduler_init on 32-bit x86.
+            if Sys.WORD_SIZE == 64
+                @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            end
             @time @safetestset "Traits" include("Core/traits.jl")
             @time @safetestset "SLATE" include("Core/slate.jl")
             @time @safetestset "Algorithm Interface" include("Core/interface.jl")

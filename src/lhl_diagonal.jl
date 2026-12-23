@@ -41,7 +41,7 @@ function _lhl_matrix(J, T)
         # Retaining stored and cancelled zeros during Schur fill or diagonal
         # insertion can exceed narrow CSC index types even when the input fits.
         m, n = size(csc)
-        if typemax(Ti) < typemax(Int) && Int128(m) * Int128(n) + 1 > typemax(Ti)
+        if isbitstype(Ti) && typemax(Ti) < typemax(Int) && Int128(m) * Int128(n) + 1 > typemax(Ti)
             Ti = Int
         end
         return convert(SparseArrays.SparseMatrixCSC{T, Ti}, csc)
@@ -193,17 +193,28 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     invalid = c.jac === nothing
     c.jac = nothing
     if rebuild
-        J = _lhl_matrix(original, T)
-        S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective)
-        new_pattern = !_lhl_same_pattern(S, c.effective)
-        if invalid || new_pattern
-            c.ws = _lhl_reduction(S, alg)
+        if !invalid && !c.assembled && c.schur === nothing && isempty(c.scale) &&
+                issparsematrixcsc(original) && _lhl_scalar(m) &&
+                eltype(original) === T && length(m) == size(c.effective, 1) &&
+                _lhl_same_pattern(make_SparseMatrixCSC(original), c.effective) &&
+                !_lhl_cancellation(original, m, γ, T)
+            copyto!(nonzeros(c.effective), nonzeros(make_SparseMatrixCSC(original)))
+            _lhl_do_reduce!(c.ws, c.effective, alg)
+            c.μ = isempty(m) ? zero(T) : T(first(m))
+            _lhl_refresh_product!(c, A, alg, false)
         else
-            _lhl_do_reduce!(c.ws, S, alg)
+            J = _lhl_matrix(original, T)
+            S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective)
+            new_pattern = !_lhl_same_pattern(S, c.effective)
+            if invalid || new_pattern
+                c.ws = _lhl_reduction(S, alg)
+            else
+                _lhl_do_reduce!(c.ws, S, alg)
+            end
+            analyze = invalid || new_pattern || c.assembled || c.schur !== nothing
+            c.effective, c.schur, c.scale, c.μ, c.assembled = S, plan, scale, μ, assembled
+            _lhl_refresh_product!(c, A, alg, analyze)
         end
-        analyze = invalid || new_pattern || c.assembled || c.schur !== nothing
-        c.effective, c.schur, c.scale, c.μ, c.assembled = S, plan, scale, μ, assembled
-        _lhl_refresh_product!(c, A, alg, analyze)
     elseif changed
         c.μ = first(m)
     end

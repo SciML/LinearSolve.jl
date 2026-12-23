@@ -1433,12 +1433,15 @@ end
 
         n = 3650
         J2 = spdiagm(
-            -3 => fill(0.05, n - 3), -2 => fill(0.1, n - 2), -1 => fill(0.2, n - 1),
-            0 => fill(-4.0, n), 1 => fill(0.2, n - 1), 2 => fill(0.1, n - 2),
-            3 => fill(0.05, n - 3), 4 => fill(0.02, n - 4)
+            -4 => fill(0.01, n - 4), -3 => fill(0.01, n - 3), -2 => fill(0.01, n - 2),
+            -1 => fill(0.01, n - 1), 1 => fill(0.01, n - 1), 2 => fill(0.01, n - 2),
+            3 => fill(0.01, n - 3), 4 => fill(0.0, n - 4)
         )
+        J2[1, 1] = -2.0
         A2 = SparseMatrixCSC{Float64, Int16}(J2)
-        M2 = Diagonal([1.0e12; ones(n - 1)])
+        m2 = ones(n)
+        m2[1] = 1.0e-10
+        M2 = Diagonal(m2)
         b2 = ones(n)
         W2 = WOperator{true}(M2, 1.0, A2, zero(b2))
         cache2 = init(LinearProblem(W2, b2), LHLFactorization())
@@ -1447,12 +1450,64 @@ end
         @test SciMLBase.successful_retcode(sol2)
         @test c2.assembled
         @test eltype(c2.effective.rowval) === Int
-        @test norm((A2 - M2) * sol2.u - b2, Inf) <= 1.0e-12 * norm(b2, Inf)
+        @test nnz(c2.effective) == 32830
+        @test norm(A2 * sol2.u - M2 * sol2.u - b2, Inf) <= 1.0e-10 * norm(b2, Inf)
         colptr2, rowval2, ws2 = copy(c2.effective.colptr), copy(c2.effective.rowval), c2.ws
+        A2[1, 1] = -3.0
         mark_jacobian_updated!(W2)
         sol2 = solve!(cache2)
         @test SciMLBase.successful_retcode(sol2)
         @test c2.effective.colptr == colptr2 && c2.effective.rowval == rowval2
         @test c2.ws === ws2
+        @test norm(A2 * sol2.u - M2 * sol2.u - b2, Inf) <= 1.0e-10 * norm(b2, Inf)
+    end
+
+    @testset "BigInt CSC indices stay supported" begin
+        J = sparse(BigInt[1, 2], BigInt[1, 2], [-2.0, -3.0])
+        W = WOperator{true}(Diagonal([1.0, 2.0]), 1.0, J, zeros(2))
+        cache = init(LinearProblem(W, ones(2)), LHLFactorization())
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [-1 / 3, -1 / 5]
+        J[1, 1] = -4.0
+        mark_jacobian_updated!(W)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [-1 / 5, -1 / 5]
+    end
+
+    @testset "large Int32 scalar CSC refresh avoids full matrix reallocation" begin
+        n = 46341
+        J = SparseMatrixCSC{Float64, Int32}(
+            spdiagm((k => fill(k == 0 ? -3.0 : 0.01, n - k) for k in 0:7)...)
+        )
+        M = Diagonal(ones(n))
+        b = ones(n)
+        W = WOperator{true}(M, 0.5, J, zeros(n))
+        cache = init(LinearProblem(W, b), LHLFactorization())
+        sol = solve!(cache)
+        c = cache.cacheval
+        @test SciMLBase.successful_retcode(sol)
+        ws0 = c.ws
+        # Warm once before measuring a marked numeric refresh
+        J[1, 1] = -4.0
+        mark_jacobian_updated!(W)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        J[1, 1] = -3.0
+        mark_jacobian_updated!(W)
+        alloc = @allocated solve!(cache)
+        @test alloc < sizeof(nonzeros(J))
+        @test c.ws === ws0
+        @test norm(J * cache.u - 2.0 * cache.u - b, Inf) <= 1.0e-12 * norm(b, Inf)
+        # Moving a stored position must still trigger reanalysis
+        J2 = copy(J)
+        J2[3, 1] = 0.02
+        W2 = WOperator{true}(M, 0.5, J2, zeros(n))
+        cache.A = W2
+        sol2 = solve!(cache)
+        @test SciMLBase.successful_retcode(sol2)
+        @test c.ws !== ws0
+        @test norm(J2 * cache.u - 2.0 * cache.u - b, Inf) <= 1.0e-12 * norm(b, Inf)
     end
 end

@@ -166,11 +166,12 @@ refined = LS.solve(LS.LinearProblem(Wh, bh), LS.LHLFactorization(refine = 1)).u
 (LA.norm(raw - exact) / LA.norm(exact), LA.norm(refined - exact) / LA.norm(exact))
 ```
 
-**Inside a Newton loop, consider `refine = 0`.** An implicit ODE solver runs on the order of
-fourteen solves per `γ`, so refinement is charged against exactly the quantity the
-algorithm is saving. Newton is itself a correction loop whose convergence test governs the
-answer, so an inexact linear solve costs at most an extra iteration. The default stays at 1
-because a bare linear solve has no outer loop to lean on.
+For a Newton iteration, use `LS.lhl_for_newton(LS.LHLFactorization())` to skip
+the correction when the guarded mechanical chain solver accepts the current
+shift. The next shift can require pivoted LU and receives one correction.
+Standalone solves and general Hessenberg reductions also keep one correction.
+An explicit `refine = 0` or `refine = 1` applies to every shift. A poorly scaled
+reduction can cost Newton many more iterations without refinement.
 
 ## A complex shift on a real Jacobian
 

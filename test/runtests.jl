@@ -108,7 +108,7 @@ else
             "AppleAccelerate" => function ()
                 @time @safetestset "Apple Accelerate Refactorization Reuse" include("Core/lu_refactorization.jl")
                 @time @safetestset "Apple Accelerate Mixed Precision" include("Core/test_mixed_precision.jl")
-                activate_group_env(joinpath(@__DIR__, "qa"))
+                activate_group_env(joinpath(@__DIR__, "AppleAccelerate"))
                 return @time @safetestset "Apple Accelerate Allocation QA" include("qa/allocations.jl")
             end,
             # STRUMPACK runs in the base env: STRUMPACK_jll is a base test dep (the

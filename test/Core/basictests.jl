@@ -215,6 +215,15 @@ end
                 ldiv!(F, view(B, 1:6, :))
                 @test B[1:6, :] ≈ R \ B0[1:6, :]
                 @test B[7:8, :] == B0[7:8, :]
+
+                for cols in (2:-1:2, 3:-1:1, 3:-2:1), check in (true, false)
+                    B = copy(B0)
+                    KLU.solve!(F, view(B, 1:6, cols); check)
+                    @test B[1:6, cols] ≈ R \ B0[1:6, cols]
+                    @test B[7:8, :] == B0[7:8, :]
+                    rest = setdiff(1:3, cols)
+                    @test B[:, rest] == B0[:, rest]
+                end
             end
         end
 

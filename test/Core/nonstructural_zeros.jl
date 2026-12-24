@@ -1006,3 +1006,170 @@ end
     @test !red.structure_changed
     @test cache.cacheval.SparspakFactorization === new_fact
 end
+
+@testset "Auto deactivation invalidates symbolic reuse on stored pattern changes" begin
+    I1 = [1, 2, 3, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5]
+    J1 = [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5]
+    V1 = [5.0, 0.0, 0.0, 1.0, 5.0, 0.0, 1.0, 5.0, 0.0, 1.0, 5.0, 1.0, 1.0, 5.0]
+    A1 = sparse(I1, J1, V1, 5, 5)
+    A2_partial = copy(A1)
+    A2_partial[2, 1] = 1.0
+    A2_partial[3, 1] = 1.0
+    A2_partial[3, 2] = 1.0
+    A2_full = copy(A2_partial)
+    A2_full[4, 3] = 1.0
+
+    make_moved(A2) = (
+        A3 = sparse(
+            [1, 2, 5, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5],
+            J1,
+            [5.0, 1.0, 1.5, 1.0, 5.0, 1.0, 1.0, 5.0, A2[4, 3], 1.0, 5.0, 1.0, 1.0, 5.0],
+            5, 5
+        );
+        A4 = copy(A3);
+        A4[1, 1] = 6.5;
+        A4[5, 1] = 0.75;
+        A5 = sparse(
+            [1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 1, 4, 5],
+            [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5],
+            [6.5, 1.0, 1.0, 5.0, 1.0, 1.0, 5.0, A2[4, 3], 1.0, 5.0, 1.0, 1.25, 1.0, 5.0],
+            5, 5
+        );
+        (A3, A4, A5)
+    )
+
+    x = [1.0, -2.0, 3.0, -4.0, 5.0]
+    algs = Any[PureKLUFactorization, KLUFactorization, SupernodalLUFactorization]
+    @static if Base.USE_GPL_LIBS
+        push!(algs, UMFPACKFactorization)
+    end
+
+    for (case, A2) in (("partial", A2_partial), ("full", A2_full))
+        A3, A4, A5 = make_moved(A2)
+        @test nnz(A3) == nnz(A2)
+        @test SparseArrays.getcolptr(A3) == SparseArrays.getcolptr(A2)
+        @test rowvals(A3) != rowvals(A2)
+        @test nnz(A5) == nnz(A4)
+        @test SparseArrays.getcolptr(A5) != SparseArrays.getcolptr(A4)
+
+        for Alg in algs, check_pattern in (false, true)
+            @testset "$(nameof(Alg)) $case check_pattern = $check_pattern" begin
+                b1 = A1 * x
+                cache = init(LinearProblem(copy(A1), b1), Alg(; check_pattern))
+                sol1 = solve!(cache)
+                @test sol1.retcode == ReturnCode.Success
+                @test sol1.u ≈ x rtol = 1.0e-8
+                @test norm(A1 * sol1.u - b1) < 1.0e-10
+                red = cache.sparse_reduction
+                @test red.active && red.cache_union
+
+                b2 = A2 * x
+                cache.A = copy(A2)
+                cache.b = b2
+                sol2 = solve!(cache)
+                @test sol2.retcode == ReturnCode.Success
+                @test sol2.u ≈ x rtol = 1.0e-8
+                @test norm(A2 * sol2.u - b2) < 1.0e-10
+                @test !red.active && red.structure_changed
+                fact2 = cache.cacheval
+
+                b3 = A3 * x
+                cache.A = copy(A3)
+                cache.b = b3
+                sol3 = solve!(cache)
+                @test sol3.retcode == ReturnCode.Success
+                @test sol3.u ≈ x rtol = 1.0e-8
+                @test norm(A3 * sol3.u - b3) < 1.0e-10
+                @test !red.active && red.structure_changed
+                fact3 = cache.cacheval
+                @test fact3 !== fact2
+
+                b3_warm = 2 * b3
+                cache.b = b3_warm
+                sol3_warm = solve!(cache)
+                @test sol3_warm.retcode == ReturnCode.Success
+                @test sol3_warm.u ≈ 2x rtol = 1.0e-8
+                @test norm(A3 * sol3_warm.u - b3_warm) < 1.0e-10
+                @test cache.cacheval === fact3
+
+                b4 = A4 * x
+                cache.A = copy(A4)
+                cache.b = b4
+                sol4 = solve!(cache)
+                @test sol4.retcode == ReturnCode.Success
+                @test sol4.u ≈ x rtol = 1.0e-8
+                @test norm(A4 * sol4.u - b4) < 1.0e-10
+                @test !red.active && !red.structure_changed
+                @test cache.cacheval === fact3
+
+                b5 = A5 * x
+                cache.A = copy(A5)
+                cache.b = b5
+                sol5 = solve!(cache)
+                @test sol5.retcode == ReturnCode.Success
+                @test sol5.u ≈ x rtol = 1.0e-8
+                @test norm(A5 * sol5.u - b5) < 1.0e-10
+                @test !red.active && red.structure_changed
+                @test cache.cacheval !== fact3
+            end
+        end
+    end
+
+    @testset "Sparspak partial" begin
+        A3, A4, A5 = make_moved(A2_partial)
+        alg = LinearSolve.DefaultLinearSolver(
+            LinearSolve.DefaultAlgorithmChoice.SparspakFactorization
+        )
+        b1 = A1 * x
+        cache = init(LinearProblem(copy(A1), b1), alg)
+        sol1 = solve!(cache)
+        @test sol1.retcode == ReturnCode.Success
+        @test sol1.u ≈ x rtol = 1.0e-8
+        @test norm(A1 * sol1.u - b1) < 1.0e-10
+        red = cache.cacheval.sparse_reduction
+        @test red.active && red.cache_union
+        fact1 = cache.cacheval.SparspakFactorization
+
+        b2 = A2_partial * x
+        cache.A = copy(A2_partial)
+        cache.b = b2
+        sol2 = solve!(cache)
+        @test sol2.retcode == ReturnCode.Success
+        @test sol2.u ≈ x rtol = 1.0e-8
+        @test norm(A2_partial * sol2.u - b2) < 1.0e-10
+        @test !red.active && red.structure_changed
+        fact2 = cache.cacheval.SparspakFactorization
+        @test fact2 !== fact1
+
+        b3 = A3 * x
+        cache.A = copy(A3)
+        cache.b = b3
+        sol3 = solve!(cache)
+        @test sol3.retcode == ReturnCode.Success
+        @test sol3.u ≈ x rtol = 1.0e-8
+        @test norm(A3 * sol3.u - b3) < 1.0e-10
+        @test !red.active && red.structure_changed
+        fact3 = cache.cacheval.SparspakFactorization
+        @test fact3 !== fact2
+
+        b4 = A4 * x
+        cache.A = copy(A4)
+        cache.b = b4
+        sol4 = solve!(cache)
+        @test sol4.retcode == ReturnCode.Success
+        @test sol4.u ≈ x rtol = 1.0e-8
+        @test norm(A4 * sol4.u - b4) < 1.0e-10
+        @test !red.active && !red.structure_changed
+        @test cache.cacheval.SparspakFactorization === fact3
+
+        b5 = A5 * x
+        cache.A = copy(A5)
+        cache.b = b5
+        sol5 = solve!(cache)
+        @test sol5.retcode == ReturnCode.Success
+        @test sol5.u ≈ x rtol = 1.0e-8
+        @test norm(A5 * sol5.u - b5) < 1.0e-10
+        @test !red.active && red.structure_changed
+        @test cache.cacheval.SparspakFactorization !== fact3
+    end
+end

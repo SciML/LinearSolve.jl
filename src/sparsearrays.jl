@@ -1790,7 +1790,19 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         return red.active ? red.reduced : A
     end
     if !red.active
-        red.structure_changed = false
+        # Track the full CSC pattern after Auto deactivates so later pattern changes invalidate.
+        if red.auto && !isempty(red.mask)
+            changed = nnz(A) != red.colptr[end] - 1 ||
+                getcolptr(A) != red.colptr || rowvals(A) != red.rowval
+            red.structure_changed = changed
+            if changed
+                red.colptr = copy(getcolptr(A))
+                red.rowval = copy(rowvals(A))
+                red.nanalyze += 1
+            end
+        else
+            red.structure_changed = false
+        end
         return A
     end
     nz = nonzeros(A)

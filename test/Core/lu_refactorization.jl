@@ -80,16 +80,16 @@ end
     end
 end
 
-@testset "singular refactorization reports Failure without throwing" begin
+@testset "singular refactorization reports an unsuccessful status" begin
     n = 8
     Agood = rand(rng, n, n) + n * I
     Asing = copy(Agood)
     Asing[:, 1] .= 0 # exactly rank-deficient, singular under any pivoting
     b = rand(rng, n)
 
-    @testset "$(name)" for (name, alg) in (
-            ("RowMaximum", LUFactorization()),
-            ("NoPivot", LUFactorization(pivot = NoPivot())),
+    @testset "$(name)" for (name, alg, retcode) in (
+            ("RowMaximum", LUFactorization(), ReturnCode.Singular),
+            ("NoPivot", LUFactorization(pivot = NoPivot()), ReturnCode.Failure),
         )
         cache = init(
             LinearProblem(copy(Agood), copy(b)), alg;
@@ -100,7 +100,7 @@ end
 
         # warm cycle so the singular refactorization exercises the reuse path
         refactor_solve!(cache, Awork, Agood)
-        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Failure
+        @test refactor_solve!(cache, Awork, Asing).retcode == retcode
 
         # the cache recovers on the next nonsingular refactorization
         sol = refactor_solve!(cache, Awork, Agood)
@@ -140,10 +140,40 @@ if LinearSolve.appleaccelerate_isavailable()
         @test cache.u ≈ A2 \ b
         @test LinearSolve._cache_factorization(cache.alg, cache.cacheval) \ b ≈ A2 \ b
 
-        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Failure
+        @test refactor_solve!(cache, Awork, Asing).retcode == ReturnCode.Singular
         sol = refactor_solve!(cache, Awork, A1)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ A1 \ b
+    end
+end
+
+if LinearSolve.appleaccelerate_isavailable()
+    @testset "Apple Accelerate vector solve matches getrs across the naive cutoff ($T)" for T in
+        (Float32, Float64, ComplexF32, ComplexF64)
+        tol = 1000 * eps(real(T)) * 128
+        for n in (
+                LinearSolve._AA_NAIVE_SOLVE_MIN - 1, LinearSolve._AA_NAIVE_SOLVE_MIN,
+                LinearSolve._AA_NAIVE_SOLVE_MIN + 28,
+            )
+            A = rand(rng, T, n, n) + n * I
+            b = rand(rng, T, n)
+            cache = init(LinearProblem(copy(A), copy(b)), AppleAccelerateLUFactorization())
+            u = copy(solve!(cache).u)
+
+            cv = cache.cacheval
+            ref = copy(b)
+            LinearSolve.aa_getrs!('N', cv.factors, cv.ipiv, ref, cv.info)
+            @test norm(u - ref) <= tol * norm(ref)
+            @test norm(u - A \ b) <= tol * norm(ref)
+
+            B = rand(rng, T, n, 3)
+            @test solve(LinearProblem(copy(A), B), AppleAccelerateLUFactorization()).u ≈ A \ B
+
+            Awork = cache.A
+            refactor_solve!(cache, Awork, A)
+            VERSION >= v"1.12" && @test @allocated(refactor_solve!(cache, Awork, A)) == 0
+            @test norm(cache.u - ref) <= tol * norm(ref)
+        end
     end
 end
 

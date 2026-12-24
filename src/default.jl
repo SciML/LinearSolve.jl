@@ -42,6 +42,9 @@ mutable struct DefaultLinearSolverInit{
     residual_buf::Tb  # pre-allocated buffer for post-solve residual check (same size/type as b)
     a_backup_allocated::Bool  # true once A_backup has been replaced with a private buffer
     fell_back_to_qr::Bool  # true after QR fallback; reuse QR until matrix is refreshed
+    # Slot the last sparse QR fallback filled: `QRFactorizationPivoted` (SPQR) if true,
+    # else `SparseColumnPivotedQRFactorization`.
+    fell_back_to_spqr::Bool
     # Persistent-nonstructural-zero reduction state, shared across the sparse
     # sub-algorithm slots (the two sparse LU slots + the QR fallback all factor
     # matrix). `nothing` when inactive / non-sparse. See `init_sparse_reduction`.
@@ -63,22 +66,14 @@ function update_cacheval!(cache, cacheval::DefaultLinearSolverInit, name::Symbol
 end
 
 @generated function __setfield!(cache::DefaultLinearSolverInit, alg::DefaultLinearSolver, v)
-    ex = :()
+    ex = :(error("Algorithm Choice not Allowed"))
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
-        newex = quote
-            setfield!(cache, $(Meta.quot(alg)), v)
-        end
+        # A field that can't hold `v` would only throw, and `--trim=safe` can't compile that call.
+        hasfield(cache, alg) && v <: fieldtype(cache, alg) || continue
         alg_enum = getproperty(LinearSolve.DefaultAlgorithmChoice, alg)
-        ex = if ex == :()
-            Expr(
-                :elseif, :(alg.alg == $(alg_enum)), newex,
-                :(error("Algorithm Choice not Allowed"))
-            )
-        else
-            Expr(:elseif, :(alg.alg == $(alg_enum)), newex, ex)
-        end
+        ex = :(alg.alg == $(alg_enum) ? setfield!(cache, $(Meta.quot(alg)), v) : $ex)
     end
-    return ex = Expr(:if, ex.args...)
+    return ex
 end
 
 # Handle special case of Column-pivoted QR fallback for LU
@@ -249,8 +244,6 @@ _lhl_defaultable(A, assump) = false
 
 function defaultalg(A::WOperator, b, assump::OperatorAssumptions{Bool})
     if _lhl_defaultable(A, assump)
-        # Refinement is the right default for a bare linear solve; a caller running an
-        # outer correction loop should ask for `LHLFactorization(refine = 0)`.
         return DefaultLinearSolver(DefaultAlgorithmChoice.LHLFactorization)
     end
     return @invoke defaultalg(A::SciMLOperators.AbstractSciMLOperator, b, assump)
@@ -696,7 +689,7 @@ end
     end
     return Expr(
         :call, :DefaultLinearSolverInit, caches...,
-        :A_original, :(similar(b)), false, false,
+        :A_original, :(similar(b)), false, false, false,
         :(init_sparse_reduction(A, assump))
     )
 end
@@ -723,6 +716,13 @@ const _SPARSE_LU_FALLBACK_ALGORITHMS = Symbol.(
         DefaultAlgorithmChoice.SparspakFactorization,
     )
 )
+
+# Whether a QR fallback taken by `alg` came from the sparse LU route
+# (`_do_sparse_qr_fallback`) rather than the dense one (`_do_qr_fallback`). The cache
+# reuse and adjoint paths must read the slot that route wrote; the type of `cache.A`
+# does not decide it, since e.g. a `Tridiagonal` takes the dense route.
+_used_sparse_qr_fallback(alg::DefaultLinearSolver) =
+    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS
 
 _qr_fallback_pivot(A::GPUArraysCore.AnyGPUArray) = NoPivot()
 function _qr_fallback_pivot(A)
@@ -781,13 +781,19 @@ function _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
             alg, cache.u, nothing, nothing; retcode = rc, iters = iters, stats = nothing
         )
     end
-    if cache.A === cache.cacheval.A_backup
+    A_backup = cache.cacheval.A_backup
+    if cache.A === A_backup
         @SciMLMessage(
             "LU factorization failed but cannot safely fall back to QR: `alias_A` is set so the original matrix `A` is not available as a backup to restore after in-place LU modification. Set `alias_A=false` (the default) to enable safe fallbacks.",
             cache.verbose, :default_lu_fallback
         )
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = rc, iters = iters, stats = nothing
+        )
+    end
+    if A_backup isa AbstractMatrix && !_matrix_allfinite(A_backup)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure, iters = iters, stats = nothing
         )
     end
     if reason === :residual_check
@@ -806,7 +812,7 @@ function _do_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
             cache.verbose, :default_lu_fallback
         )
     end
-    copyto!(cache.A, cache.cacheval.A_backup)
+    copyto!(cache.A, A_backup)
     cache.isfresh = true
     pivot = _qr_fallback_pivot(cache.A)
     qr_sol = SciMLBase.solve!(cache, QRFactorization(pivot))
@@ -849,7 +855,7 @@ restoration step like in the dense path's `_do_qr_fallback`.
 
 Unlike the dense path, we do not recurse through `solve!(cache, QRFactorization(...))`
 to compute the QR. We compute the rank-revealing column-pivoted sparse QR
-directly via `sparse_colpivqr_factorize(cache.A)` (implemented in
+directly via `sparse_colpivqr_factorize` (implemented in
 `src/sparsearrays.jl` over SparseColumnPivotedQR.jl) and stash it in the dedicated
 `:SparseColumnPivotedQRFactorization` slot ourselves with `setfield!`. That slot
 is pre-initialized to a `SparseColumnPivotedQRFactorization` of the matching element type for the
@@ -873,16 +879,21 @@ function _do_sparse_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     # more-structured matrices (which would have used UMFPACK) fall back to
     # SuiteSparse SPQR. Without GPL libraries SPQR is unavailable, so always use
     # the pure-Julia solver there.
-    if Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
-        qr_fact = qr(convert(AbstractMatrix, cache.A))
+    # A warm solve skips the per-solve reduction, so `cache.A` may still be unreduced here.
+    red = cache.cacheval.sparse_reduction
+    A = red === nothing || cache.A === red.reduced ? cache.A : reduce_operand!(red, cache.A)
+    use_spqr = Base.USE_GPL_LIBS && !use_klulike_sparse_structure(A, cache.b)
+    if use_spqr
+        qr_fact = qr(convert(AbstractMatrix, A))
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :QRFactorizationPivoted, qr_fact)
     else
-        qr_fact = sparse_colpivqr_factorize(cache.A)
+        qr_fact = sparse_colpivqr_factorize(A)
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :SparseColumnPivotedQRFactorization, qr_fact)
     end
     cache.cacheval.fell_back_to_qr = true
+    cache.cacheval.fell_back_to_spqr = use_spqr
     cache.isfresh = false
     return SciMLBase.build_linear_solution(
         alg, y, nothing, nothing; retcode = ReturnCode.Success, iters = 0, stats = nothing
@@ -894,13 +905,12 @@ end
 
 Reuse the cached sparse QR factorization stored by `_do_sparse_qr_fallback`.
 Called when `fell_back_to_qr` is `true` and the matrix has not changed since the
-fallback — we reuse the QR instead of retrying the (failed) LU. The structure
-heuristic is re-derived (unchanged `A`) to read the slot the fallback wrote:
-`:SparseColumnPivotedQRFactorization` (pure-Julia) or, for more-structured GPL
-cases, `:QRFactorizationPivoted` (SPQR).
+fallback — we reuse the QR instead of retrying the (failed) LU. The slot is the
+one recorded in `fell_back_to_spqr`: the structure heuristic cannot be re-applied
+here, since `cache.A` is not the reduced operand the fallback may have factorized.
 """
 function _reuse_sparse_qr_fallback(cache::LinearCache, alg)
-    qr_fact = if Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
+    qr_fact = if cache.cacheval.fell_back_to_spqr
         getfield(cache.cacheval, :QRFactorizationPivoted)
     else
         getfield(cache.cacheval, :SparseColumnPivotedQRFactorization)
@@ -915,20 +925,21 @@ end
     _default_sparse_lu_solve_with_fallback(cache::LinearCache, alg::DefaultLinearSolver, sol)
 
 Post-process a sparse-LU solve result: if the inner solver reported failure
-(`ReturnCode.Failure` from Sparspak, `ReturnCode.Infeasible` from KLU/UMFPACK)
+(`ReturnCode.Singular`, `ReturnCode.Failure` from Sparspak, or `ReturnCode.Infeasible`)
 or produced non-finite values, fall back to SPQR. Otherwise return the original
 solution.
 
 This is the sparse-LU analogue of `_default_lu_solve_with_fallback`. The sparse
-LU algorithms in LinearSolve return `ReturnCode.Infeasible` on `UMFPACK_OK`/
-`KLU_OK` mismatch, whereas the dense LU path returns `ReturnCode.Failure`; we
-accept both here so the wiring works uniformly.
+LU algorithms in LinearSolve return `ReturnCode.Singular` on singular systems
+(or `ReturnCode.Failure`/`ReturnCode.Infeasible` on other inner failures); we
+accept all of them here so the wiring works uniformly.
 """
 function _default_sparse_lu_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
     if alg.safetyfallback
-        if sol.retcode === ReturnCode.Failure || sol.retcode === ReturnCode.Infeasible
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure ||
+                sol.retcode === ReturnCode.Infeasible
             return _do_sparse_qr_fallback(cache, alg, sol, :lu_failure)
         end
         if sol.retcode === ReturnCode.Success && any(!isfinite, sol.u)
@@ -963,7 +974,7 @@ function _default_lu_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
     if alg.safetyfallback
-        if sol.retcode === ReturnCode.Failure
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :lu_failure)
         end
         if sol.retcode === ReturnCode.Success && any(!isfinite, sol.u)
@@ -995,7 +1006,7 @@ Unpivoted QR is the default for non-square (and for ill-conditioned square)
 dense problems because it is up to ~3x cheaper than `geqp3`, but it cannot solve
 a rank-deficient least-squares problem: the triangular solve divides by a zero
 (or negligible) diagonal entry and returns garbage — all-zeros with
-`ReturnCode.Failure` for an exact zero, an overflowing solution with
+`ReturnCode.Singular` for an exact zero, an overflowing solution with
 `ReturnCode.Success` for a nearly-zero one (issue #531). Column-pivoted QR
 truncates the rank the same way LAPACK's `xGELSY` does, so the fallback
 reproduces `A \\ b`.
@@ -1011,7 +1022,7 @@ function _default_qr_solve_with_fallback(
     # decided by the cache's type, so the branch folds away at compile time.
     if alg.safetyfallback && cache.cacheval isa DefaultLinearSolverInit &&
             cache.A isa DenseMatrix && _qr_fallback_pivot(cache.A) isa ColumnNorm
-        if sol.retcode === ReturnCode.Failure
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :qr_rank_deficient)
         end
         if sol.retcode === ReturnCode.Success &&
@@ -1153,7 +1164,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 _default_sparse_lu_solve_with_fallback(cache, alg, sol)
@@ -1191,7 +1202,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 SciMLBase.build_linear_solution(
@@ -1259,19 +1270,24 @@ end
     return quote
         if cache.cacheval isa DefaultLinearSolverInit &&
                 cache.cacheval.fell_back_to_qr && !cache.isfresh
-            if cache.A isa DenseMatrix
-                _reuse_qr_fallback(cache, alg)
-            else
+            if _used_sparse_qr_fallback(alg)
                 _reuse_sparse_qr_fallback(cache, alg)
+            else
+                _reuse_qr_fallback(cache, alg)
             end
         else
+            # `isfresh` can be set without assigning `cache.A` (in-place edits of
+            # `A`), so a refactorization has to drop an earlier fallback here.
+            if cache.cacheval isa DefaultLinearSolverInit
+                cache.cacheval.fell_back_to_qr = false
+            end
             $alg_dispatch
         end
     end
 end
 
 """
-    _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+    _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
 
 Adjoint solve for the state where a previous solve fell back to QR
 (`fell_back_to_qr` set, matrix unchanged since). The slot
@@ -1293,11 +1309,11 @@ is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
 and the dense-style fresh pivoted QR for a materialized `QRPivoted` (whose
 forward solve is already the minimum-norm least-squares one).
 """
-function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
+function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
     cv = cache.cacheval
-    if cache.A isa DenseMatrix
-        A = cv.A_backup
-        Aq = adjoint(A)
+    if !_used_sparse_qr_fallback(cache.alg)
+        A = A_backup
+        Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
             qr(Aq)
         else
@@ -1305,7 +1321,7 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy)
         end
         return F \ dy
     end
-    F = if Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
+    F = if cv.fell_back_to_spqr
         getfield(cv, :QRFactorizationPivoted)
     else
         getfield(cv, :SparseColumnPivotedQRFactorization)
@@ -1333,8 +1349,16 @@ else
     ...
 end
 ```
+
+`fell_back_to_qr` selects the `_qr_fallback_adjoint_eval` route. It defaults to
+the cache's current state; a reverse rule passes the route its own forward solve took,
+because a later solve on the same matrix can fall back to QR after this one used LU.
 """
-@generated function defaultalg_adjoint_eval(cache::LinearCache, dy)
+@generated function defaultalg_adjoint_eval(
+        cache::LinearCache, dy,
+        fell_back_to_qr::Bool = cache.cacheval isa DefaultLinearSolverInit &&
+            cache.cacheval.fell_back_to_qr && !cache.isfresh
+    )
     ex = :()
     for alg in first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
         newex = if alg == Symbol(DefaultAlgorithmChoice.RFLUFactorization)
@@ -1376,24 +1400,6 @@ end
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg)))' \ dy
             end
-        elseif alg in Symbol.(
-                (
-                    DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
-                    DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
-                )
-            )
-            quote
-                # `adjoint` rather than `transpose` to match the other branches, which
-                # differ for a complex eltype, and `.u` because the caller wants the
-                # solution vector the sibling branches return.
-                invprob = LinearSolve.LinearProblem(adjoint(cache.A), dy)
-                solve(
-                    invprob, cache.alg;
-                    abstol = cache.abstol,
-                    reltol = cache.reltol,
-                    verbose = cache.verbose
-                ).u
-            end
         else
             # Interpolate the algorithm name at generator time: inside `quote`, the
             # `$(alg)` of a string literal is left as a reference to a runtime binding
@@ -1422,8 +1428,7 @@ end
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
-        if cache.cacheval isa DefaultLinearSolverInit &&
-                cache.cacheval.fell_back_to_qr && !cache.isfresh
+        if fell_back_to_qr
             _qr_fallback_adjoint_eval(cache, dy)
         else
             $alg_dispatch

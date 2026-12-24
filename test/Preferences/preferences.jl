@@ -80,7 +80,7 @@ using Preferences
 
             # Test that FastLUFactorization works - only print if it fails
             sol_fast = solve(prob, FastLUFactorization())
-            @test sol_fast.retcode == ReturnCode.Default
+            @test sol_fast.retcode == ReturnCode.Success
             @test norm(A * sol_fast.u - b) < 1.0e-8
             fastlapack_loaded = true
             # Success - no print needed

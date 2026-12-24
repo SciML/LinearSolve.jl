@@ -127,6 +127,35 @@ Random.seed!(123)
     end
 end
 
+@testset "Pivot failure in converted and native precision" begin
+    A = [1.0 1.0; 1.0 1.0 + 2.0^(-25)]
+    b = [3.0, 3.0 + 2.0^(-24)]
+    full_precision = solve(LinearProblem(copy(A), b), LUFactorization())
+    @test full_precision.retcode === ReturnCode.Success
+    @test full_precision.u == [1.0, 2.0]
+
+    for (available, algorithm) in (
+            (LinearSolve.useopenblas, OpenBLAS32MixedLUFactorization),
+            (LinearSolve.usemkl, MKL32MixedLUFactorization),
+            (LinearSolve.__appleaccelerate_isavailable(), AppleAccelerate32MixedLUFactorization),
+            (
+                Base.get_extension(LinearSolve, :LinearSolveRecursiveFactorizationExt) !== nothing,
+                RF32MixedLUFactorization,
+            ),
+        )
+        available || continue
+        alg = algorithm()
+        @testset "$(nameof(typeof(alg)))" begin
+            @test solve(LinearProblem(copy(A), b), alg).retcode === ReturnCode.Failure
+            @test solve(LinearProblem(Float32.(A), Float32.(b)), alg).retcode === ReturnCode.Singular
+            for invalid in (NaN, Inf)
+                prob = LinearProblem(Float32[0 1; 0 invalid], Float32[1, 2])
+                @test solve(prob, alg).retcode === ReturnCode.Failure
+            end
+        end
+    end
+end
+
 # Note: CUDA and Metal tests would require those packages to be loaded
 # and appropriate hardware to be available
 @testset "GPU Mixed Precision (Mocked)" begin

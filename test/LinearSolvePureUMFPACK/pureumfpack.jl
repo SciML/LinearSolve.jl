@@ -63,9 +63,9 @@ end
     @test success(run(cmd; wait = true))
 end
 
-@testset "PureUMFPACKFactorization: singular -> Infeasible" begin
+@testset "PureUMFPACKFactorization: singular -> Singular" begin
     As = sparse([1, 2, 1, 2], [1, 1, 2, 2], [1.0, 2.0, 2.0, 4.0], 2, 2)
     prob = LinearProblem(As, [1.0, 2.0])
     sol = solve(prob, PureUMFPACKFactorization())
-    @test sol.retcode == ReturnCode.Infeasible
+    @test sol.retcode == ReturnCode.Singular
 end

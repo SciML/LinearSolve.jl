@@ -2,7 +2,7 @@ module LinearSolveFastLapackInterfaceExt
 
 using LinearSolve: LinearSolve, FastLUFactorization, FastQRFactorization,
     LinearVerbosity, OperatorAssumptions
-using SciMLBase: SciMLBase
+using SciMLBase: SciMLBase, ReturnCode
 using LinearAlgebra: LinearAlgebra, ColumnNorm, LAPACK, NoPivot, ldiv!
 using ArrayInterface: ArrayInterface
 using Setfield: @set!
@@ -44,10 +44,23 @@ function SciMLBase.solve!(
             )...
         )
         cache.cacheval = ws_and_fact
+        if !LinearAlgebra.issuccess(ws_and_fact.factors)
+            retcode = ws_and_fact.factors.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
+            return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode)
+        end
         cache.isfresh = false
     end
     y = ldiv!(cache.u, cache.cacheval.factors, cache.b)
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
+end
+
+function _check_fastqr_layout(A)
+    if !(A isa StridedMatrix) || stride(A, 1) != 1 ||
+            (!isempty(A) && stride(A, 2) < size(A, 1))
+        throw(ArgumentError("FastQRFactorization requires column-major storage with contiguous columns"))
+    end
+    Base.require_one_based_indexing(A)
+    return nothing
 end
 
 function LinearSolve.init_cacheval(
@@ -55,6 +68,7 @@ function LinearSolve.init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    _check_fastqr_layout(A)
     ws = QRWYWs(A; blocksize = alg.blocksize)
     return WorkspaceAndFactors(
         ws,
@@ -66,11 +80,10 @@ function LinearSolve.init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    A = convert(AbstractMatrix, A)
+    _check_fastqr_layout(A)
     ws = QRPivotedWs(A)
-    return WorkspaceAndFactors(
-        ws,
-        LinearAlgebra.QRPivoted(A, similar(ws.τ, 0), similar(ws.jpvt, 0))
-    )
+    return WorkspaceAndFactors(ws, LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt))
 end
 
 function _prepare_geqp3_workspace!(ws::QRPivotedWs, A::AbstractMatrix)
@@ -99,12 +112,20 @@ function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::FastQRFactorization{P};
         kwargs...
     ) where {P}
-    A = cache.A
-    A = convert(AbstractMatrix, A)
+    A = convert(AbstractMatrix, cache.A)
+    m, n = size(A)
+    b, u = cache.b, cache.u
+    if P === ColumnNorm
+        size(b, 1) == m ||
+            throw(DimensionMismatch("right-hand side has $(size(b, 1)) rows, expected $m"))
+        expected_size = (n, Base.tail(size(b))...)
+        size(u) == expected_size ||
+            throw(DimensionMismatch("solution has size $(size(u)), expected $expected_size"))
+    end
+    zero_rows = P === ColumnNorm && iszero(m)
     ws_and_fact = LinearSolve.@get_cacheval(cache, :FastQRFactorization)
     if cache.isfresh
-        # we will fail here if A is a different *size* than in a previous version of the same cache.
-        # it may instead be desirable to resize the workspace.
+        _check_fastqr_layout(A)
         if P === NoPivot
             @set! ws_and_fact.factors = LinearAlgebra.QRCompactWY(
                 LAPACK.geqrt!(
@@ -114,17 +135,21 @@ function SciMLBase.solve!(
             )
         else
             ws = _prepare_geqp3_workspace!(ws_and_fact.workspace, A)
-            @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(
-                LAPACK.geqp3!(
-                    ws,
-                    A
-                )...
-            )
+            if zero_rows
+                ws.jpvt .= 1:n
+            else
+                LAPACK.geqp3!(ws, A; resize = false)
+            end
+            @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)
         end
         cache.cacheval = ws_and_fact
         cache.isfresh = false
     end
-    y = ldiv!(cache.u, cache.cacheval.factors, cache.b)
+    y = if zero_rows
+        fill!(u, zero(eltype(u)))
+    else
+        ldiv!(u, cache.cacheval.factors, b)
+    end
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
 end
 

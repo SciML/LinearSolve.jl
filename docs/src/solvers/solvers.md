@@ -174,7 +174,9 @@ automatically use NVIDIA's cuDSS library. Alternatively, `CUSOLVERRFFactorizatio
 provides access to NVIDIA's cusolverRF library. Both offer significant performance
 improvements for sparse systems on CUDA-capable GPUs and are particularly effective
 for large sparse matrices that can benefit from GPU parallelization. `CUDSS` is more
-for `Float32` while `CUSOLVERRFFactorization` is for `Float64`.
+for `Float32` while `CUSOLVERRFFactorization` is for `Float64`. For single CSR systems,
+cuDSS LU enables matching on mostly zero diagonals, checks the residual and
+retries once with fresh matching if the result is nonfinite or inaccurate.
 
 While these sparse factorizations are based on implementations in other languages,
 and therefore constrained to standard number types (`Float64`,  `Float32` and
@@ -318,7 +320,10 @@ example.
 
 An implicit ODE/DAE solver factorizes `W = I - γJ` (or `J - M/(dt·γ)`) at every step, but
 `γ` changes with the step size far more often than `J` does. [`LHLFactorization`](@ref)
-reduces `J` to Hessenberg form once and absorbs each new `γ` in `O(n²)`.
+reuses a dense reduction of `J` or the scaled or Schur-reduced matrix for `O(n²)` shifts.
+The assembled fallback repeats the dense reduction at `O(n³)` per shift. A shift that
+nearly cancels a Jacobian diagonal entry can trigger this fallback even for a constant
+`Diagonal` mass matrix.
 
 Hand it the system matrix unassembled, as the `SciMLOperators.WOperator` that holds `J` and
 `γ` apart, and move the shift with [`update_gamma!`](@ref). The factorization itself lives
@@ -329,6 +334,8 @@ accuracy tradeoff, complex shifts, and the limits.
 
 ```@docs
 LHLFactorization
+LinearSolve.lhl_for_newton
+LinearSolve.supports_diagonal_mass_matrix
 update_gamma!
 ```
 

@@ -93,7 +93,11 @@ else
             @time @safetestset "ComponentArrays" include("Core/componentarrays.jl")
             @time @safetestset "Adjoint Sensitivity" include("Core/adjoint.jl")
             @time @safetestset "ForwardDiff Overloads" include("Core/forwarddiff_overloads.jl")
-            @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            # JLArrays 0.5 runs on KernelAbstractions 0.10's PoCL backend, whose
+            # pocl_standalone_jll aborts in pthread_scheduler_init on 32-bit x86.
+            if Sys.WORD_SIZE == 64
+                @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            end
             @time @safetestset "Traits" include("Core/traits.jl")
             @time @safetestset "SLATE" include("Core/slate.jl")
             @time @safetestset "Algorithm Interface" include("Core/interface.jl")
@@ -103,6 +107,8 @@ else
             @time @safetestset "Mixed Precision" include("Core/test_mixed_precision.jl")
             @time @safetestset "Iterative Refinement" include("Core/iterative_refinement.jl")
             @time @safetestset "Resize" include("Core/resize.jl")
+            @time @safetestset "ILU(0) Preconditioner" include("Core/ilu0.jl")
+            @time @safetestset "Default Sparse ILU(0)-GMRES" include("Core/default_sparse_ilu0.jl")
             return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
         end,
         groups = Dict(

@@ -232,6 +232,12 @@ function SciMLBase.solve!(
         RecursiveFactorization.🦋mul!(A, ws)
         F = RecursiveFactorization.lu!(A, Val(false), thread)
         cache.cacheval = (workspace, F)
+        if !LinearAlgebra.issuccess(F)
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            )
+        end
         cache.isfresh = false
     end
 
@@ -245,7 +251,7 @@ function SciMLBase.solve!(
 
     mul!(b, V, tmp)
     out .= @view b[1:n]
-    return SciMLBase.build_linear_solution(alg, out, nothing, nothing)
+    return SciMLBase.build_linear_solution(alg, out, nothing, nothing; retcode = ReturnCode.Success)
 end
 
 function LinearSolve.init_cacheval(

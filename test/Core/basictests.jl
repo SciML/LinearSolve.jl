@@ -1603,6 +1603,16 @@ end
         @test LinearSolve.@get_cacheval(cache, :LUFactorization) isa
             SparseArrays.UMFPACK.UmfpackLU
         @test size(LinearSolve.@get_cacheval(cache, :LUFactorization)) == (2, 2)
+
+        # but its rows still have to match
+        S = sparse([4.0 1.0; 1.0 5.0])
+        for A in (S, Symmetric(S)), (b, u0) in
+                ((zeros(1, 0), zeros(2, 0)), (zeros(2, 0), zeros(1, 0)))
+
+            @test_throws DimensionMismatch solve(
+                LinearProblem(A, b; u0), LUFactorization()
+            )
+        end
     end
 
     @testset "sparse Symmetric LU honours NoPivot" begin

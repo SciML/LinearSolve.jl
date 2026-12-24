@@ -129,6 +129,21 @@ end
     end
 end
 
+@testset "The pullback of an empty sparse wrapper solve is empty (#1422)" begin
+    loss(A) = b -> real(sum(solve(LinearProblem(A, b), LUFactorization()).u))
+    for A in (Symmetric(spzeros(0, 0)), Hermitian(spzeros(ComplexF64, Int32, 0, 0)))
+        T = eltype(A)
+        @test Zygote.gradient(loss(A), T[]) == (T[],)
+
+        cache = init(LinearProblem(A, T[]), LUFactorization())
+        solve!(cache)
+        @test LinearSolve._adjoint_solve(cache, T[]) isa Vector{T}
+        @test_throws DimensionMismatch LinearSolve._adjoint_solve(cache, ones(T, 1))
+    end
+    A = Symmetric(sparse([4.0 1.0; 1.0 5.0]))
+    @test only(Zygote.gradient(loss(A), [1.0, 2.0])) ≈ Matrix(A) \ ones(2)
+end
+
 @testset "Adjoint factorization cache dispatch follows the solver" begin
     factorization = lu(copy(A))
     @test LinearSolve._cache_factorization(LUFactorization(), factorization) ===

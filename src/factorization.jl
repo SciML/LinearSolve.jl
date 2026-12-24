@@ -353,7 +353,8 @@ Julia's built in `lu`. Equivalent to calling `lu!(A)`
   - With GPL libraries enabled, nonempty CSC-backed `Symmetric` and `Hermitian` matrices
     use UMFPACK for `Float64` or `ComplexF64` values, `Int32` or `Int64` indices, default
     row-maximum pivoting, and strided right-hand side and output buffers with the same
-    element type. Other wrapper cases use generic LU.
+    element type. Eligible zero-order systems return an empty solution without
+    factorizing. Ineligible wrappers follow Julia's usual LU dispatch.
   - On `CuSparseMatrixCSR` with CUDSS loaded, this uses cuDSS. Checked reuse
     keeps a device copy of the analyzed row pointers and column indices so it
     can detect changes even when the caller overwrites the matrix in place.

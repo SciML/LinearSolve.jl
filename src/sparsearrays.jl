@@ -271,16 +271,23 @@ const UMFPACKELTYPES = Union{Float64, ComplexF64}
         )
     end
 
-    # UMFPACK back-solves only between distinct unit-stride arrays (Julia 1.10 also
-    # rejects an output that aliases the right-hand side), so stage any other layout
-    # through contiguous copies.
+    # UMFPACK back-solves only between distinct unit-stride arrays (at least up to Julia
+    # 1.12, SparseArrays throws for an output that aliases the right-hand side), so stage
+    # only the buffers that need it. It also checks the row counts one column at a time,
+    # which misses a right-hand side without columns.
     function LinearSolve._ldiv!(
             x::StridedVecOrMat{T}, F::SparseArrays.UMFPACK.UmfpackLU{T},
             b::StridedVecOrMat{T}
         ) where {T <: UMFPACKELTYPES}
-        stride(x, 1) == 1 && stride(b, 1) == 1 && !Base.mightalias(x, b) &&
-            return ldiv!(x, F, b)
-        return copyto!(x, ldiv!(similar(x), F, copy(b)))
+        size(b, 1) == size(F, 1) && size(x, 1) == size(F, 2) || throw(
+            DimensionMismatch(
+                "A has size $(size(F)), b has size $(size(b)) and u has size $(size(x))"
+            )
+        )
+        out = stride(x, 1) == 1 ? x : similar(x)
+        rhs = stride(b, 1) == 1 && !Base.mightalias(out, b) ? b : copy(b)
+        ldiv!(out, F, rhs)
+        return out === x ? x : copyto!(x, out)
     end
 end
 

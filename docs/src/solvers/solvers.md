@@ -262,7 +262,8 @@ A rank-`k` change to a matrix does not need a fresh factorization of it.
 `LowRankUpdatedMatrix(A, U, V; C = I)` carries `A + U C V'` unassembled, so the solve
 factorizes `A` once and absorbs the update through the Woodbury identity at the cost of a
 `k × k` factorization. It matters most when the update would destroy the structure of `A`:
-a dense update to a sparse matrix otherwise assembles to a dense one.
+a dense update to a sparse matrix otherwise assembles to a dense one. When only the update
+changes, [`update_lowrank!`](@ref) keeps the factorization of `A`.
 
 See the [Low-Rank Updated System Solvers](@ref lowranksolvers) page for the supported
 factorizations and the cost breakdown, and the

@@ -1929,3 +1929,156 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
     end
     return red.reduced
 end
+
+
+# Zero-preserving sparse subtraction and diagonal shift assembly for
+# diagonal-mass LHL solves (see src/lhl_diagonal.jl).
+function _lhl_sparse_sub(A::SparseMatrixCSC, B::SparseMatrixCSC)
+    @boundscheck size(A) == size(B) ||
+        throw(DimensionMismatch("matrices must have matching sizes"))
+    T = promote_type(eltype(A), eltype(B))
+    Ti = promote_type(eltype(rowvals(A)), eltype(rowvals(B)))
+    m, n = size(A)
+    ptrA, rowA, valA = getcolptr(A), rowvals(A), nonzeros(A)
+    ptrB, rowB, valB = getcolptr(B), rowvals(B), nonzeros(B)
+    if _same_structure(A, B)
+        vals = Vector{T}(undef, length(valA))
+        @inbounds for k in eachindex(vals, valA, valB)
+            vals[k] = convert(T, valA[k]) - convert(T, valB[k])
+        end
+        out_ptr = eltype(ptrA) === Ti ? copy(ptrA) : convert(Vector{Ti}, ptrA)
+        out_row = eltype(rowA) === Ti ? copy(rowA) : convert(Vector{Ti}, rowA)
+        return SparseMatrixCSC{T, Ti}(m, n, out_ptr, out_row, vals)
+    end
+    colptr = Vector{Ti}(undef, n + 1)
+    colptr[1] = 1
+    @inbounds for j in 1:n
+        ka, ea = ptrA[j], ptrA[j + 1]
+        kb, eb = ptrB[j], ptrB[j + 1]
+        cnt = 0
+        while ka < ea && kb < eb
+            ra, rb = rowA[ka], rowB[kb]
+            if ra < rb
+                ka += 1
+            elseif rb < ra
+                kb += 1
+            else
+                ka += 1
+                kb += 1
+            end
+            cnt += 1
+        end
+        cnt += (ea - ka) + (eb - kb)
+        colptr[j + 1] = colptr[j] + cnt
+    end
+    nnz_out = colptr[n + 1] - 1
+    rows = Vector{Ti}(undef, nnz_out)
+    vals = Vector{T}(undef, nnz_out)
+    p = 1
+    @inbounds for j in 1:n
+        ka, ea = ptrA[j], ptrA[j + 1]
+        kb, eb = ptrB[j], ptrB[j + 1]
+        while ka < ea && kb < eb
+            ra, rb = rowA[ka], rowB[kb]
+            if ra < rb
+                rows[p] = ra
+                vals[p] = convert(T, valA[ka])
+                ka += 1
+            elseif rb < ra
+                rows[p] = rb
+                vals[p] = -convert(T, valB[kb])
+                kb += 1
+            else
+                rows[p] = ra
+                vals[p] = convert(T, valA[ka]) - convert(T, valB[kb])
+                ka += 1
+                kb += 1
+            end
+            p += 1
+        end
+        while ka < ea
+            rows[p] = rowA[ka]
+            vals[p] = convert(T, valA[ka])
+            ka += 1
+            p += 1
+        end
+        while kb < eb
+            rows[p] = rowB[kb]
+            vals[p] = -convert(T, valB[kb])
+            kb += 1
+            p += 1
+        end
+    end
+    return SparseMatrixCSC{T, Ti}(m, n, colptr, rows, vals)
+end
+
+function _lhl_assembled(J::SparseMatrixCSC{T, Ti}, m, γ) where {T, Ti}
+    @boundscheck (size(J, 1) == size(J, 2) == length(m)) ||
+        throw(DimensionMismatch("mass and Jacobian sizes differ"))
+    n = size(J, 2)
+    rows = rowvals(J)
+    vals = nonzeros(J)
+    all_stored = true
+    @inbounds for j in 1:n
+        d_j = convert(T, convert(T, m[j]) / γ)
+        (!iszero(m[j]) || !iszero(d_j)) || continue
+        cr = nzrange(J, j)
+        pos = searchsortedfirst(@view(rows[cr]), j)
+        if pos > length(cr) || rows[first(cr) + pos - 1] != j
+            all_stored = false
+            break
+        end
+    end
+    if all_stored
+        S = copy(J)
+        svals = nonzeros(S)
+        @inbounds for j in 1:n
+            d_j = convert(T, convert(T, m[j]) / γ)
+            iszero(d_j) && continue
+            cr = nzrange(S, j)
+            pos = searchsortedfirst(@view(rows[cr]), j)
+            svals[first(cr) + pos - 1] -= d_j
+        end
+        return S
+    end
+    colptr = Vector{Ti}(undef, n + 1)
+    colptr[1] = 1
+    @inbounds for j in 1:n
+        d_j = convert(T, convert(T, m[j]) / γ)
+        need_diag = !iszero(m[j]) || !iszero(d_j)
+        cr = nzrange(J, j)
+        extra = 0
+        if need_diag
+            pos = searchsortedfirst(@view(rows[cr]), j)
+            (pos > length(cr) || rows[first(cr) + pos - 1] != j) && (extra = 1)
+        end
+        colptr[j + 1] = colptr[j] + length(cr) + extra
+    end
+    nnz_out = colptr[n + 1] - 1
+    new_rows = Vector{Ti}(undef, nnz_out)
+    new_vals = Vector{T}(undef, nnz_out)
+    p = 1
+    @inbounds for j in 1:n
+        d_j = convert(T, convert(T, m[j]) / γ)
+        inserted = iszero(m[j]) && iszero(d_j)
+        for k in nzrange(J, j)
+            r = rows[k]
+            if !inserted && r > j
+                new_rows[p] = j
+                new_vals[p] = -d_j
+                p += 1
+                inserted = true
+            end
+            new_rows[p] = r
+            new_vals[p] = r == j ? vals[k] - d_j : vals[k]
+            r == j && (inserted = true)
+            p += 1
+        end
+        if !inserted
+            new_rows[p] = j
+            new_vals[p] = -d_j
+            p += 1
+        end
+    end
+    return SparseMatrixCSC{T, Ti}(n, n, colptr, new_rows, new_vals)
+end

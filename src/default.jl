@@ -244,8 +244,6 @@ _lhl_defaultable(A, assump) = false
 
 function defaultalg(A::WOperator, b, assump::OperatorAssumptions{Bool})
     if _lhl_defaultable(A, assump)
-        # Refinement is the right default for a bare linear solve; a caller running an
-        # outer correction loop should ask for `LHLFactorization(refine = 0)`.
         return DefaultLinearSolver(DefaultAlgorithmChoice.LHLFactorization)
     end
     return @invoke defaultalg(A::SciMLOperators.AbstractSciMLOperator, b, assump)

@@ -1,0 +1,636 @@
+using LinearSolve
+using LinearAlgebra
+using SparseArrays
+using SciMLOperators: MatrixOperator, FunctionOperator, WOperator
+using Random
+using Test
+
+# Independent dense reference ILU(0) computing exact L (unit lower) and U (upper)
+# restricted to pattern(A) so expected values never come from LinearSolve.ilu0.
+function dense_ilu0_ref(A::SparseMatrixCSC{T}) where {T}
+    n = size(A, 1)
+    M = Matrix{float(T)}(A)
+    in_pat = falses(n, n)
+    for j in 1:n
+        for p in nzrange(A, j)
+            in_pat[rowvals(A)[p], j] = true
+        end
+    end
+    for j in 1:n
+        for k in 1:(j - 1)
+            in_pat[k, j] || continue
+            ukj = M[k, j]
+            for i in (k + 1):n
+                if in_pat[i, j] && in_pat[i, k]
+                    M[i, j] -= M[i, k] * ukj
+                end
+            end
+        end
+        ujj = M[j, j]
+        for i in (j + 1):n
+            in_pat[i, j] || continue
+            M[i, j] /= ujj
+        end
+    end
+    L = Matrix{float(T)}(I, n, n)
+    U = zeros(float(T), n, n)
+    for j in 1:n, i in 1:n
+        in_pat[i, j] || continue
+        if i > j
+            L[i, j] = M[i, j]
+        else
+            U[i, j] = M[i, j]
+        end
+    end
+    return L, U, in_pat
+end
+
+function extract_lu(P::ILU0Preconditioner{Tv}) where {Tv}
+    n = P.n
+    L = Matrix{Tv}(I, n, n)
+    U = zeros(Tv, n, n)
+    for j in 1:n
+        for p in P.l_colptr[j]:(P.l_colptr[j + 1] - 1)
+            L[P.l_rowval[p], j] = P.l_nzval[p]
+        end
+        U[j, j] = inv(P.inv_diag[j])
+        for p in P.u_colptr[j]:(P.u_colptr[j + 1] - 1)
+            U[P.u_rowval[p], j] = P.u_nzval[p]
+        end
+    end
+    return L, U
+end
+
+function test_2d_5pt(nx::Int, ny::Int = nx; T = Float64)
+    n = nx * ny
+    Is = Int[]
+    Js = Int[]
+    Vs = T[]
+    idx(i, j) = (j - 1) * nx + i
+    for j in 1:ny, i in 1:nx
+        c = idx(i, j)
+        push!(Is, c); push!(Js, c); push!(Vs, T(4))
+        i > 1 && (push!(Is, c); push!(Js, idx(i - 1, j)); push!(Vs, T(-1)))
+        i < nx && (push!(Is, c); push!(Js, idx(i + 1, j)); push!(Vs, T(-1)))
+        j > 1 && (push!(Is, c); push!(Js, idx(i, j - 1)); push!(Vs, T(-1)))
+        j < ny && (push!(Is, c); push!(Js, idx(i, j + 1)); push!(Vs, T(-1)))
+    end
+    return sparse(Is, Js, Vs, n, n)
+end
+
+function test_2d_9pt(nx::Int, ny::Int = nx; T = Float64)
+    n = nx * ny
+    Is = Int[]
+    Js = Int[]
+    Vs = T[]
+    idx(i, j) = (j - 1) * nx + i
+    for j in 1:ny, i in 1:nx
+        c = idx(i, j)
+        push!(Is, c); push!(Js, c); push!(Vs, T(20))
+        for dj in -1:1, di in -1:1
+            (di == 0 && dj == 0) && continue
+            ii, jj = i + di, j + dj
+            if 1 <= ii <= nx && 1 <= jj <= ny
+                val = (di == 0 || dj == 0) ? T(-4) : T(-1)
+                push!(Is, c); push!(Js, idx(ii, jj)); push!(Vs, val)
+            end
+        end
+    end
+    return sparse(Is, Js, Vs, n, n)
+end
+
+function test_3d_7pt(nx::Int; T = Float64)
+    n = nx^3
+    Is = Int[]
+    Js = Int[]
+    Vs = T[]
+    idx(i, j, k) = (k - 1) * nx * nx + (j - 1) * nx + i
+    for k in 1:nx, j in 1:nx, i in 1:nx
+        c = idx(i, j, k)
+        push!(Is, c); push!(Js, c); push!(Vs, T(6))
+        i > 1 && (push!(Is, c); push!(Js, idx(i - 1, j, k)); push!(Vs, T(-1)))
+        i < nx && (push!(Is, c); push!(Js, idx(i + 1, j, k)); push!(Vs, T(-1)))
+        j > 1 && (push!(Is, c); push!(Js, idx(i, j - 1, k)); push!(Vs, T(-1)))
+        j < nx && (push!(Is, c); push!(Js, idx(i, j + 1, k)); push!(Vs, T(-1)))
+        k > 1 && (push!(Is, c); push!(Js, idx(i, j, k - 1)); push!(Vs, T(-1)))
+        k < nx && (push!(Is, c); push!(Js, idx(i, j, k + 1)); push!(Vs, T(-1)))
+    end
+    return sparse(Is, Js, Vs, n, n)
+end
+
+function test_advdiff_2d(nx::Int; peclet = 10.0)
+    n = nx * nx
+    h = 1.0 / (nx + 1)
+    α = peclet * h
+    Is = Int[]
+    Js = Int[]
+    Vs = Float64[]
+    idx(i, j) = (j - 1) * nx + i
+    for j in 1:nx, i in 1:nx
+        c = idx(i, j)
+        push!(Is, c); push!(Js, c); push!(Vs, 4.0 + 2.0 * α)
+        i > 1 && (push!(Is, c); push!(Js, idx(i - 1, j)); push!(Vs, -1.0 - α))
+        i < nx && (push!(Is, c); push!(Js, idx(i + 1, j)); push!(Vs, -1.0))
+        j > 1 && (push!(Is, c); push!(Js, idx(i, j - 1)); push!(Vs, -1.0 - α))
+        j < nx && (push!(Is, c); push!(Js, idx(i, j + 1)); push!(Vs, -1.0))
+    end
+    return sparse(Is, Js, Vs, n, n)
+end
+
+function test_bcr_like(n::Int; nhubs::Int = 5, seed::Int = 7)
+    rng = MersenneTwister(seed)
+    Is = Int[]
+    Js = Int[]
+    Vs = Float64[]
+    for i in 1:n
+        push!(Is, i); push!(Js, i); push!(Vs, -100.0 - 10.0^(rand(rng) * 4 - 2))
+        i < n && (push!(Is, i + 1); push!(Js, i); push!(Vs, 10.0^(rand(rng) * 2 - 1)))
+        i > 1 && rand(rng) < 0.7 && (push!(Is, i - 1); push!(Js, i); push!(Vs, 10.0^(rand(rng) * 2 - 1)))
+        for _ in 1:2
+            j = rand(rng, 1:n)
+            j != i && (push!(Is, j); push!(Js, i); push!(Vs, rand(rng)))
+        end
+    end
+    for h in randperm(rng, n)[1:nhubs]
+        for k in randperm(rng, n)[1:min(25, n)]
+            k == h && continue
+            push!(Is, h); push!(Js, k); push!(Vs, rand(rng))
+            push!(Is, k); push!(Js, h); push!(Vs, rand(rng))
+        end
+    end
+    return sparse(Is, Js, Vs, n, n)
+end
+
+function make_unsorted_copy(A::SparseMatrixCSC, rng)
+    n = size(A, 1)
+    colptr = copy(A.colptr)
+    rowval = copy(rowvals(A))
+    nzval = copy(nonzeros(A))
+    for j in 1:n
+        r = nzrange(A, j)
+        if length(r) > 1
+            perm = randperm(rng, length(r))
+            rowval[r] = rowval[r][perm]
+            nzval[r] = nzval[r][perm]
+        end
+    end
+    return SparseMatrixCSC(n, n, colptr, rowval, nzval)
+end
+
+function alloc_ilu0!(P, A)
+    ilu0!(P, A)
+    return @allocated ilu0!(P, A)
+end
+
+function alloc_ldiv!(y, P, x)
+    ldiv!(y, P, x)
+    return @allocated ldiv!(y, P, x)
+end
+
+function alloc_precs!(precs, A)
+    precs(A, nothing)
+    return @allocated precs(A, nothing)
+end
+
+@testset "ILU(0) Preconditioner" begin
+    @testset "Exactness vs independent dense reference" begin
+        cases = [
+            ("1D tridiag", spdiagm(-1 => fill(-1.0, 29), 0 => fill(4.0, 30), 1 => fill(-1.0, 29))),
+            ("2D 5-pt", test_2d_5pt(8)),
+            ("2D 9-pt", test_2d_9pt(8)),
+            ("3D 7-pt", test_3d_7pt(4)),
+            ("AdvDiff 2D", test_advdiff_2d(8; peclet = 15.0)),
+            ("BCR-like", test_bcr_like(80; nhubs = 5, seed = 11)),
+        ]
+        rng = MersenneTwister(1234)
+        for (name, A) in cases
+            @testset "$name" begin
+                P = ilu0(A)
+                @test issuccess(P)
+                @test size(P) == size(A)
+                @test size(P, 1) == size(A, 1)
+                @test size(P, 2) == size(A, 2)
+                @test size(P, 3) == 1
+                @test_throws BoundsError size(P, 0)
+                @test eltype(P) === Float64
+                @test eltype(typeof(P)) === Float64
+                @test nnz(P) == nnz(A)
+
+                Lref, Uref, in_pat = dense_ilu0_ref(A)
+                L, U = extract_lu(P)
+                @test L ≈ Lref rtol = 1.0e-12 atol = 1.0e-12
+                @test U ≈ Uref rtol = 1.0e-12 atol = 1.0e-12
+
+                # (L * U)[i, j] == A[i, j] on pattern(A)
+                LU = L * U
+                Ad = Matrix(A)
+                for j in axes(A, 2), i in axes(A, 1)
+                    if in_pat[i, j]
+                        @test LU[i, j] ≈ Ad[i, j] rtol = 1.0e-12 atol = 1.0e-12
+                    end
+                end
+
+                # ldiv! matches independent dense triangular solves
+                b = randn(rng, size(A, 1))
+                y_ref = UpperTriangular(Uref) \ (UnitLowerTriangular(Lref) \ b)
+                y = similar(b)
+                @test ldiv!(y, P, b) === y
+                @test y ≈ y_ref rtol = 1.0e-12 atol = 1.0e-12
+                @test alloc_ldiv!(y, P, b) == 0
+
+                # Aliasing safety (y === x) and 2-arg ldiv! / backslash
+                y_alias = copy(b)
+                @test ldiv!(y_alias, P, y_alias) === y_alias
+                @test y_alias ≈ y_ref rtol = 1.0e-12 atol = 1.0e-12
+                @test alloc_ldiv!(y_alias, P, y_alias) == 0
+
+                y2 = copy(b)
+                @test ldiv!(P, y2) === y2
+                @test y2 ≈ y_ref rtol = 1.0e-12 atol = 1.0e-12
+                @test (P \ b) ≈ y_ref rtol = 1.0e-12 atol = 1.0e-12
+
+                # Batched RHS
+                B = randn(rng, size(A, 1), 3)
+                Y_ref = UpperTriangular(Uref) \ (UnitLowerTriangular(Lref) \ B)
+                Y = similar(B)
+                @test ldiv!(Y, P, B) === Y
+                @test Y ≈ Y_ref rtol = 1.0e-12 atol = 1.0e-12
+                Y2 = copy(B)
+                @test ldiv!(P, Y2) === Y2
+                @test Y2 ≈ Y_ref rtol = 1.0e-12 atol = 1.0e-12
+                @test (P \ B) ≈ Y_ref rtol = 1.0e-12 atol = 1.0e-12
+            end
+        end
+    end
+
+    @testset "Element and index types" begin
+        rng = MersenneTwister(42)
+        for T in (Float32, Float64, ComplexF32, ComplexF64, BigFloat, Complex{BigFloat})
+            A = if T <: Complex
+                spdiagm(
+                    -1 => fill(T(-1 + 0.2im), 11),
+                    0 => fill(T(4 - 0.5im), 12),
+                    1 => fill(T(-1 - 0.1im), 11),
+                )
+            else
+                test_2d_5pt(4; T)
+            end
+            P = ilu0(A)
+            @test issuccess(P)
+            @test eltype(P) === T
+            Lref, Uref, _ = dense_ilu0_ref(A)
+            b = T <: Complex ? T.(randn(rng, size(A, 1)) .+ im .* randn(rng, size(A, 1))) :
+                T.(randn(rng, size(A, 1)))
+            y_ref = UpperTriangular(Uref) \ (UnitLowerTriangular(Lref) \ b)
+            tol = real(T) === Float32 ? 1.0f-5 : real(T) === Float64 ? 1.0e-12 : BigFloat(1.0e-60)
+            @test (P \ b) ≈ y_ref rtol = tol atol = tol
+        end
+
+        # Integer values promote via float; Int32 indices are preserved
+        A_int = spdiagm(-1 => fill(-1, 5), 0 => fill(4, 6), 1 => fill(-1, 5))
+        P_int = ilu0(A_int)
+        @test eltype(P_int) === Float64
+        @test issuccess(P_int)
+
+        A_i32 = SparseMatrixCSC{Float64, Int32}(test_2d_5pt(5))
+        P_i32 = ilu0(A_i32)
+        @test P_i32 isa ILU0Preconditioner{Float64, Int32}
+        @test issuccess(P_i32)
+        @test alloc_ilu0!(P_i32, A_i32) == 0
+        b = ones(size(A_i32, 1))
+        @test (P_i32 \ b) ≈ (ilu0(test_2d_5pt(5)) \ b)
+    end
+
+    @testset "Unsorted CSC columns" begin
+        rng = MersenneTwister(99)
+        A = test_2d_9pt(6)
+        Au = make_unsorted_copy(A, rng)
+        Au_orig_row = copy(rowvals(Au))
+        Au_orig_val = copy(nonzeros(Au))
+
+        P_sorted = ilu0(A)
+        P_unsorted = ilu0(Au)
+        @test issuccess(P_unsorted)
+        @test !P_unsorted.src_sorted
+        @test rowvals(Au) == Au_orig_row
+        @test nonzeros(Au) == Au_orig_val
+
+        b = randn(rng, size(A, 1))
+        @test (P_unsorted \ b) ≈ (P_sorted \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Warm unsorted refactorization is zero-allocation and tracks new values
+        Au2 = SparseMatrixCSC(Au.m, Au.n, copy(Au.colptr), copy(rowvals(Au)), 2.5 .* nonzeros(Au))
+        @test alloc_ilu0!(P_unsorted, Au2) == 0
+        @test (P_unsorted \ b) ≈ (ilu0(Au2) \ b) rtol = 1.0e-12 atol = 1.0e-12
+    end
+
+    @testset "Edge cases and schedule-cap fallback" begin
+        # 0x0 and 1x1
+        A0 = spzeros(0, 0)
+        P0 = ilu0(A0)
+        @test issuccess(P0)
+        @test size(P0) == (0, 0)
+        @test nnz(P0) == 0
+        @test ldiv!(Float64[], P0, Float64[]) == Float64[]
+
+        A1 = sparse([1], [1], [4.0], 1, 1)
+        P1 = ilu0(A1)
+        @test issuccess(P1)
+        @test (P1 \ [8.0]) ≈ [2.0]
+        @test alloc_ilu0!(P1, A1) == 0
+
+        # Non-square error
+        @test_throws DimensionMismatch ilu0(sprand(4, 5, 0.5))
+        # ldiv! dimension mismatch
+        @test_throws DimensionMismatch ldiv!(zeros(3), P1, zeros(1))
+        @test_throws DimensionMismatch ldiv!(zeros(1), P1, zeros(3))
+
+        # Pattern mismatch on ilu0! throws instead of silently reusing stale analysis
+        A_pat1 = test_2d_5pt(4)
+        A_pat2 = test_2d_9pt(4)
+        P_pat = ilu0(A_pat1)
+        @test_throws ArgumentError ilu0!(P_pat, A_pat2)
+
+        # Dense hub triggering schedule-cap fallback to dense accumulator `w`
+        n = 60
+        A_dense = sparse(Matrix{Float64}(100.0 * I, n, n) .+ 0.1)
+        P_hub = ilu0(A_dense)
+        @test !P_hub.use_schedule
+        @test issuccess(P_hub)
+        Lref, Uref, _ = dense_ilu0_ref(A_dense)
+        b = ones(n)
+        @test (P_hub \ b) ≈ (UpperTriangular(Uref) \ (UnitLowerTriangular(Lref) \ b)) rtol = 1.0e-12
+        @test alloc_ilu0!(P_hub, A_dense) == 0
+        @test alloc_ldiv!(similar(b), P_hub, b) == 0
+    end
+
+    @testset "Warm refactorization and recovery after breakdown" begin
+        rng = MersenneTwister(314)
+        A1 = test_2d_5pt(10)
+        A2 = copy(A1)
+        nonzeros(A2) .*= (1.0 .+ 0.2 .* rand(rng, nnz(A1)))
+        b = randn(rng, size(A1, 1))
+
+        P = ilu0(A1)
+        @test alloc_ilu0!(P, A2) == 0
+        @test (P \ b) ≈ (ilu0(A2) \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Missing diagonal (unshifted)
+        A_nodiag = sparse([1, 2, 1], [2, 1, 1], [1.0, 1.0, 2.0], 2, 2)
+        P_nd = ilu0(A_nodiag)
+        @test !issuccess(P_nd)
+        @test (P_nd \ [3.0, 4.0]) == [3.0, 4.0]
+        @test_throws ZeroPivotException ilu0(A_nodiag; check = true)
+
+        # Direct zero pivot and elimination-induced zero pivot
+        A_z1 = sparse([1, 2, 1, 2], [1, 1, 2, 2], [0.0, 1.0, 1.0, 2.0], 2, 2)
+        P_z1 = ilu0(A_z1)
+        @test !issuccess(P_z1)
+        @test (P_z1 \ [1.0, 2.0]) == [1.0, 2.0]
+        @test_throws ZeroPivotException ilu0(A_z1; check = true)
+
+        A_z2 = sparse([1, 2, 1, 2], [1, 1, 2, 2], [2.0, 2.0, 2.0, 2.0], 2, 2)
+        P_z2 = ilu0(A_z2)
+        @test !issuccess(P_z2)
+        @test_throws ZeroPivotException ilu0(A_z2; check = true)
+
+        # Recovery on same pattern after breakdown
+        A_good = sparse([1, 2, 1, 2], [1, 1, 2, 2], [3.0, 1.0, 1.0, 3.0], 2, 2)
+        ilu0!(P_z2, A_good)
+        @test issuccess(P_z2)
+        @test (P_z2 \ [4.0, 4.0]) ≈ [1.0, 1.0] rtol = 1.0e-12
+
+        # Non-finite values and reciprocal overflow (subnormal pivot)
+        A_nan = sparse([1, 2], [1, 2], [NaN, 1.0], 2, 2)
+        @test !issuccess(ilu0(A_nan))
+        @test_throws ArgumentError ilu0(A_nan; check = true)
+
+        A_nan_off = sparse([1, 2, 1, 2], [1, 1, 2, 2], [2.0, NaN, 1.0, 2.0], 2, 2)
+        @test !issuccess(ilu0(A_nan_off))
+        @test_throws ArgumentError ilu0(A_nan_off; check = true)
+
+        A_sub = sparse([1, 2], [1, 2], [1.0e-315, 1.0], 2, 2)
+        @test !issuccess(ilu0(A_sub))
+        @test_throws ArgumentError ilu0(A_sub; check = true)
+    end
+
+    @testset "WOperator support (UniformScaling, Diagonal, MatrixOperator, general)" begin
+        rng = MersenneTwister(2025)
+        n = 16
+        # Negative-definite Jacobian with missing diagonal entries in columns 3 and 7
+        # (matches implicit ODE convention W = J - M/γ so all γ > 0 are strictly dominant)
+        J = -test_2d_5pt(4)
+        for j in (3, 7)
+            J[j, j] = 0.0
+        end
+        dropzeros!(J)
+        @test J[3, 3] == 0.0 && J[7, 7] == 0.0
+
+        # UniformScaling shift inserts missing diagonals once at build time
+        γ1 = 0.25
+        W = WOperator{true}(I, γ1, J, zeros(n))
+        P = ilu0(W)
+        @test issuccess(P)
+        @test P.inserted_diag
+        @test nnz(P) == nnz(J) + 2
+        W_mat1 = J - I / γ1
+        b = randn(rng, n)
+        @test (P \ b) ≈ (ilu0(W_mat1) \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Warm gamma change and in-place J mutation are zero-allocation
+        W.gamma = 0.5
+        nonzeros(J) .*= 1.3
+        @test alloc_ilu0!(P, W) == 0
+        @test (P \ b) ≈ (ilu0(J - I / 0.5) \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # MatrixOperator-wrapped J
+        W_mop = WOperator{true}(I, 0.2, MatrixOperator(J), zeros(n))
+        P_mop = ilu0(W_mop)
+        @test issuccess(P_mop)
+        @test (P_mop \ b) ≈ (ilu0(J - I / 0.2) \ b) rtol = 1.0e-12 atol = 1.0e-12
+        W_mop.gamma = 0.1
+        @test alloc_ilu0!(P_mop, W_mop) == 0
+        @test (P_mop \ b) ≈ (ilu0(J - I / 0.1) \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Diagonal mass matrix (all missing diagonals have nonzero mass entry)
+        mdiag = fill(2.0, n)
+        mdiag[1] = 0.0 # column 1 has a diagonal in J, so algebraic row is fine
+        W_diag = WOperator{true}(Diagonal(mdiag), 0.4, J, zeros(n))
+        P_diag = ilu0(W_diag)
+        @test issuccess(P_diag)
+        @test (P_diag \ b) ≈ (ilu0(J - Diagonal(mdiag) / 0.4) \ b) rtol = 1.0e-12 atol = 1.0e-12
+        W_diag.gamma = 0.8
+        @test alloc_ilu0!(P_diag, W_diag) == 0
+        @test (P_diag \ b) ≈ (ilu0(J - Diagonal(mdiag) / 0.8) \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Diagonal mass matrix with zero on a column MISSING a diagonal in J -> invalid
+        mdiag_bad = copy(mdiag)
+        mdiag_bad[3] = 0.0
+        W_diag_bad = WOperator{true}(Diagonal(mdiag_bad), 0.4, J, zeros(n))
+        P_diag_bad = ilu0(W_diag_bad)
+        @test !issuccess(P_diag_bad)
+        @test (P_diag_bad \ b) == b
+
+        # ILU0Precs rebuilds cleanly when a missing-diagonal column switches
+        # between zero and nonzero Diagonal mass-matrix entries
+        precs_diag = ILU0Precs{Float64, Int}()
+        P_d1, _ = precs_diag(W_diag_bad, nothing)
+        @test !issuccess(P_d1)
+        P_d2, _ = precs_diag(W_diag, nothing)
+        @test issuccess(P_d2)
+        @test P_d2.inserted_diag
+        @test (P_d2 \ b) ≈ (ilu0(J - Diagonal(mdiag) / 0.8) \ b) rtol = 1.0e-12 atol = 1.0e-12
+        P_d3, _ = precs_diag(W_diag_bad, nothing)
+        @test !issuccess(P_d3)
+
+        # Complex gamma on real J
+        γc = 0.3 + 0.1im
+        Wc = WOperator{true}(I, γc, J, zeros(ComplexF64, n))
+        Pc = ilu0(Wc)
+        @test eltype(Pc) === ComplexF64
+        @test issuccess(Pc)
+        bc = complex.(b, reverse(b))
+        @test (Pc \ bc) ≈ (ilu0(J - I / γc) \ bc) rtol = 1.0e-12 atol = 1.0e-12
+
+        # General sparse mass matrix WOperator
+        M_sp = spdiagm(-1 => fill(0.1, n - 1), 0 => fill(1.0, n), 1 => fill(0.1, n - 1))
+        W_sp = WOperator{true}(M_sp, 0.5, J, zeros(n))
+        P_sp = ilu0(W_sp)
+        @test issuccess(P_sp)
+        @test (P_sp \ b) ≈ (ilu0(J - M_sp / 0.5) \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Zero shift (UniformScaling(0.0)) on missing-diagonal J does not insert
+        W_zero = WOperator{true}(0.0I, 0.5, J, zeros(n))
+        P_zero = ilu0(W_zero)
+        @test !issuccess(P_zero)
+        @test !P_zero.inserted_diag
+    end
+
+    @testset "Adjoint, Transpose, and convertible AbstractSciMLOperator" begin
+        rng = MersenneTwister(55)
+        A = test_advdiff_2d(5; peclet = 12.0)
+        b = randn(rng, size(A, 1))
+        @test (ilu0(adjoint(A)) \ b) ≈ (ilu0(SparseMatrixCSC(adjoint(A))) \ b) rtol = 1.0e-12
+        @test (ilu0(transpose(A)) \ b) ≈ (ilu0(SparseMatrixCSC(transpose(A))) \ b) rtol = 1.0e-12
+
+        Ac = A .+ (0.5im .* spdiagm(0 => ones(size(A, 1))))
+        bc = complex.(b, -b)
+        @test (ilu0(adjoint(Ac)) \ bc) ≈ (ilu0(SparseMatrixCSC(adjoint(Ac))) \ bc) rtol = 1.0e-12
+        @test (ilu0(transpose(Ac)) \ bc) ≈ (ilu0(SparseMatrixCSC(transpose(Ac))) \ bc) rtol = 1.0e-12
+
+        op = MatrixOperator(A)
+        P_op = ilu0(op)
+        @test issuccess(P_op)
+        @test (P_op \ b) ≈ (ilu0(A) \ b) rtol = 1.0e-12
+        ilu0!(P_op, op)
+        @test (P_op \ b) ≈ (ilu0(A) \ b) rtol = 1.0e-12
+
+        # Non-convertible operator throws for ilu0, returns invalid for ILU0Precs
+        fop = FunctionOperator((du, u, p, t) -> (du .= 2 .* u), zeros(4); isinplace = true)
+        @test_throws ArgumentError ilu0(fop)
+        precs = ILU0Precs()
+        P_fop, _ = precs(fop, nothing)
+        @test !issuccess(P_fop)
+        @test (P_fop \ ones(4)) == ones(4)
+    end
+
+    @testset "ILU0Precs with KrylovJL solvers and warm cache loops" begin
+        rng = MersenneTwister(2026)
+        A = test_2d_5pt(16)
+        n = size(A, 1)
+        x_true = randn(rng, n)
+        b = A * x_true
+
+        # Unpreconditioned vs preconditioned GMRES iteration reduction
+        sol_no_prec = solve(LinearProblem(A, b), KrylovJL_GMRES(gmres_restart = 50); reltol = 1.0e-10)
+        sol_ilu0 = solve(
+            LinearProblem(A, b), KrylovJL_GMRES(gmres_restart = 50, precs = ILU0Precs());
+            reltol = 1.0e-10
+        )
+        @test sol_ilu0.u ≈ x_true rtol = 1.0e-8
+        @test sol_ilu0.iters < sol_no_prec.iters
+
+        # BiCGSTAB and FGMRES
+        for alg in (
+                KrylovJL_BICGSTAB(precs = ILU0Precs()),
+                KrylovJL_FGMRES(gmres_restart = 30, precs = ILU0Precs{Float64, Int}()),
+            )
+            sol = solve(LinearProblem(A, b), alg; reltol = 1.0e-10)
+            @test sol.u ≈ x_true rtol = 1.0e-8
+        end
+
+        # Warm LinearCache loop with typed ILU0Precs{Float64, Int}()
+        precs_t = ILU0Precs{Float64, Int}()
+        cache = init(
+            LinearProblem(copy(A), copy(b)),
+            KrylovJL_GMRES(gmres_restart = 30, precs = precs_t);
+            reltol = 1.0e-10
+        )
+        @test solve!(cache).u ≈ x_true rtol = 1.0e-8
+        P_first = cache.Pl
+        @test P_first isa ILU0Preconditioner{Float64, Int}
+
+        # Setting cache.b alone does not refactorize
+        b2 = A * (2.0 .* x_true)
+        cache.b = b2
+        @test solve!(cache).u ≈ 2.0 .* x_true rtol = 1.0e-8
+        @test cache.Pl === P_first
+
+        # Updating cache.A with same pattern reuses exact ILU0Preconditioner instance
+        A2 = copy(A)
+        nonzeros(A2) .*= 2.0
+        cache.A = A2
+        cache.b = A2 * x_true
+        @test solve!(cache).u ≈ x_true rtol = 1.0e-8
+        @test cache.Pl === P_first
+        @test alloc_precs!(precs_t, A2) == 0
+
+        # Changing sparsity pattern rebuilds cleanly
+        A9 = test_2d_9pt(16)
+        cache.A = A9
+        cache.b = A9 * x_true
+        @test solve!(cache).u ≈ x_true rtol = 1.0e-8
+        @test cache.Pl !== P_first
+        @test nnz(cache.Pl) == nnz(A9)
+
+        # Changing size rebuilds cleanly
+        A_small = test_2d_5pt(6)
+        P_small, _ = precs_t(A_small, nothing)
+        @test size(P_small) == size(A_small)
+        @test issuccess(P_small)
+
+        # Untyped ILU0Precs() rebuilds cleanly on eltype change
+        precs_u = ILU0Precs()
+        P_f64, _ = precs_u(A_small, nothing)
+        @test P_f64 isa ILU0Preconditioner{Float64, Int}
+        P_f32, _ = precs_u(test_2d_5pt(6; T = Float32), nothing)
+        @test P_f32 isa ILU0Preconditioner{Float32, Int}
+
+        # Typed ILU0Precs{Float64, Int}() converts Float32 input cleanly
+        P_conv, _ = precs_t(test_2d_5pt(6; T = Float32), nothing)
+        @test P_conv isa ILU0Preconditioner{Float64, Int}
+        @test issuccess(P_conv)
+
+        # WOperator warm Krylov loop via ILU0Precs
+        J = -test_2d_5pt(10)
+        W = WOperator{true}(I, 0.2, J, zeros(100))
+        precs_w = ILU0Precs{Float64, Int}()
+        bw = (J - I / 0.2) * ones(100)
+        wcache = init(
+            LinearProblem(W, bw), KrylovJL_GMRES(gmres_restart = 30, precs = precs_w);
+            reltol = 1.0e-10
+        )
+        @test solve!(wcache).u ≈ ones(100) rtol = 1.0e-8
+        Pw1 = wcache.Pl
+        W.gamma = 0.5
+        wcache.A = W
+        wcache.b = (J - I / 0.5) * ones(100)
+        @test solve!(wcache).u ≈ ones(100) rtol = 1.0e-8
+        @test wcache.Pl === Pw1
+        @test alloc_precs!(precs_w, W) == 0
+
+        # Non-square input returns invalid preconditioner for ILU0Precs
+        P_ns, _ = precs_u(sprand(4, 5, 0.5), nothing)
+        @test !issuccess(P_ns)
+    end
+end

@@ -389,6 +389,9 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(SparspakFactorization(), prob1, prob2)
+        @test solve(prob1, SparspakFactorization()).retcode == ReturnCode.Success
+        cache_sp = init(prob1, SparspakFactorization())
+        @test solve!(cache_sp).retcode == ReturnCode.Success
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin
@@ -493,6 +496,11 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(LinearSolve.FastLUFactorization(), prob1, prob2)
+        @test solve(prob1, LinearSolve.FastLUFactorization()).retcode == ReturnCode.Success
+        cache_flu = init(prob1, LinearSolve.FastLUFactorization())
+        @test solve!(cache_flu).retcode == ReturnCode.Success
+        cache_flu.A = zeros(n, n)
+        @test solve!(cache_flu).retcode == ReturnCode.Singular
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
         # Column pivoting has its own workspace type.
         test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)

@@ -1,7 +1,7 @@
 module LinearSolveMooncakeExt
 
 using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
-    @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
+    @is_primitive, primal, tangent, zero_fcodual, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
@@ -11,9 +11,58 @@ using SciMLBase: SciMLBase
 @from_chainrules MinimalCtx Tuple{
     typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
 } true ReverseMode
-@from_chainrules MinimalCtx Tuple{
+
+# `LinearProblem` stores `A` and `b` by reference, so the result must share those
+# tangents. `@from_chainrules` allocates a fresh tangent and is only valid when the
+# result does not alias its inputs.
+@is_primitive MinimalCtx ReverseMode Tuple{
     Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
-} true ReverseMode
+}
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(Core.kwcall), NamedTuple, Type{<:LinearProblem}, AbstractMatrix, AbstractVector,
+    SciMLBase.NullParameters,
+}
+
+function _linearproblem_codual(prob, A_fdata, b_fdata, u0_fdata)
+    y = zero_fcodual(prob)
+    data = merge(y.dx.data, (; A = A_fdata, b = b_fdata, u0 = u0_fdata))
+    return CoDual(prob, typeof(y.dx)(data))
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{<:Type{<:LinearProblem}}, _A::CoDual, _b::CoDual, _p::CoDual
+    )
+    A, b, p = primal(_A), primal(_b), primal(_p)
+    prob = LinearProblem(A, b, p)
+    u0_fdata = zero_fcodual(prob).dx.data.u0
+    y = _linearproblem_codual(prob, tangent(_A), tangent(_b), u0_fdata)
+    linearproblem_adjoint(::NoRData) = (NoRData(), NoRData(), NoRData(), NoRData())
+    return y, linearproblem_adjoint
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(Core.kwcall)}, _kwargs::CoDual{<:NamedTuple},
+        _T::CoDual{<:Type{<:LinearProblem}}, _A::CoDual, _b::CoDual, _p::CoDual
+    )
+    kwargs = primal(_kwargs)
+    A, b, p = primal(_A), primal(_b), primal(_p)
+    prob = LinearProblem(A, b, p; kwargs...)
+    kw_fdata = tangent(_kwargs)
+    u0_fdata = if haskey(kwargs, :u0) && prob.u0 === kwargs.u0 &&
+            kw_fdata isa NamedTuple && haskey(kw_fdata, :u0)
+        kw_fdata.u0
+    else
+        zero_fcodual(prob).dx.data.u0
+    end
+    y = _linearproblem_codual(prob, tangent(_A), tangent(_b), u0_fdata)
+    function linearproblem_kw_adjoint(::NoRData)
+        return (
+            NoRData(), rdata(Mooncake.zero_tangent(kwargs)), NoRData(), NoRData(),
+            NoRData(), NoRData(),
+        )
+    end
+    return y, linearproblem_kw_adjoint
+end
 
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
     f.data.A .+= t.A
@@ -30,9 +79,73 @@ function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearCache)
     return NoRData()
 end
 
-# rrules for LinearCache
-@from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, SciMLLinearSolveAlgorithm} true ReverseMode
-@from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, Nothing} true ReverseMode
+# `init` keeps `prob.A` / `prob.b` when the corresponding alias flag is true.
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(init), LinearProblem, SciMLLinearSolveAlgorithm,
+}
+@is_primitive MinimalCtx ReverseMode Tuple{typeof(init), LinearProblem, Nothing}
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(Core.kwcall), NamedTuple, typeof(init), LinearProblem, SciMLLinearSolveAlgorithm,
+}
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(Core.kwcall), NamedTuple, typeof(init), LinearProblem, Nothing,
+}
+
+function _init_codual(cache, prob, prob_fdata)
+    y = zero_fcodual(cache)
+    A_tan = cache.A === prob.A ? prob_fdata.data.A : y.dx.fields.A
+    b_tan = cache.b === prob.b ? prob_fdata.data.b : y.dx.fields.b
+    u_tan = if prob.u0 !== nothing && cache.u === prob.u0
+        prob_fdata.data.u0
+    else
+        y.dx.fields.u
+    end
+    fields = merge(y.dx.fields, (; A = A_tan, b = b_tan, u = u_tan))
+    return CoDual(cache, typeof(y.dx)(fields))
+end
+
+function _init_pullback!!(_prob, cache_cd, cache, prob)
+    cache_fdata = tangent(cache_cd)
+    if cache.A !== prob.A
+        _prob.dx.data.A .+= cache_fdata.fields.A
+    end
+    if cache.b !== prob.b
+        _prob.dx.data.b .+= cache_fdata.fields.b
+    end
+    return (NoRData(), NoRData(), NoRData())
+end
+
+function _init_rrule!!(_prob, _alg, args, kwargs)
+    prob = primal(_prob)
+    cache = init(prob, primal(_alg), map(primal, args)...; kwargs...)
+    cache_cd = _init_codual(cache, prob, tangent(_prob))
+    function init_adjoint(::NoRData)
+        pb = _init_pullback!!(_prob, cache_cd, cache, prob)
+        return (pb[1], pb[2], pb[3], ntuple(_ -> NoRData(), length(args))...)
+    end
+    return cache_cd, init_adjoint
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(init)}, _prob::CoDual{<:LinearProblem},
+        _alg::CoDual{<:Union{SciMLLinearSolveAlgorithm, Nothing}}, args::Vararg{Any, N}
+    ) where {N}
+    return _init_rrule!!(_prob, _alg, args, (;))
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(Core.kwcall)}, _kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(init)}, _prob::CoDual{<:LinearProblem},
+        _alg::CoDual{<:Union{SciMLLinearSolveAlgorithm, Nothing}}, args::Vararg{Any, N}
+    ) where {N}
+    kwargs = primal(_kwargs)
+    y, pb = _init_rrule!!(_prob, _alg, args, kwargs)
+    function init_kw_adjoint(y_rdata)
+        rd = pb(y_rdata)
+        return (NoRData(), rdata(Mooncake.zero_tangent(kwargs)), rd...)
+    end
+    return y, init_kw_adjoint
+end
 
 # rrules for solve!
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}
@@ -56,9 +169,8 @@ function Mooncake.rrule!!(
     cache = primal(_cache)
     alg = primal(_alg)
 
-    (; A, b, sensealg) = cache
-    A_orig = copy(A)
-    b_orig = copy(b)
+    (; A, sensealg) = cache
+    A_saved = convert(typeof(A), copy(A))
 
     @assert sensealg isa LinearSolveAdjoint "Currently only `LinearSolveAdjoint` is supported for adjoint sensitivity analysis."
 
@@ -90,8 +202,6 @@ function Mooncake.rrule!!(
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
-    setfield!(cache, :A, convert(typeof(cache.A), A_orig))
-    cache.b = b_orig
 
     function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
@@ -104,20 +214,22 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
+        A_adj = A_ === nothing ? A_saved : A_
         if sensealg.linsolve === missing && A_fwd !== nothing
             λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
         elseif sensealg.linsolve === missing &&
                 LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
             λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
         elseif sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
+            # Same route as `solve!(cache; adjoint = true)`. `A_adj` is the matrix
+            # saved from before the forward solve, because `cache.A` may now hold
+            # factors and is left in place.
+            λ = LinearSolve._adjoint_solve(cache, ∂u, A_adj)
         else
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr
             )
-            invprob = LinearProblem(LinearSolve._adjoint_operand(sensealg.linsolve, A_), ∂u)
+            invprob = LinearProblem(LinearSolve._adjoint_operand(sensealg.linsolve, A_adj), ∂u)
             λ = solve(
                 invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
                 Pl = adj_Pl, Pr = adj_Pr

@@ -97,7 +97,7 @@ eval_generated_imports = (
 #   Sparspak      - sparspaklu/sparspaklu!, the only entry points to its factorization
 backend_internal_imports = (
     Symbol("@from_chainrules"), Symbol("@is_primitive"), :CoDual, :MinimalCtx,
-    :NoRData, :ReverseMode, :fdata, :primal, :rdata, :zero_fcodual,
+    :NoRData, :ReverseMode, :fdata, :primal, :rdata, :tangent, :zero_fcodual,
     :EnzymeRules, :Dual, :Partials, :LI, :LM, :LR, :SI, :SR,
     :sparspaklu, Symbol("sparspaklu!"),
 )

@@ -171,6 +171,78 @@ function _lowrank_solve!(cache::LinearCache{<:LowRankUpdatedMatrix}, alg)
     )
 end
 
+function _lowrank_with_update(
+        M::LowRankUpdatedMatrix{T, TA, TU, TV, TC}, U, V, C
+    ) where {T, TA, TU, TV, TC}
+    built = LowRankUpdatedMatrix(M.A, U, V; C = C)
+    built isa LowRankUpdatedMatrix{T, TA, TU, TV, TC} && return built
+    try
+        Um = built.U isa TU ? built.U : convert(TU, built.U)
+        Vm = built.V isa TV ? built.V : convert(TV, built.V)
+        CC = built.C isa TC ? built.C : convert(TC, built.C)
+        return LowRankUpdatedMatrix{T, TA, TU, TV, TC}(M.A, Um, Vm, CC)
+    catch err
+        err isa MethodError || err isa TypeError || err isa ArgumentError ||
+            err isa InexactError || rethrow()
+        throw(
+            ArgumentError(
+                lazy"`update_lowrank!` cannot store `U`, `V`, or `C` of type ($(typeof(built.U)), $(typeof(built.V)), $(typeof(built.C))) in a cache whose wrapper is $(typeof(M))"
+            )
+        )
+    end
+end
+
+"""
+    update_lowrank!(cache::LinearCache, U, V; C = I) -> cache
+
+Replace the update of a cache whose `A` is a [`LowRankUpdatedMatrix`](@ref) and
+keep the factorization of the base matrix. Only `A \\ U` and the `k × k`
+capacitance factorization are recomputed.
+
+Assigning a new `LowRankUpdatedMatrix` to `cache.A` marks the cache fresh, so the
+next `solve!` refactorizes the base matrix even when that matrix is the same
+object. Call this function when only `U`, `V`, or `C` changed.
+
+`U`, `V`, and `C` have to fit the wrapper type already stored on the cache. A
+cache built with the default `C = I` cannot take a matrix `C` here; assign a new
+`cache.A` in that case.
+
+```julia
+cache = init(LinearProblem(LowRankUpdatedMatrix(A, u, v), b), LUFactorization())
+solve!(cache)
+update_lowrank!(cache, u2, v2)
+sol = solve!(cache)
+```
+"""
+function update_lowrank!(cache::LinearCache, U, V; C = I)
+    M = cache.A
+    M isa LowRankUpdatedMatrix || throw(
+        ArgumentError(
+            lazy"`update_lowrank!` needs the cache's `A` to be a `LowRankUpdatedMatrix`, got $(typeof(M))"
+        )
+    )
+    Mnew = _lowrank_with_update(M, U, V, C)
+    if !cache.alias_A
+        Ccopy = Mnew.C === I ? I : copy(Mnew.C)
+        Mnew = _lowrank_with_update(M, copy(Mnew.U), copy(Mnew.V), Ccopy)
+    end
+    setfield!(cache, :A, Mnew)
+
+    cv = cache.cacheval
+    if cache.isfresh || !(cv isa LowRankUpdatedCache) || _notsuccessful(cv.fact)
+        setfield!(cache, :isfresh, true)
+        setfield!(cache, :precsisfresh, true)
+        return cache
+    end
+
+    AiU = cv.fact \ Matrix(Mnew.U)
+    setfield!(
+        cache, :cacheval,
+        LowRankUpdatedCache(cv.fact, AiU, _lowrank_capacitance(Mnew.C, Mnew.V' * AiU))
+    )
+    return cache
+end
+
 # The update is dense even when `A` is not, so a factorization of `A` plus the identity
 # beats anything that would assemble the sum.
 defaultalg(::LowRankUpdatedMatrix, b, ::OperatorAssumptions{Bool}) = LUFactorization()

@@ -611,3 +611,105 @@ end
         @test all(==(CRC.NoTangent()), ∂[4:end])
     end
 end
+
+# `LinearProblem` keeps `A` and `b`. Krylov `init` keeps them too, as does
+# `alias_b = true`. A write to `b` after construction must move that entry's
+# cotangent onto the written value.
+@testset "Aliased b keeps its tangent across init and solve!" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    b_written = [7.0, -1.0]
+    u = A \ b_written
+    λ = A' \ ones(2)
+    dA_ref = -λ * u'
+    db_ref = [0.0, λ[2]]
+    dr_ref = λ[1]
+
+    function f_krylov(A, b, r)
+        cache = init(LinearProblem(A, b), KrylovJL_GMRES())
+        b[1] = r
+        return sum(solve!(cache).u)
+    end
+    rule = Mooncake.build_rrule(f_krylov, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_krylov, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u)
+    @test dA ≈ dA_ref
+    @test db ≈ db_ref
+    @test dr ≈ dr_ref
+
+    function f_lu_prob(A, b, r)
+        prob = LinearProblem(A, b)
+        b[1] = r
+        return sum(solve(prob, LUFactorization()).u)
+    end
+    rule = Mooncake.build_rrule(f_lu_prob, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_lu_prob, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u)
+    @test dA ≈ dA_ref
+    @test db ≈ db_ref
+    @test dr ≈ dr_ref
+
+    function f_lu_alias(A, b, r)
+        cache = init(
+            LinearProblem(A, b), LUFactorization();
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        b[1] = r
+        return sum(solve!(cache).u)
+    end
+    rule = Mooncake.build_rrule(f_lu_alias, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_lu_alias, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u)
+    @test dA ≈ dA_ref
+    @test db ≈ db_ref
+    @test dr ≈ dr_ref
+
+    # Default LU copies `b`, so a later write to the caller's vector is invisible
+    # to the solve and must not take a cotangent.
+    function f_lu_copy(A, b, r)
+        cache = init(LinearProblem(A, b), LUFactorization())
+        b[1] = r
+        return sum(solve!(cache).u)
+    end
+    u_copy = A \ b
+    λ_copy = A' \ ones(2)
+    rule = Mooncake.build_rrule(f_lu_copy, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_lu_copy, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u_copy)
+    @test dA ≈ -λ_copy * u_copy'
+    @test db ≈ λ_copy
+    @test dr ≈ 0.0
+end
+
+@testset "Reading cache.b after solve! sees later writes when b is aliased" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    u0 = A \ b
+    λ = A' \ ones(2)
+
+    function g(A, b, r)
+        cache = init(LinearProblem(A, b), KrylovJL_GMRES())
+        s = sum(solve!(cache).u)
+        b[1] = r
+        return s + sum(cache.b)
+    end
+    @test g(copy(A), copy(b), 7.0) ≈ sum(u0) + 6.0
+    rule = Mooncake.build_rrule(g, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, g, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u0) + 6.0
+    @test dA ≈ -λ * u0'
+    # The solve uses `b` before the write, so `b[1]` keeps `λ[1]`. The write then
+    # makes `sum(cache.b)` depend on `r` and `b[2]`.
+    @test db ≈ [λ[1], λ[2] + 1]
+    @test dr ≈ 1.0
+end

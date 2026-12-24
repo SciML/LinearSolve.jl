@@ -102,6 +102,11 @@ else
             @time @safetestset "Butterfly Factorization" include("Core/butterfly.jl")
             @time @safetestset "Mixed Precision" include("Core/test_mixed_precision.jl")
             @time @safetestset "Resize" include("Core/resize.jl")
+            # Julia 1.14 requires CUDACore >= 6.3.0 via GPUCompiler, so pinning the
+            # historical Julia 1.10 GPU lower bounds only applies below 1.14.
+            if VERSION < v"1.14-"
+                @time @safetestset "Compat Lower Bound Resolution" include("Core/compat_resolution.jl")
+            end
             return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
         end,
         groups = Dict(

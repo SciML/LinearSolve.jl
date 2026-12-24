@@ -514,28 +514,54 @@ reduction(cache) = cache.cacheval.sparse_reduction
                     @test (cache.cacheval === factor) == reuse
                 end
             end
-
-            @testset "Sparspak per-solve reduction" begin
-                alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.SparspakFactorization)
-                assumptions = OperatorAssumptions(true; nonstructural_zeros = NonstructuralZeros.Present)
-                cache = init(LinearProblem(copy(grown), grown * x), alg; assumptions)
-                @test solve!(cache).u ≈ x
-                factor = cache.cacheval.SparspakFactorization
-
-                cache.A = copy(moved)
-                cache.b = moved * x
-                @test solve!(cache).u ≈ x
-                replacement = cache.cacheval.SparspakFactorization
-                @test replacement !== factor
-
-                updated = copy(moved)
-                updated[4, 4] = 7.0
-                cache.A = updated
-                cache.b = updated * x
-                @test solve!(cache).u ≈ x
-                @test cache.cacheval.SparspakFactorization === replacement
-            end
         end
+    end
+
+    # https://github.com/SciML/LinearSolve.jl/issues/1602
+    @testset "Sparspak factor reuse across stored-zero changes ($nz)" for nz in (
+            NonstructuralZeros.Present, NonstructuralZeros.Auto,
+        )
+        # 5 stored zeros, so `Auto` activates the reduction
+        initial = sparse(Float64[4 1 1 1; 1 4 1 1; 1 1 4 1; 1 1 1 4])
+        for (i, j) in ((2, 1), (3, 1), (1, 2), (4, 3), (1, 4))
+            initial[i, j] = 0.0
+        end
+        # One zero fills in: `Auto` is still caching the union here
+        grown = copy(initial)
+        grown[2, 1] = 1.0
+        # Dead stored zeros removed, same effective pattern
+        stripped = dropzeros(grown)
+        value_only = copy(stripped)
+        value_only[4, 4] = 7.0
+        # A nonzero moves at equal nnz
+        moved = copy(value_only)
+        moved[2, 1] = 0.0
+        moved[3, 1] = 1.0
+        dropzeros!(moved)
+        @test nnz(stripped) == nnz(moved)
+        @test rowvals(stripped) != rowvals(moved)
+
+        x = [1.0, 2.0, 3.0, 4.0]
+        alg = LinearSolve.DefaultLinearSolver(
+            LinearSolve.DefaultAlgorithmChoice.SparspakFactorization
+        )
+        assumptions = OperatorAssumptions(true; nonstructural_zeros = nz)
+        cache = init(LinearProblem(copy(initial), initial * x), alg; assumptions)
+        @test solve!(cache).u ≈ x
+
+        function resolve!(A)
+            cache.A = copy(A)
+            cache.b = A * x
+            @test solve!(cache).u ≈ x
+            return cache.cacheval.SparspakFactorization
+        end
+
+        factor = resolve!(grown)
+        @test resolve!(stripped) === factor       # dead zeros removed: reuse
+        @test resolve!(value_only) === factor     # values only: reuse
+        rebuilt = resolve!(moved)
+        @test rebuilt !== factor                  # equal-nnz move: rebuild
+        @test resolve!(2 * moved) === rebuilt
     end
 
     @testset "dropping stored zeros keeps the symbolic factorization" begin

@@ -315,7 +315,7 @@ _default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
 function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
     return alg.alg ∉ (
         DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
-        DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
+        DefaultAlgorithmChoice.KrylovJL_CRAIGMR, DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0,
     )
 end
 
@@ -324,6 +324,13 @@ function _adjoint_operand(::SupernodalLUFactorization, A)
     # SupernodalLU accesses CSC storage directly, which a lazy adjoint lacks.
     mat = convert(AbstractMatrix, A)
     return issparsematrixcsc(mat) ? copy(adjoint(mat)) : adjoint(A)
+end
+
+function _adjoint_operand(alg::DefaultLinearSolver, A)
+    if alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0 && issparsematrixcsc(A)
+        return copy(adjoint(A))
+    end
+    return adjoint(A)
 end
 
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)

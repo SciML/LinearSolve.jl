@@ -210,7 +210,6 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs
     if cache.isfresh
         cache.cacheval.A .= cache.A
         simplelu_factorize!(cache.cacheval, alg.pivot)
-        cache.isfresh = false
     end
     if cache.cacheval.info != 0
         return SciMLBase.build_linear_solution(
@@ -218,6 +217,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs
             retcode = alg.pivot ? ReturnCode.Singular : ReturnCode.Failure
         )
     end
+    # still fresh after a failure, so that an adjoint solve reports it too
+    cache.isfresh = false
     cache.cacheval.b .= cache.b
     cache.cacheval.x .= cache.u
     y = simplelu_solve!(cache.cacheval)

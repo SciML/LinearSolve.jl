@@ -223,6 +223,7 @@ end
 @testset "SimpleLUFactorization recovers after a singular A" begin
     cache = init(LinearProblem([1.0 2.0; 2.0 4.0], [1.0, 1.0]), SimpleLUFactorization())
     @test solve!(cache).retcode == ReturnCode.Singular
+    @test solve!(cache; adjoint = true).retcode == ReturnCode.Singular
     A = [2.0 1.0; -1.0 1.0]
     cache.A = copy(A)
     sol = solve!(cache)

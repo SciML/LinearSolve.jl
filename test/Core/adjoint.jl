@@ -845,11 +845,13 @@ end
     end
 end
 
-@testset "The DirectLdiv! pullback densifies a sparse cotangent (#1443)" begin
+@testset "The DirectLdiv! pullback takes sparse and strided cotangents (#1443)" begin
     A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
     b = [1.0, 2.0, 3.0]
+    # UMFPACK takes neither a sparse nor a strided vector
+    strided = view([0.0, 9.0, 1.0, 9.0, 0.0], 1:2:5)
     for alg in (DirectLdiv!(), DirectLdiv!(Val(false))),
-            ∂u in ([0.0, 1.0, 0.0], sparsevec([2], [1.0], 3))
+            ∂u in ([0.0, 1.0, 0.0], sparsevec([2], [1.0], 3), strided)
 
         sol, pullback = Zygote.ChainRulesCore.rrule(solve, LinearProblem(A, copy(b)), alg)
         @test sol.u ≈ Matrix(A) \ b
@@ -857,6 +859,82 @@ end
         λ = adjoint(Matrix(A)) \ Array(∂u)
         @test ∂prob.b ≈ λ
         @test ∂prob.A ≈ -λ * adjoint(sol.u)
+    end
+    @test parent(strided) == [0.0, 9.0, 1.0, 9.0, 0.0]
+end
+
+# An operator whose adjoint `ldiv!` takes only a `Vector`.
+struct VectorAdjointSolve{M} <: AbstractMatrix{Float64}
+    A::M
+end
+Base.size(A::VectorAdjointSolve) = size(A.A)
+Base.getindex(A::VectorAdjointSolve, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::VectorAdjointSolve) = A
+function LinearAlgebra.ldiv!(u::AbstractVector, A::VectorAdjointSolve, b::AbstractVector)
+    return copyto!(u, A.A \ b)
+end
+function LinearAlgebra.ldiv!(
+        u::Vector{Float64}, A::Adjoint{<:Any, <:VectorAdjointSolve}, b::Vector{Float64}
+    )
+    return copyto!(u, adjoint(parent(A).A) \ b)
+end
+
+@testset "A direct adjoint solve with an aliased view for b (#1443)" begin
+    A = VectorAdjointSolve([2.0 1.0; 0.0 4.0])
+    x = [1.0, 2.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        buffer = [2.0, 7.0, 9.0, 7.0]
+        cache = init(
+            LinearProblem(A, view(buffer, 1:2:3)), alg;
+            alias = SciMLBase.LinearAliasSpecifier(alias_b = true)
+        )
+        @test cache.b isa SubArray
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test sol.u === cache.u
+        @test buffer == [2.0, 7.0, 9.0, 7.0]
+    end
+end
+
+# An operator whose adjoint `ldiv!` overwrites the matrix it wraps.
+@static if VERSION >= v"1.11"
+    struct TridiagonalOperator{M} <: AbstractMatrix{Float64}
+        A::M
+    end
+    Base.size(A::TridiagonalOperator) = size(A.A)
+    Base.getindex(A::TridiagonalOperator, i::Int, j::Int) = A.A[i, j]
+    Base.copy(A::TridiagonalOperator) = TridiagonalOperator(copy(A.A))
+    function LinearAlgebra.ldiv!(
+            u::AbstractVector, A::TridiagonalOperator, b::AbstractVector
+        )
+        return ldiv!(u, copy(A.A), b)
+    end
+    function LinearAlgebra.ldiv!(
+            u::AbstractVector, A::Adjoint{<:Any, <:TridiagonalOperator}, b::AbstractVector
+        )
+        return ldiv!(u, adjoint(parent(A).A), b)
+    end
+
+    @testset "A direct adjoint solve keeps a wrapped matrix (#1443)" begin
+        T = Tridiagonal([1.0, -1.0], [4.0, 5.0, 6.0], [2.0, 1.0])
+        x = [1.0, -2.0, 3.0]
+        rhs = adjoint(T) * x
+        # the backend does overwrite its matrix
+        W = TridiagonalOperator(copy(T))
+        ldiv!(zeros(3), adjoint(W), rhs)
+        @test W.A != T
+        for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+            cache = init(LinearProblem(TridiagonalOperator(copy(T)), copy(rhs)), alg)
+            for _ in 1:2
+                sol = solve!(cache; adjoint = true)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ x
+                @test adjoint(T) * sol.u ≈ rhs
+                @test LinearSolve._adjoint_solve(cache, rhs) ≈ x
+                @test cache.A.A == T
+            end
+        end
     end
 end
 

@@ -322,12 +322,8 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
     if _is_direct_ldiv(alg)
         # The reverse-mode rules take a vector, so a breakdown throws here rather than
-        # handing the pullback a meaningless one. `b` and the output are prepared as in
-        # `init`, so `ldiv!` gets the same types as in a normal solve.
-        op = _direct_adjoint_operand(A)
-        rhs = _needs_dense_rhs(op, b) ? Array(b) : b
-        x = __init_u0_from_Ab(op, rhs)
-        status = _ldiv_status!(x, op, rhs)
+        # handing the pullback a meaningless one.
+        x, status = _direct_adjoint_solve(A, b)
         status === nothing && return x, ReturnCode.Success
         retcode, info = status
         retcode === ReturnCode.Singular && throw(LinearAlgebra.SingularException(info))

@@ -189,11 +189,13 @@ _is_direct_ldiv(::Any) = false
 _is_direct_ldiv(::DirectLdiv!) = true
 _is_direct_ldiv(alg::DefaultLinearSolver) = alg.alg === DefaultAlgorithmChoice.DirectLdiv!
 
-# The matrix to solve with for `adjoint(A) u = b`.
-_direct_adjoint_operand(A) = adjoint(A)
-# The `Tridiagonal` solve overwrites its matrix, and the adjoint of a real one shares
-# `A`'s vectors, so it gets a copy.
-_direct_adjoint_operand(A::Tridiagonal{<:Number}) = copy(adjoint(A))
+# Solve `adjoint(A) u = b`, returning `u` and the `_ldiv_status!` status. `init` copies
+# `A` and `b` and allocates `u` as for any other solve, so an `ldiv!` that overwrites its
+# matrix, or takes only some array types, works here as it does there.
+function _direct_adjoint_solve(A, b)
+    work = init(LinearProblem(adjoint(A), b), DirectLdiv!(Val(false)))
+    return work.u, _ldiv_status!(work.u, work.A, work.b)
+end
 
 # Default solve! for non-caching or matrix types that don't need caching
 function SciMLBase.solve!(cache::LinearCache, alg::DirectLdiv!{false}, args...; kwargs...)

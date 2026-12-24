@@ -238,7 +238,10 @@ than that of the input. A smaller residual usually, but not always, means a more
 solution. A candidate whose residual is not smaller, or is `NaN`, ends the loop and is
 discarded.
 The loop also ends when `‖r‖ ≤ tol`, after `maxiters` steps, or when a step lowers `‖r‖`
-by less than a factor `stagnation`.
+by less than a factor `stagnation`. The mixed precision LUs keep the default `0.5`: with an
+LU correction, more steps after such a step gave no gain in our tests. `IterativeRefinement`
+passes `1`, so only a step that does not lower `‖r‖` ends the loop, because a capped
+Krylov inner solver lowers it by less than half per step and still converges.
 
 `buffers` is `(r, d, w)`, arrays shaped like `u`. Returns `(; iters, resnorm, converged)`:
 the accepted steps, the final residual norm, and whether `‖r‖ ≤ tol`.

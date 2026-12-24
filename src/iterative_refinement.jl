@@ -179,6 +179,7 @@ _inner_verbosity(verbose) = _inner_verbosity(first(_process_verbose_param(verbos
 _inner_verbosity(verbose::LinearVerbosity{false}) = verbose
 function _inner_verbosity(verbose::LinearVerbosity)
     levels = (name => getfield(verbose, name) for name in fieldnames(typeof(verbose)))
+    # `levels` includes `max_iters`; the explicit keyword after the splat overrides it
     return LinearVerbosity(; levels..., max_iters = SciMLLogging.Silent())
 end
 

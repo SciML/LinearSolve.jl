@@ -288,8 +288,8 @@ function PETScExt.ensure_vecs!(pcache, petsclib, comm, b::PVector)
     row_idx = _local_part(partition(axes(b, 1)))
     n_own = own_length(row_idx)
     if pcache.vec_n != n_own
-        pcache.petsc_x !== nothing && PETSc.destroy(pcache.petsc_x)
-        pcache.petsc_b !== nothing && PETSc.destroy(pcache.petsc_b)
+        pcache.petsc_x !== nothing && PETScExt._petsc_destroy!(pcache.petsc_x)
+        pcache.petsc_b !== nothing && PETScExt._petsc_destroy!(pcache.petsc_b)
         pcache.petsc_x = nothing
         pcache.petsc_b = nothing
         pcache.vec_n = n_own
@@ -356,8 +356,8 @@ function PETScExt.run_ksp!(pcache, petsclib, alg, b::PVector, u::PVector)
             end
         end
     finally
-        PETSc.destroy(petsc_x)
-        PETSc.destroy(petsc_b)
+        PETScExt._petsc_destroy!(petsc_x)
+        PETScExt._petsc_destroy!(petsc_b)
     end
     return nothing
 end

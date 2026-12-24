@@ -51,13 +51,13 @@ jobs:
             Pkg.activate(; temp = true)
             Pkg.develop(path = pwd())
             Pkg.add([
-                PackageSpec(name = "Reactant", version = v"0.2.230"),
+                PackageSpec(name = "Reactant", version = v"0.2.289"),
                 PackageSpec(name = "LinearAlgebra"),
                 PackageSpec(name = "Test"),
             ])
             using Reactant
             @show VERSION pkgversion(Reactant)
-            @assert pkgversion(Reactant) == v"0.2.230"
+            @assert pkgversion(Reactant) == v"0.2.289"
             Reactant.set_default_backend("cpu")
             include("test/Reactant/triangular_solution.jl")
           '

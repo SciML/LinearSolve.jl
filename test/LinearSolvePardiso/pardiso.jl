@@ -51,12 +51,14 @@ if Pardiso.panua_is_available()
 end
 
 for alg in extended_algs
-    u = solve(prob1, alg; cache_kwargs...).u
-    @test A1 * u ≈ b1
+    sol1 = solve(prob1, alg; cache_kwargs...)
+    @test sol1.retcode == ReturnCode.Success
+    @test A1 * sol1.u ≈ b1
 
-    u = solve(prob2, alg; cache_kwargs...).u
-    @test eltype(u) <: Complex
-    @test A2 * u ≈ b2
+    sol2 = solve(prob2, alg; cache_kwargs...)
+    @test sol2.retcode == ReturnCode.Success
+    @test eltype(sol2.u) <: Complex
+    @test A2 * sol2.u ≈ b2
 end
 
 Random.seed!(10)

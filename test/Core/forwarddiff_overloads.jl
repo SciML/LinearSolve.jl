@@ -1266,6 +1266,9 @@ end
             bad_rect_A = A[1:2, :]
             bad_short_u = old_u_vals[1:2]
             bad_long_u = vcat(old_u_vals, d2(0.0, 0.0, 0.0))
+            bad_col_u = zeros(D, 2, 1)
+            bad_row_u = zeros(D, 1, 3)
+            bad_mat_u = zeros(D, 3, 2)
 
             invalid_ops = (
                 () -> (cache.b = bad_short_b),
@@ -1275,10 +1278,16 @@ end
                 () -> (cache.A = bad_rect_A),
                 () -> (cache.u = bad_short_u),
                 () -> (cache.u = bad_long_u),
+                () -> (cache.u = bad_col_u),
+                () -> (cache.u = bad_row_u),
+                () -> (cache.u = bad_mat_u),
                 () -> reinit!(cache; A = copy(A) .* 1.5, b = bad_short_b),
                 () -> reinit!(cache; A = copy(A) .* 1.5, b = bad_long_b),
                 () -> reinit!(cache; A = bad_short_A, b = copy(b) .* 2.0),
                 () -> reinit!(cache; A = copy(A) .* 1.5, b = copy(b) .* 2.0, u = bad_short_u),
+                () -> reinit!(cache; A = copy(A) .* 1.5, b = copy(b) .* 2.0, u = bad_col_u),
+                () -> reinit!(cache; A = copy(A) .* 1.5, b = copy(b) .* 2.0, u = bad_row_u),
+                () -> reinit!(cache; A = copy(A) .* 1.5, b = copy(b) .* 2.0, u = bad_mat_u),
             )
             for op in invalid_ops
                 @test_throws DimensionMismatch op()
@@ -1300,6 +1309,141 @@ end
             end
 
             @test dual_isapprox(solve!(cache).u, expected; rtol = 1.0e-10)
+        end
+    end
+end
+
+@testset "DualLinearCache accepts shape-compatible vector and one-column matrix u updates" begin
+    d2(v, p1, p2) = ForwardDiff.Dual{Nothing}(v, p1, p2)
+    D = typeof(d2(0.0, 0.0, 0.0))
+    A = [
+        d2(2.0, 1.0, 0.2) d2(0.5, 0.1, -0.3)
+        d2(-0.25, 0.0, 0.4) d2(3.0, -0.2, 1.0)
+    ]
+    b = [d2(4.0, 2.0, 0.5), d2(9.0, 0.3, 3.0)]
+    ref = A \ b
+
+    function assert_matches_ref(sol_u, expected)
+        u_vec = vec(sol_u)
+        @test ForwardDiff.value.(u_vec) ≈ ForwardDiff.value.(expected) rtol = 1.0e-10
+        for k in 1:ForwardDiff.npartials(eltype(expected))
+            @test ForwardDiff.partials.(u_vec, k) ≈ ForwardDiff.partials.(expected, k) rtol = 1.0e-10
+        end
+    end
+
+    function assert_rejects_bad_u(cache, b_valid)
+        lc = getfield(cache, :linear_cache)
+        dlc = getfield(cache, :dual_linear_cache)
+        old_dual_A, old_dual_b, old_dual_u = cache.A, cache.b, cache.u
+        old_A_vals, old_b_vals, old_u_vals = copy(old_dual_A), copy(old_dual_b), copy(old_dual_u)
+        old_primal_u = copy(lc.u)
+        old_pu = copy(getfield(cache, :partials_u))
+        old_isfresh = lc.isfresh
+        old_dlc_state = dlc === nothing ? nothing : (copy(dlc.A), copy(dlc.b), copy(dlc.u))
+        for bad_u in (zeros(3), zeros(3, 1), zeros(1, 2), zeros(2, 2))
+            @test_throws DimensionMismatch (cache.u = bad_u)
+            @test_throws DimensionMismatch reinit!(cache; b = 2 .* b_valid, u = bad_u)
+            @test cache.A === old_dual_A && cache.A == old_A_vals
+            @test cache.b === old_dual_b && cache.b == old_b_vals
+            @test cache.u === old_dual_u && cache.u == old_u_vals
+            @test lc.u == old_primal_u
+            @test getfield(cache, :partials_u) == old_pu
+            @test lc.isfresh == old_isfresh
+            if dlc !== nothing
+                @test dlc.A == old_dlc_state[1]
+                @test dlc.b == old_dlc_state[2]
+                @test dlc.u == old_dlc_state[3]
+            end
+        end
+    end
+
+    for alg in (LUFactorization(), GenericLUFactorization()),
+            alias in (LinearAliasSpecifier(), LinearAliasSpecifier(alias_A = false, alias_b = false))
+        @testset "$(nameof(typeof(alg))), alias_A=$(alias.alias_A)" begin
+            b_mat = reshape(copy(b), 2, 1)
+            cache_mat = init(LinearProblem(copy(A), copy(b_mat); u0 = zeros(2, 1)), alg; alias)
+            assert_matches_ref(solve!(cache_mat).u, ref)
+            for u_new in (zeros(2), zeros(2, 1), zeros(D, 2), zeros(D, 2, 1))
+                cache_mat.u = copy(u_new)
+                assert_matches_ref(solve!(cache_mat).u, ref)
+                reinit!(cache_mat; u = copy(u_new))
+                assert_matches_ref(solve!(cache_mat).u, ref)
+            end
+            assert_rejects_bad_u(cache_mat, b_mat)
+
+            cache_vec = init(LinearProblem(copy(A), copy(b); u0 = zeros(2)), alg; alias)
+            assert_matches_ref(solve!(cache_vec).u, ref)
+            for u_new in (zeros(2, 1), zeros(D, 2, 1), zeros(2), zeros(D, 2))
+                cache_vec.u = copy(u_new)
+                assert_matches_ref(solve!(cache_vec).u, ref)
+                reinit!(cache_vec; u = copy(u_new))
+                assert_matches_ref(solve!(cache_vec).u, ref)
+            end
+        end
+    end
+
+    for alias in (LinearAliasSpecifier(), LinearAliasSpecifier(alias_A = false, alias_b = false))
+        @testset "GenericLUFactorization mismatched shapes, alias_A=$(alias.alias_A)" begin
+            b_vec = copy(b)
+            cache_m = init(LinearProblem(copy(A), copy(b_vec); u0 = zeros(2, 1)), GenericLUFactorization(); alias)
+            assert_matches_ref(solve!(cache_m).u, ref)
+            for u_new in (zeros(2), zeros(2, 1), zeros(D, 2), zeros(D, 2, 1))
+                cache_m.u = copy(u_new)
+                assert_matches_ref(solve!(cache_m).u, ref)
+                reinit!(cache_m; u = copy(u_new))
+                assert_matches_ref(solve!(cache_m).u, ref)
+            end
+            assert_rejects_bad_u(cache_m, b_vec)
+
+            b_mat = reshape(copy(b), 2, 1)
+            cache_v = init(LinearProblem(copy(A), copy(b_mat); u0 = zeros(2)), GenericLUFactorization(); alias)
+            assert_matches_ref(solve!(cache_v).u, ref)
+            for u_new in (zeros(2, 1), zeros(2), zeros(D, 2, 1), zeros(D, 2))
+                cache_v.u = copy(u_new)
+                assert_matches_ref(solve!(cache_v).u, ref)
+                reinit!(cache_v; u = copy(u_new))
+                assert_matches_ref(solve!(cache_v).u, ref)
+            end
+        end
+    end
+
+    @testset "batched 2-column RHS still rejects flat vector u" begin
+        B = hcat(copy(b), 2 .* copy(b))
+        for alg in (LUFactorization(), GenericLUFactorization())
+            cache_batch = init(LinearProblem(copy(A), B), alg)
+            solve!(cache_batch)
+            lc = getfield(cache_batch, :linear_cache)
+            old_u = cache_batch.u
+            old_u_vals = copy(old_u)
+            old_primal_u = copy(lc.u)
+            old_isfresh = lc.isfresh
+            @test_throws DimensionMismatch (cache_batch.u = zeros(4))
+            @test_throws DimensionMismatch reinit!(cache_batch; u = zeros(4))
+            @test cache_batch.u === old_u && cache_batch.u == old_u_vals
+            @test lc.u == old_primal_u
+            @test lc.isfresh == old_isfresh
+        end
+    end
+
+    if VERSION >= v"1.12"
+        @testset "warmed same-shape cache updates do not allocate" begin
+            setu!(c, u) = (c.u = u; nothing)
+            setb!(c, bv) = (c.b = bv; nothing)
+            setA!(c, Av) = (c.A = Av; nothing)
+            reinit_u!(c, u) = (reinit!(c; u); nothing)
+            reinit_all!(c, Av, bv, u) = (reinit!(c; A = Av, b = bv, u); nothing)
+            for alg in (LUFactorization(), GenericLUFactorization())
+                cache = init(LinearProblem(copy(A), copy(b)), alg)
+                solve!(cache)
+                u_same, b_same, A_same = copy(cache.u), copy(cache.b), copy(cache.A)
+                setu!(cache, u_same); setb!(cache, b_same); setA!(cache, A_same)
+                reinit_u!(cache, u_same); reinit_all!(cache, A_same, b_same, u_same)
+                @test (@allocated setu!(cache, u_same)) == 0
+                @test (@allocated setb!(cache, b_same)) == 0
+                @test (@allocated setA!(cache, A_same)) == 0
+                @test (@allocated reinit_u!(cache, u_same)) == 0
+                @test (@allocated reinit_all!(cache, A_same, b_same, u_same)) == 0
+            end
         end
     end
 end

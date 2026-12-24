@@ -810,6 +810,7 @@ is_cusparse_csc(A) = false
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+include("ilu0.jl")
 if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
     include("alg_specs.jl")
 end
@@ -865,6 +866,7 @@ export LHLFactorization, lhl_for_newton, update_gamma!
 end
 
 export LinearSolveFunction, DirectLdiv!, show_algorithm_choices, InvPreconditioner
+export ILU0Preconditioner, ilu0, ilu0!, ILU0Precs
 
 export KrylovJL, KrylovJL_CG, KrylovJL_MINRES, KrylovJL_GMRES,
     KrylovJL_BICGSTAB, KrylovJL_LSMR, KrylovJL_CRAIGMR, KrylovJL_FGMRES, WarmStart,

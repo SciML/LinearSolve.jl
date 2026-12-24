@@ -62,7 +62,7 @@ function CRC.rrule(
             adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
                 sensealg.linsolve, sensealg, cache.Pl, cache.Pr
             )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
+            invprob = LinearProblem(LinearSolve._adjoint_operand(sensealg.linsolve, A_), ∂u)
             λ = solve(
                 invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
                 Pl = adj_Pl, Pr = adj_Pr

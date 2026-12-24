@@ -828,6 +828,18 @@ end
         prob = LinearProblem(A, b)
         init(prob)
         @test @allocated(init(prob)) < 5_000_000
+        cacheval(alg) = LinearSolve.init_cacheval(
+            alg, A, b, similar(b), LinearSolve.InvPreconditioner(I), I, n, 1.0e-8, 1.0e-8,
+            false, LinearSolve.OperatorAssumptions(true)
+        )
+        for alg in (
+                LUFactorization(), GenericLUFactorization(),
+                RFLUFactorization(throwerror = false), QRFactorization(),
+                QRFactorization(ColumnNorm()),
+            )
+            cacheval(alg)
+            @test @allocated(cacheval(alg)) < 500_000
+        end
         sol = solve(prob)
         @test sol.retcode == ReturnCode.Success
         @test norm(A * sol.u - b) / norm(b) < 1.0e-12

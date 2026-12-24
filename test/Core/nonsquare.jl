@@ -437,4 +437,7 @@ end
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ Matrix(A) \ b
     end
+    # a static `b` takes the direct static solve instead of the cache
+    sol = solve(LinearProblem(SMatrix{5, 5}(M), SVector{5}(b)), NormalCholeskyFactorization())
+    @test sol.u ≈ M \ b
 end

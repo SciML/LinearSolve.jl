@@ -42,7 +42,8 @@ function SciMLBase.solve!(cache::LinearCache, alg::KrylovKitJL; kwargs...)
         krylovdim = krylovdim, alg.kwargs...,
     )
 
-    A = cache.A isa AbstractSciMLOperator ? Base.Fix1(*, cache.A) : cache.A
+    wrap = cache.A isa AbstractSciMLOperator && !applicable(cache.A, cache.u)
+    A = wrap ? Base.Fix1(*, cache.A) : cache.A
     x, info = KrylovKit.linsolve(A, cache.b, cache.u; kwargs...)
 
     copy!(cache.u, x)

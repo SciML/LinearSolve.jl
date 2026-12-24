@@ -61,6 +61,13 @@ prob5 = LinearProblem(A5, b5)
 
 cache_kwargs = (; abstol = 1.0e-8, reltol = 1.0e-8, maxiter = 30)
 
+# callable as `A(x)`, but without a `*` method
+struct CallableOperator{T, M <: AbstractMatrix{T}} <: SciMLOperators.AbstractSciMLOperator{T}
+    A::M
+end
+Base.size(L::CallableOperator) = size(L.A)
+(L::CallableOperator)(x::AbstractVector) = L.A * x
+
 function test_interface(alg, prob1, prob2)
     A1, b1 = prob1.A, prob1.b
     A2, b2 = prob2.A, prob2.b
@@ -1124,7 +1131,9 @@ end
                 fop = FunctionOperator(
                     (v, u, p, t) -> A * v, zeros(10), zeros(10); isinplace = false
                 )
-                for op in (MatrixOperator(A), fop), alg in (KrylovKitJL_CG(), KrylovKitJL_GMRES())
+                for op in (MatrixOperator(A), fop, CallableOperator(A)),
+                        alg in (KrylovKitJL_CG(), KrylovKitJL_GMRES())
+
                     sol = solve(LinearProblem(op, b), alg)
                     @test sol.retcode == ReturnCode.Success
                     @test A * sol.u ≈ b

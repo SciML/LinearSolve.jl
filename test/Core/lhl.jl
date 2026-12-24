@@ -352,6 +352,16 @@ end
     @test solve(LinearProblem(adjoint(dense(J, 0.4)), b), LHLFactorization()).u ≈
         adjoint(dense(J, 0.4)) \ b rtol = 1.0e-9
 
+    let m = 100, Jm = randn(MersenneTwister(29), m, m), bm = randn(MersenneTwister(30), m)
+        W = WOperator{true}(I, 0.2, Jm, zeros(m))
+        cache = init(LinearProblem(W, bm), LHLFactorization())
+        solve!(cache)
+        adj() = LinearSolve._custom_adjoint_factorization_solve(cache.alg, cache.cacheval, cache.A, bm)
+        adj()
+        # refinement must not assemble the shifted matrix
+        @test @allocated(adj()) < sizeof(Jm) ÷ 2
+    end
+
     let x = randn(MersenneTwister(27), ComplexF64, n)
         for (σ, τ) in ((0.3, 1.0), (0.2 + 0.1im, 1.0 - 0.5im))
             M = LinearSolve._LHLShifted(σ, τ, J)

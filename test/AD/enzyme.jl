@@ -697,3 +697,31 @@ end
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
 end
+
+function damped_lsmr_loss(A, b, c, alg)
+    return dot(c, solve(LinearProblem(A, b), alg).u)
+end
+
+@testset "damped KrylovJL_LSMR reverse gradient (#1505)" begin
+    # x = (A'A + λ²I)⁻¹ A'b, so the closed form is differentiable by ForwardDiff.
+    damped(A, b, λ) = (A' * A + λ^2 * I) \ (A' * b)
+    krylov_tol = (; atol = 1.0e-13, rtol = 1.0e-13)
+    for (m, n) in ((2, 1), (1, 1), (5, 3), (3, 3), (3, 5)),
+            (alg, λ) in (
+                (KrylovJL_LSMR(; λ = 0.7, krylov_tol...), 0.7),
+                (KrylovJL_LSMR(; sqd = true, krylov_tol...), 1.0),
+            )
+
+        A = [sin(i + 2j) + 0.1 * i for i in 1:m, j in 1:n]
+        b = [cos(3i) for i in 1:m]
+        c = [1.0 + j for j in 1:n]
+        dA = zeros(m, n)
+        db = zeros(m)
+        Enzyme.autodiff(
+            Reverse, damped_lsmr_loss, Active, Duplicated(copy(A), dA),
+            Duplicated(copy(b), db), Const(c), Const(alg)
+        )
+        @test dA ≈ ForwardDiff.gradient(A -> dot(c, damped(A, b, λ)), A) rtol = 1.0e-6
+        @test db ≈ ForwardDiff.gradient(b -> dot(c, damped(A, b, λ)), b) rtol = 1.0e-6
+    end
+end

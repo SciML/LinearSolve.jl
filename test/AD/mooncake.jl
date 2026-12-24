@@ -611,3 +611,25 @@ end
         @test all(==(CRC.NoTangent()), ∂[4:end])
     end
 end
+
+@testset "damped KrylovJL_LSMR reverse gradient (#1505)" begin
+    # x = (A'A + λ²I)⁻¹ A'b, so the closed form is differentiable by ForwardDiff.
+    damped(A, b, λ) = (A' * A + λ^2 * I) \ (A' * b)
+    krylov_tol = (; atol = 1.0e-13, rtol = 1.0e-13)
+    for (m, n) in ((2, 1), (1, 1), (5, 3), (3, 3), (3, 5)),
+            (alg, λ) in (
+                (KrylovJL_LSMR(; λ = 0.7, krylov_tol...), 0.7),
+                (KrylovJL_LSMR(; sqd = true, krylov_tol...), 1.0),
+            )
+
+        rng = StableRNG(1505 + 10m + n)
+        A = randn(rng, m, n)
+        b = randn(rng, m)
+        c = randn(rng, n)
+        loss(A, b) = dot(c, solve(LinearProblem(A, b), alg).u)
+        cache = Mooncake.prepare_gradient_cache(loss, copy(A), copy(b))
+        _, (_, dA, db) = Mooncake.value_and_gradient!!(cache, loss, copy(A), copy(b))
+        @test dA ≈ ForwardDiff.gradient(A -> dot(c, damped(A, b, λ)), A) rtol = 1.0e-6
+        @test db ≈ ForwardDiff.gradient(b -> dot(c, damped(A, b, λ)), b) rtol = 1.0e-6
+    end
+end

@@ -166,6 +166,43 @@ end
 default_alias_A(::KrylovJL, ::Any, ::Any) = true
 default_alias_b(::KrylovJL, ::Any, ::Any) = true
 
+# Damping `λ` of a `KrylovJL` least-squares solve, zero when the solve is undamped. Only
+# LSMR is handled: `Krylov.lsmr!` takes `λ`, or `sqd = true` for `λ = 1`.
+_krylov_damping(::Any) = false
+function _krylov_damping(alg::KrylovJL)
+    alg.KrylovAlg === Krylov.lsmr! || return false
+    return get(alg.kwargs, :sqd, false) ? true : get(alg.kwargs, :λ, false)
+end
+
+"""
+    _damped_krylov_terms(alg, A, b, x, ∂x; abstol, reltol, verbose)
+
+For a damped LSMR solve `x = (A'A + λ²I)⁻¹ A'b`, return `(r, w)` with `r = b - A x` and
+`w = (A'A + λ²I)⁻¹ ∂x`, or `nothing` when `alg` is not damped. The pullback is then
+`∂b = A w` (what the adjoint solve already returns) and
+`∂A = r w' - (A w) x'`, which has the residual term the undamped formula lacks.
+
+`w` is the least-squares solution of `[A; λI] w = [0; ∂x / λ]`, whose normal equations are
+`(A'A + λ²I) w = ∂x`, solved without damping and without forming `A'A`.
+"""
+function _damped_krylov_terms(alg, A, b, x, ∂x; abstol, reltol, verbose)
+    damping = _krylov_damping(alg)
+    iszero(damping) && return nothing
+    A isa AbstractMatrix || throw(
+        ArgumentError(
+            lazy"the reverse-mode rules need an `AbstractMatrix` `A` for a damped `KrylovJL_LSMR` solve, got $(typeof(A))"
+        )
+    )
+    kwargs = [k => v for (k, v) in pairs(alg.kwargs) if k ∉ (:λ, :sqd)]
+    undamped = KrylovJL(
+        alg.args...; KrylovAlg = alg.KrylovAlg, window = alg.window, kwargs...
+    )
+    λ = real(float(eltype(A)))(damping)
+    rhs = vcat(zero(b), ∂x ./ λ)
+    w = solve(LinearProblem([A; λ * I], rhs), undamped; abstol, reltol, verbose).u
+    return b - A * x, w
+end
+
 """
     KrylovJL_CG(args...; kwargs...)
 
@@ -287,6 +324,10 @@ representation. Keyword arguments are those of `KrylovJL`. `window` sizes the
 error-estimation window of the LSMR workspace when nonzero (defaults to `0`,
 meaning Krylov.jl's default); `gmres_restart` has no effect here. Both left and
 right preconditioners are passed through to Krylov.jl.
+
+The reverse-mode rules differentiate a damped solve (`λ > 0` or `sqd = true`, which
+returns `(A'A + λ²I)⁻¹A'b` rather than `A⁺b`) for an `AbstractMatrix` `A` without
+preconditioners; the pullback solves an extra least-squares system with `[A; λI]`.
 """
 function KrylovJL_LSMR(args...; kwargs...)
     return KrylovJL(args...; KrylovAlg = Krylov.lsmr!, kwargs...)

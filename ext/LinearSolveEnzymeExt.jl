@@ -849,6 +849,12 @@ function EnzymeRules.reverse(
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
         _sparse_outer_sub!(dA, z, y)
+        # A damped LSMR solve also leaves a residual term, `(b - A x) w'`.
+        terms = LinearSolve._damped_krylov_terms(
+            _linsolve.alg, _linsolve.A, _linsolve.b, y, dy;
+            _linsolve.abstol, _linsolve.reltol, _linsolve.verbose
+        )
+        terms === nothing || _sparse_outer_sub!(dA, .-first(terms), last(terms))
         db .+= z
         dy .= eltype(dy)(0)
     end

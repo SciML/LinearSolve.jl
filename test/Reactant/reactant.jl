@@ -23,11 +23,30 @@ b_reactant = Reactant.to_rarray(b)
 sol = @jit solve(LinearProblem(A_reactant, b_reactant))
 @test Array(sol.u) ≈ expected
 @test Array(@jit solve_once(A_reactant, b_reactant)) ≈ expected
-@testset "preserves the LinearSolve operation" begin
-    @test occursin(
+@testset "native LU/SVD and callback fallback" begin
+    @test !occursin(
         "reactant_julia_callback", repr(@code_hlo solve_once(A_reactant, b_reactant))
     )
+    lu_hlo = repr(@code_hlo solve(LinearProblem(A_reactant, b_reactant), LUFactorization()))
+    @test !occursin("reactant_julia_callback", lu_hlo)
+    lu_sol = @jit solve(LinearProblem(A_reactant, b_reactant), LUFactorization())
+    @test lu_sol.alg isa LUFactorization
+    @test lu_sol.retcode == ReturnCode.Success
+    @test Array(lu_sol.u) ≈ expected
 
+    for rhs in (b, Float64.(hcat(b, -b)))
+        A_r = Reactant.to_rarray(eltype(rhs).(A))
+        b_r = Reactant.to_rarray(rhs)
+        svd_hlo = repr(@code_hlo solve(LinearProblem(A_r, b_r), SVDFactorization()))
+        @test !occursin("reactant_julia_callback", svd_hlo)
+        svd_sol = @jit solve(LinearProblem(A_r, b_r), SVDFactorization())
+        @test svd_sol.alg isa SVDFactorization
+        @test svd_sol.retcode == ReturnCode.Success
+        @test Array(svd_sol.u) ≈ eltype(rhs).(A) \ rhs
+    end
+
+    qr_hlo = repr(@code_hlo solve(LinearProblem(A_reactant, b_reactant), QRFactorization()))
+    @test occursin("reactant_julia_callback", qr_hlo)
     qr_sol = @jit solve(LinearProblem(A_reactant, b_reactant), QRFactorization())
     @test qr_sol.alg isa QRFactorization
     @test Array(qr_sol.u) ≈ expected
@@ -55,9 +74,10 @@ end
     @test Array(sol_singular.u) ≈ expected_singular
 end
 
-@testset "rank-deficient least squares in the CPU callback" begin
+@testset "native rank-deficient least squares via SVD" begin
     A_tall = Reactant.to_rarray(ones(Float32, 3, 2))
     b_tall = Reactant.to_rarray(Float32[1, 2, 3])
+    @test !occursin("reactant_julia_callback", repr(@code_hlo solve_once(A_tall, b_tall)))
     @test Array(@jit solve_once(A_tall, b_tall)) ≈ Float32[1, 1]
 end
 

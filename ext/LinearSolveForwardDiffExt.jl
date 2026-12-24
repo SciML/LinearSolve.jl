@@ -684,7 +684,8 @@ function _solve_direct_dual!(
     # solve! on the regular LinearCache directly with the dual values (bypasses ForwardDiff extension)
     dual_sol = SciMLBase.solve!(dual_cache)
 
-    linear_cache.isfresh = false
+    # A failed factorization clobbers `dual_cache.A`, so the next solve has to recopy it
+    linear_cache.isfresh = !SciMLBase.successful_retcode(dual_sol.retcode)
 
     # Update the cache
     if getfield(cache, :dual_u) isa AbstractArray

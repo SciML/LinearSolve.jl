@@ -156,6 +156,16 @@ function SciMLBase.solve!(
     )
 
     if cache.isfresh
+        if cache.alg isa LinearSolve.DefaultLinearSolver && cache.alg.safetyfallback
+            # the QR fallback restores from this; copy! is blockwise, copyto! is not
+            cv = cache.cacheval
+            if cv.a_backup_allocated && blocksizes(cv.A_backup) == blocksizes(cache.A)
+                copy!(cv.A_backup, cache.A)
+            else
+                cv.A_backup = copy(cache.A)
+                cv.a_backup_allocated = true
+            end
+        end
         # `lu!` overwrites the blocks it factorizes. The residual check needs the
         # unfactored operator, so in that case work from a copy and leave
         # `cache.A` intact; otherwise factorize in place as the stock solve does.

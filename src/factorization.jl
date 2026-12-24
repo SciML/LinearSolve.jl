@@ -60,11 +60,12 @@ function _copy_A_for_safety(cache::LinearCache)
 end
 
 """
-    _check_residual_safety(cache::LinearCache, alg, A_original, y; iters = 0, resid = nothing)
+    _check_residual_safety(cache::LinearCache, alg, A_original, y; iters = 0, resid = nothing, b = cache.b)
 
 Post-solve residual check for LU algorithms with `residualsafety=true`.
 Computes `‖A*y - b‖` and returns an `APosterioriSafetyFailure` solution if it
-exceeds `abstol + reltol * ‖b‖`. Returns `nothing` if the residual is acceptable.
+is nonfinite or exceeds `abstol + reltol * ‖b‖`. Returns `nothing` if the residual is
+acceptable. Pass the original `b` if the solution can overwrite the right-hand side.
 
 Iterative callers can pass their backend's convergence metadata through `iters`
 and `resid` so a failing check still reports it. The defaults keep the failure
@@ -76,9 +77,8 @@ When inside `DefaultLinearSolver`, uses the pre-allocated `residual_buf` from
 `DefaultLinearSolverInit` (non-allocating). For standalone use, allocates a buffer.
 """
 function _check_residual_safety(
-        cache::LinearCache, alg, A_original, y; iters::Int = 0, resid = nothing
+        cache::LinearCache, alg, A_original, y; iters::Int = 0, resid = nothing, b = cache.b
     )
-    b = cache.b
     if cache.alg isa DefaultLinearSolver
         buf = cache.cacheval.residual_buf
         if size(buf) != size(b)
@@ -94,7 +94,7 @@ function _check_residual_safety(
     res_norm = norm(buf)
     b_norm = norm(b)
     tol = cache.abstol + cache.reltol * b_norm
-    if res_norm > tol
+    if !isfinite(res_norm) || res_norm > tol
         @SciMLMessage(cache.verbose, :residual_safety) do
             # Only `String`s are interpolated, so `--trim=safe` can compile the message.
             return "Residual safety check failed: ‖A*x - b‖ = $(string(res_norm)), tol = $(string(tol)) (abstol = $(string(cache.abstol)), reltol = $(string(cache.reltol)), ‖b‖ = $(string(b_norm)), ratio = $(string(res_norm / tol)))"
@@ -346,10 +346,13 @@ Julia's built in `lu`. Equivalent to calling `lu!(A)`
   - On dense matrices, this uses the current BLAS implementation of the user's computer,
     which by default is OpenBLAS but will use MKL if the user does `using MKL` in their
     system.
-  - On sparse matrices, this will use UMFPACK from SparseArrays. With the default
+  - On sparse CSC matrices, this uses UMFPACK from SparseArrays. With the default
     `reuse_symbolic = true` the symbolic factorization is cached and reused across
     refactorizations (via `lu!` on the cached factorization) whenever the sparsity pattern
     is unchanged.
+  - On `CuSparseMatrixCSR` with CUDSS loaded, this uses cuDSS. Checked reuse
+    keeps a device copy of the analyzed row pointers and column indices so it
+    can detect changes even when the caller overwrites the matrix in place.
   - On CuMatrix, it will use a CUDA-accelerated LU from CuSolver.
   - On BandedMatrix and BlockBandedMatrix, it will use a banded LU.
 
@@ -365,18 +368,18 @@ overhead at those sizes; larger vectors and matrix right-hand sides use `ldiv!`
     `LinearAlgebra.NoPivot()`. Only the keyword form changes the pivoting: the legacy
     positional method `LUFactorization(pivot)` is kept for compatibility but ignores its
     argument and always constructs the `RowMaximum()` algorithm.
-  - `reuse_symbolic`: for sparse matrices, reuse the cached UMFPACK symbolic factorization
-    across solves when the sparsity pattern is unchanged. Defaults to `true`.
+  - `reuse_symbolic`: for sparse matrices, reuse the cached UMFPACK or cuDSS symbolic
+    factorization across solves when the sparsity pattern is unchanged. Defaults to `true`.
   - `check_pattern`: for sparse matrices, check whether the sparsity pattern changed before
     reusing the symbolic factorization, recomputing it from scratch if it did. Set to
-    `false` to skip the check (this may error if the pattern does change). Defaults to
-    `true`.
+    `false` only for a guaranteed fixed pattern. An unchecked change can return
+    an incorrect solution even when the solve reports success. Defaults to `true`.
   - `residualsafety`: after each fresh factorization, compute the residual `A*u - b`
     against a copy of the original `A` and return `ReturnCode.APosterioriSafetyFailure`
     if its norm exceeds `abstol + reltol * norm(b)`. Defaults to `false`.
 
-Cache-based forward solves report a failed factorization or a non-finite computed solution as
-`ReturnCode.Failure`.
+Cache-based forward solves report detected singular factors as `ReturnCode.Singular`.
+Unpivoted LU breakdown and non-finite computed solutions report `ReturnCode.Failure`.
 """
 Base.@kwdef struct LUFactorization{P} <: AbstractDenseFactorization
     pivot::P = LinearAlgebra.RowMaximum()
@@ -737,6 +740,35 @@ else
     _lu_reusing_ipiv!(A, ipiv) = error("unreachable: requires Julia >= 1.11")
 end
 
+_lu_from_scratch(A) = lu(A, check = false)
+
+_checks_lu_pattern(alg) = false
+_checks_lu_pattern(alg::LUFactorization) = alg.reuse_symbolic && alg.check_pattern
+_checks_lu_pattern(alg::DefaultLinearSolver) = alg.alg === DefaultAlgorithmChoice.LUFactorization
+
+# cuDSS stores pointers into A, which the caller may refill in place. Keep
+# independent copies of both index arrays on the device for checked reuse.
+struct _CSRPattern{V}
+    rowptr::V
+    colval::V
+end
+_CSRPattern(A) = _CSRPattern(copy(A.rowPtr), copy(A.colVal))
+
+_lu_pattern_changed(fact, A, state) = pattern_changed(fact, A)
+function _lu_pattern_changed(fact, A, state::_CSRPattern)
+    rows, cols = A.rowPtr, A.colVal
+    r0, c0 = state.rowptr, state.colval
+    nr, nc = length(rows), length(cols)
+    nr == length(r0) && nc == length(c0) || return true
+
+    # Compare both arrays in a single device reduction and read back one flag.
+    domain = nr > nc ? rows : cols
+    function changed(_, i)
+        @inbounds return (i <= nr && rows[i] != r0[i]) || (i <= nc && cols[i] != c0[i])
+    end
+    return mapreduce(changed, |, domain, eachindex(domain); init = false)
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     A = cache.A
     _check_woperator_convertible(alg, A)
@@ -756,11 +788,13 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         local fact
         try
             if issparsematrix(A) && alg.reuse_symbolic
-                # Caches the symbolic factorization: https://github.com/JuliaLang/julia/pull/33738
-                # If SparseMatrixCSC, check if the pattern has changed
+                state = cache.sparse_reduction
                 if is_shared_placeholder(cacheval) ||
-                        alg.check_pattern && pattern_changed(cacheval, A)
-                    fact = lu(A, check = false)
+                        alg.check_pattern && _lu_pattern_changed(cacheval, A, state)
+                    fact = _lu_from_scratch(A)
+                    if state isa _CSRPattern
+                        cache.sparse_reduction = _CSRPattern(A)
+                    end
                 else
                     fact = lu!(cacheval, A, check = false)
                 end
@@ -798,15 +832,20 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                     copyto!(cacheval.factors, A)
                     fact = _lu_reusing_ipiv!(cacheval.factors, cacheval.ipiv)
                 else
-                    fact = lu(A, check = false)
+                    fact = _lu_from_scratch(A)
                 end
             end
         catch e
             # Some matrix types (e.g. BandedMatrix) throw LAPACKException on singular
             # matrices even with check=false, because their LAPACK wrappers don't
-            # respect the check flag. Catch these and return Failure.
-            if e isa LinearAlgebra.LAPACKException ||
-                    e isa LinearAlgebra.SingularException
+            # respect the check flag. Catch these and return Singular/Failure.
+            if e isa LinearAlgebra.SingularException ||
+                    (e isa LinearAlgebra.LAPACKException && e.info > 0)
+                @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+                return SciMLBase.build_linear_solution(
+                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Singular
+                )
+            elseif e isa LinearAlgebra.LAPACKException
                 @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
                 return SciMLBase.build_linear_solution(
                     alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
@@ -821,7 +860,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 !LinearAlgebra.issuccess(fact)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, fact)
             )
         end
 
@@ -829,17 +868,27 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
     end
 
     F = @get_cacheval(cache, :LUFactorization)
-    y = _smart_lu_ldiv!(cache.u, F, cache.b)
-
-    if !_solution_allfinite(y)
+    result = _solve_lu!(cache, alg, A, F, A_original, check_safety)
+    if result.retcode === ReturnCode.Failure
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+    end
+    return result
+end
+
+function _solve_lu!(cache, alg, A, F, A_original, check_safety)
+    return _solve_lu_once!(cache, alg, F, A_original, cache.b, check_safety)
+end
+
+function _solve_lu_once!(cache, alg, F, A_original, b, check_safety)
+    y = _smart_lu_ldiv!(cache.u, F, b)
+    if !_solution_allfinite(y)
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
         )
     end
 
     if check_safety
-        failed = _check_residual_safety(cache, alg, A_original, y)
+        failed = _check_residual_safety(cache, alg, A_original, y; b)
         failed !== nothing && return failed
     end
 
@@ -912,7 +961,7 @@ function SciMLBase.solve!(
 
     if !_generic_lu_solve!(cacheval, A, cache.u, cache.b, alg.pivot, cache.isfresh)
         return SciMLBase.build_linear_solution(
-            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+            alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, cacheval.fact)
         )
     end
     cache.isfresh = false
@@ -1056,7 +1105,7 @@ Only dense strided BLAS floating-point matrices
 supported through the caching interface; other operator types throw an
 informative error at `init`. Square StaticArrays problems have a dedicated
 direct dispatch with the same semantics (one-shot solve, singular input
-reported as `ReturnCode.Failure`, no factorization retained) — see the
+reported as `ReturnCode.Singular`, no factorization retained) — see the
 StaticArrays tutorial page.
 """
 struct GESVFactorization <: AbstractDenseFactorization end
@@ -1112,7 +1161,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::GESVFactorization; kwargs...)
         if !LinearAlgebra.issuccess(luf)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, luf)
             )
         end
         cache.isfresh = false
@@ -1163,7 +1212,7 @@ The struct also carries a `blocksize` field (set to `16` by both constructors) t
 not read by any solver path; it is kept for structural compatibility only.
 
 With the default `NoPivot()` this is not rank-revealing, so it cannot solve a
-rank-deficient (least-squares) system: it reports `ReturnCode.Failure` when a
+rank-deficient (least-squares) system: it reports `ReturnCode.Singular` when a
 diagonal entry of `R` is exactly zero, and can return an overflowing solution
 when one is merely negligible. Pass `ColumnNorm()` for a rank-revealing
 factorization that truncates the rank the way `A \\ b` does. The default
@@ -2261,11 +2310,37 @@ RecursiveFactorization/TriangularSolve automatically.
   - `check_pattern`: check whether the sparsity pattern changed before
     reusing the analysis. Defaults to `true`.
   - `ordering`: fill-reducing ordering, `:amd` (default), `:nd`
-    (pure-Julia nested dissection — best for large 3D meshes), or
-    `:natural`.
+    (pure-Julia nested dissection — best for large 3D meshes), `:natural`, or
+    `:block_tridiagonal`. The last option tries block elimination on Float64 CSC
+    matrices ordered by cell or by field. Each cell has one to eight local
+    variables followed by one to eight coupled variables. A local equation
+    involves its own variable and any coupled variables in the same cell.
+    Coupled equations may use all variables in their cell and either neighbor.
+    Adjacent cells must connect both ways. With more than three coupled variables
+    the two off-diagonal blocks per interface must together average at least
+    two stored entries per coupled variable. Eliminating the local variables
+    leaves a block-tridiagonal system in the coupled variables.
+    It checks the stored pattern when the matrix is replaced and the backward
+    error after each solve, refining once when needed. Unsuitable layouts, rejected
+    block pivots, and failed residual checks use ordinary supernodal LU with
+    AMD ordering for detected field-major chains and natural ordering otherwise.
+    If matching is disabled, cells of up to eight variables can use a full
+    block pivot when local elimination fails. On numeric fallback to ordinary
+    LU, `matching = :auto` requests matching and scaling.
+    If fallback perturbs pivots, each row must also pass a residual check.
+    The next matrix update can retry the same plan. This mode uses the full stored
+    pattern when using `NonstructuralZeros.None`. For a fixed wide cell-major
+    matrix with many right-hand sides, also benchmark `ordering = :natural`.
+    Block elimination checks the residual on every solve.
+    For nearly singular systems a small backward error can still leave
+    individual solution components with the wrong sign.
+    Explicit matching, threading, a custom dense solver, or non-vector right-hand
+    sides select the ordinary supernodal path.
   - `matching`: maximum-weight matching + scaling preprocessing, `:auto`
     (default — enabled when the diagonal is structurally weak), `true`, or
-    `false`.
+    `false`. For explicit matching or automatic matching on block fallback,
+    a numerical update that perturbs pivots with reused matching triggers
+    one fresh analysis with the current matrix values.
   - `eps_pivot`: static pivoting perturbation threshold (relative to
     `‖A‖`). Defaults to `1e-8`.
   - `threaded`: opt-in supernodal-elimination-tree parallel factorization
@@ -2521,9 +2596,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::NormalCholeskyFactorization; 
 
         if hasmethod(LinearAlgebra.issuccess, Tuple{typeof(fact)}) &&
                 !LinearAlgebra.issuccess(fact)
+            # The rounded Gram matrix can lose rank even when A has full column rank.
+            singular = any(col -> all(iszero, col), eachcol(A))
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
 
@@ -2991,7 +3069,7 @@ defaultalg_symbol(::Type{<:QRFactorization{ColumnNorm}}) = :QRFactorizationPivot
                     :solver_failure
                 )
                 return SciMLBase.build_linear_solution(
-                    alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                    alg, cache.u, nothing, nothing; retcode = _failure_retcode(alg, fact)
                 )
             end
 

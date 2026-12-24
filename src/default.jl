@@ -5,11 +5,24 @@ default_alias_A(::DefaultLinearSolver, ::WOperator, ::Any) = true
 # Every algorithm the default can dispatch to either ignores the tolerances
 # (the factorizations) or reads `cache.abstol`/`cache.reltol` at solve time (the
 # Krylov slots), so updating the `LinearCache` fields is enough.
-update_tolerances_internal!(cache, ::DefaultLinearSolver, abstol, reltol) = nothing
+_init_sparse_ilu0_gmres_cacheval(::DefaultLinearSolver, A, b) = nothing
+_reset_sparse_ilu0_gmres!(::Any) = nothing
+_mark_sparse_ilu0_gmres_tol_updated!(::Any) = nothing
+_resize_sparse_ilu0_gmres!(::Any) = nothing
+function _solve_default_sparse_ilu0_gmres! end
+
+function update_tolerances_internal!(cache, ::DefaultLinearSolver, abstol, reltol)
+    if cache.cacheval isa DefaultLinearSolverInit
+        _mark_sparse_ilu0_gmres_tol_updated!(
+            getfield(cache.cacheval, :KrylovJL_GMRES_ILU0)
+        )
+    end
+    return nothing
+end
 
 mutable struct DefaultLinearSolverInit{
         T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12,
-        T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23, T24, T25, T26,
+        T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23, T24, T25, T26, T27,
         TA, Tb, TR,
     }
     LUFactorization::T1
@@ -38,6 +51,7 @@ mutable struct DefaultLinearSolverInit{
     MetalLUFactorization::T24
     SparseColumnPivotedQRFactorization::T25
     LHLFactorization::T26
+    KrylovJL_GMRES_ILU0::T27
     A_backup::TA  # backup of cache.A for restoring after in-place LU and QR fallback
     residual_buf::Tb  # pre-allocated buffer for post-solve residual check (same size/type as b)
     a_backup_allocated::Bool  # true once A_backup has been replaced with a private buffer
@@ -53,6 +67,7 @@ end
 
 function resize_cacheval!(cache, cacheval::DefaultLinearSolverInit, i)
     resize_cacheval!(cache, cacheval.GenericLUFactorization, i)
+    _resize_sparse_ilu0_gmres!(getfield(cacheval, :KrylovJL_GMRES_ILU0))
     A_backup = cacheval.A_backup
     return if A_backup isa AbstractMatrix
         setfield!(cacheval, :A_backup, similar(A_backup, i, i))
@@ -244,8 +259,6 @@ _lhl_defaultable(A, assump) = false
 
 function defaultalg(A::WOperator, b, assump::OperatorAssumptions{Bool})
     if _lhl_defaultable(A, assump)
-        # Refinement is the right default for a bare linear solve; a caller running an
-        # outer correction loop should ask for `LHLFactorization(refine = 0)`.
         return DefaultLinearSolver(DefaultAlgorithmChoice.LHLFactorization)
     end
     return @invoke defaultalg(A::SciMLOperators.AbstractSciMLOperator, b, assump)
@@ -548,6 +561,8 @@ function algchoice_to_alg(alg::Symbol)
         SupernodalLUFactorization()
     elseif alg === :LHLFactorization
         LHLFactorization()
+    elseif alg === :KrylovJL_GMRES_ILU0
+        KrylovJL_GMRES(gmres_restart = 30, precs = ILU0Precs())
     elseif alg === :KrylovJL_GMRES
         KrylovJL_GMRES()
     elseif alg === :GenericLUFactorization
@@ -651,27 +666,31 @@ end
         verbose::Union{LinearVerbosity, Bool}, assump::OperatorAssumptions,
         A_original
     )
-    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg
-        if alg === :LHLFactorization
+    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg_sym
+        if alg_sym === :LHLFactorization
             # Three n×n buffers, wanted only by the split form. Every other `A` — which is
             # nearly every `A` — would pay for them and never use the slot.
             quote
                 if _lhl_defaultable(A, assump)
                     init_cacheval(
-                        $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
                         reltol, verbose, assump
                     )
                 else
                     nothing
                 end
             end
-        elseif alg === :KrylovJL_GMRES || alg === :KrylovJL_CRAIGMR || alg === :KrylovJL_LSMR
+        elseif alg_sym === :KrylovJL_GMRES_ILU0
+            quote
+                _init_sparse_ilu0_gmres_cacheval(alg, A, b)
+            end
+        elseif alg_sym === :KrylovJL_GMRES || alg_sym === :KrylovJL_CRAIGMR || alg_sym === :KrylovJL_LSMR
             quote
                 if A isa DenseMatrix || issparsematrixcsc(A)
                     nothing
                 else
                     init_cacheval(
-                        $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters,
+                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters,
                         abstol, reltol,
                         verbose,
                         assump
@@ -681,7 +700,7 @@ end
         else
             quote
                 init_cacheval(
-                    $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                    $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
                     reltol,
                     verbose,
                     assump
@@ -704,6 +723,7 @@ const _SPARSE_ONLY_ALGORITHMS = Symbol.(
         DefaultAlgorithmChoice.SparspakFactorization,
         DefaultAlgorithmChoice.CHOLMODFactorization,
         DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
+        DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0,
     )
 )
 
@@ -724,7 +744,8 @@ const _SPARSE_LU_FALLBACK_ALGORITHMS = Symbol.(
 # reuse and adjoint paths must read the slot that route wrote; the type of `cache.A`
 # does not decide it, since e.g. a `Tridiagonal` takes the dense route.
 _used_sparse_qr_fallback(alg::DefaultLinearSolver) =
-    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS
+    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS ||
+    alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
 
 _qr_fallback_pivot(A::GPUArraysCore.AnyGPUArray) = NoPivot()
 function _qr_fallback_pivot(A)
@@ -857,7 +878,7 @@ restoration step like in the dense path's `_do_qr_fallback`.
 
 Unlike the dense path, we do not recurse through `solve!(cache, QRFactorization(...))`
 to compute the QR. We compute the rank-revealing column-pivoted sparse QR
-directly via `sparse_colpivqr_factorize(cache.A)` (implemented in
+directly via `sparse_colpivqr_factorize` (implemented in
 `src/sparsearrays.jl` over SparseColumnPivotedQR.jl) and stash it in the dedicated
 `:SparseColumnPivotedQRFactorization` slot ourselves with `setfield!`. That slot
 is pre-initialized to a `SparseColumnPivotedQRFactorization` of the matching element type for the
@@ -881,13 +902,18 @@ function _do_sparse_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     # more-structured matrices (which would have used UMFPACK) fall back to
     # SuiteSparse SPQR. Without GPL libraries SPQR is unavailable, so always use
     # the pure-Julia solver there.
-    use_spqr = Base.USE_GPL_LIBS && !use_klulike_sparse_structure(cache.A, cache.b)
+    # A warm solve skips the per-solve reduction, so `cache.A` may still be unreduced here.
+    red = cache.cacheval.sparse_reduction
+    A = red === nothing || cache.A === red.reduced ? cache.A : reduce_operand!(red, cache.A)
+    use_spqr = Base.USE_GPL_LIBS &&
+        eltype(A) <: Union{Float64, ComplexF64} &&
+        !use_klulike_sparse_structure(A, cache.b)
     if use_spqr
-        qr_fact = qr(convert(AbstractMatrix, cache.A))
+        qr_fact = qr(convert(AbstractMatrix, A))
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :QRFactorizationPivoted, qr_fact)
     else
-        qr_fact = sparse_colpivqr_factorize(cache.A)
+        qr_fact = sparse_colpivqr_factorize(A)
         y = _ldiv!(cache.u, qr_fact, cache.b)
         setfield!(cache.cacheval, :SparseColumnPivotedQRFactorization, qr_fact)
     end
@@ -924,20 +950,21 @@ end
     _default_sparse_lu_solve_with_fallback(cache::LinearCache, alg::DefaultLinearSolver, sol)
 
 Post-process a sparse-LU solve result: if the inner solver reported failure
-(`ReturnCode.Failure` from Sparspak, `ReturnCode.Infeasible` from KLU/UMFPACK)
+(`ReturnCode.Singular`, `ReturnCode.Failure` from Sparspak, or `ReturnCode.Infeasible`)
 or produced non-finite values, fall back to SPQR. Otherwise return the original
 solution.
 
 This is the sparse-LU analogue of `_default_lu_solve_with_fallback`. The sparse
-LU algorithms in LinearSolve return `ReturnCode.Infeasible` on `UMFPACK_OK`/
-`KLU_OK` mismatch, whereas the dense LU path returns `ReturnCode.Failure`; we
-accept both here so the wiring works uniformly.
+LU algorithms in LinearSolve return `ReturnCode.Singular` on singular systems
+(or `ReturnCode.Failure`/`ReturnCode.Infeasible` on other inner failures); we
+accept all of them here so the wiring works uniformly.
 """
 function _default_sparse_lu_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
     if alg.safetyfallback
-        if sol.retcode === ReturnCode.Failure || sol.retcode === ReturnCode.Infeasible
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure ||
+                sol.retcode === ReturnCode.Infeasible
             return _do_sparse_qr_fallback(cache, alg, sol, :lu_failure)
         end
         if sol.retcode === ReturnCode.Success && any(!isfinite, sol.u)
@@ -972,7 +999,7 @@ function _default_lu_solve_with_fallback(
         cache::LinearCache, alg::DefaultLinearSolver, sol
     )
     if alg.safetyfallback
-        if sol.retcode === ReturnCode.Failure
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :lu_failure)
         end
         if sol.retcode === ReturnCode.Success && any(!isfinite, sol.u)
@@ -1004,7 +1031,7 @@ Unpivoted QR is the default for non-square (and for ill-conditioned square)
 dense problems because it is up to ~3x cheaper than `geqp3`, but it cannot solve
 a rank-deficient least-squares problem: the triangular solve divides by a zero
 (or negligible) diagonal entry and returns garbage — all-zeros with
-`ReturnCode.Failure` for an exact zero, an overflowing solution with
+`ReturnCode.Singular` for an exact zero, an overflowing solution with
 `ReturnCode.Success` for a nearly-zero one (issue #531). Column-pivoted QR
 truncates the rank the same way LAPACK's `xGELSY` does, so the fallback
 reproduces `A \\ b`.
@@ -1020,7 +1047,7 @@ function _default_qr_solve_with_fallback(
     # decided by the cache's type, so the branch folds away at compile time.
     if alg.safetyfallback && cache.cacheval isa DefaultLinearSolverInit &&
             cache.A isa DenseMatrix && _qr_fallback_pivot(cache.A) isa ColumnNorm
-        if sol.retcode === ReturnCode.Failure
+        if sol.retcode === ReturnCode.Singular || sol.retcode === ReturnCode.Failure
             return _do_qr_fallback(cache, alg, sol, :qr_rank_deficient)
         end
         if sol.retcode === ReturnCode.Success &&
@@ -1162,7 +1189,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 _default_sparse_lu_solve_with_fallback(cache, alg, sol)
@@ -1191,6 +1218,26 @@ end
                             )
                         end
                     end
+                elseif alg == Symbol(DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0)
+                    newex = quote
+                        if !(cache.A isa Array)
+                            _red = cache.cacheval.sparse_reduction
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
+                            if _Aop === cache.A
+                                _solve_default_sparse_ilu0_gmres!(cache, alg)
+                            else
+                                _origA = getfield(cache, :A)
+                                setfield!(cache, :A, _Aop)
+                                _result = _solve_default_sparse_ilu0_gmres!(cache, alg)
+                                setfield!(cache, :A, _origA)
+                                _result
+                            end
+                        else
+                            error(
+                                "Sparse algorithm KrylovJL_GMRES_ILU0 called on non-sparse matrix. This shouldn't happen."
+                            )
+                        end
+                    end
                 elseif alg == Symbol(DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization)
                     # Sparse column-pivoted QR (non-square / least-squares). Like the
                     # sparse-LU branch, drop persistent nonstructural zeros when active
@@ -1200,7 +1247,7 @@ end
                     newex = quote
                         if !(cache.A isa Array)
                             _red = cache.cacheval.sparse_reduction
-                            _Aop = reduce_operand!(_red, cache.A)
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
                             if _Aop === cache.A
                                 sol = SciMLBase.solve!(cache, $(algchoice_to_alg(alg)))
                                 SciMLBase.build_linear_solution(

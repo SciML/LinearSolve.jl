@@ -132,7 +132,7 @@ explicitly:
 ```@example shifted
 J .= randn(n, n) - 20LA.I
 SO.mark_jacobian_updated!(W)          # next solve redoes the O(n³) reduction
-LS.solve!(cache).u ≈ (J - LA.I / 0.01) \ b
+@assert LS.solve!(cache).u ≈ (J - LA.I / W.gamma) \ b
 ```
 
 Forget this and the cache will happily reuse a reduction of the old Jacobian. Swapping in a
@@ -166,11 +166,12 @@ refined = LS.solve(LS.LinearProblem(Wh, bh), LS.LHLFactorization(refine = 1)).u
 (LA.norm(raw - exact) / LA.norm(exact), LA.norm(refined - exact) / LA.norm(exact))
 ```
 
-**Inside a Newton loop, consider `refine = 0`.** An implicit ODE solver runs on the order of
-fourteen solves per `γ`, so refinement is charged against exactly the quantity the
-algorithm is saving. Newton is itself a correction loop whose convergence test governs the
-answer, so an inexact linear solve costs at most an extra iteration. The default stays at 1
-because a bare linear solve has no outer loop to lean on.
+For a Newton iteration, use `LS.lhl_for_newton(LS.LHLFactorization())` to skip
+the correction when the guarded mechanical chain solver accepts the current
+shift. The next shift can require pivoted LU and receives one correction.
+Standalone solves and general Hessenberg reductions also keep one correction.
+An explicit `refine = 0` or `refine = 1` applies to every shift. A poorly scaled
+reduction can cost Newton many more iterations without refinement.
 
 ## A complex shift on a real Jacobian
 
@@ -201,12 +202,59 @@ Below that size, or for a matrix-free Jacobian, the operator falls through to wh
 would otherwise have got — a small problem is faster with a plain LU, and a matrix-free one
 still wants a Krylov method.
 
+## Diagonal mass matrices and index-1 DAEs
+
+Choose `LS.LHLFactorization()` explicitly for a `Diagonal` mass matrix. With
+nonzero diagonal entries, let `μ` be the smallest mass magnitude. The solver
+multiplies row `i` of both the Jacobian and the right-hand side by `μ/m[i]`.
+These multipliers have magnitude at most one. A constant diagonal normally
+needs only a shift of the original Jacobian. If a Jacobian diagonal entry
+nearly cancels the shift, the solver assembles and reduces the shifted
+matrix to preserve accuracy. This can cost `O(n³)` for a dense matrix.
+A subsequent safe shift can use the split form again.
+
+For a zero mass, the corresponding row imposes an algebraic constraint. Write
+`d` for the differential indices and `a` for the algebraic indices. When the
+algebraic block is invertible, eliminate the algebraic unknowns once per Jacobian.
+
+```math
+S = μ M_{dd}^{-1}(J_{dd} - J_{da} J_{aa}^{-1} J_{ad})
+```
+
+The solver reduces `S` and shifts it by `-μ/γ`. Each solve applies the same
+elimination to the right-hand side and recovers the algebraic variables.
+When a callback rounds the Jacobian product or the reciprocal of the shift,
+the solver checks the residual against the matrix in working precision.
+With refinement enabled it can apply one more correction using the cached
+factors. If the residual still fails, the solver retries that right-hand
+side on the assembled matrix. The residual check after Schur elimination
+can also trigger this retry with refinement disabled. If elimination is
+unsafe at setup, every new shift requires a fresh reduction. Either a retry
+or a fresh dense reduction can cost `O(n³)`. Multiple right-hand sides use the
+same reduction one column at a time. Changing the mass diagonal invalidates the scaling.
+Continue to call `SO.mark_jacobian_updated!(W)` after a change to `J` in place.
+When differentiating with respect to the right-hand side with ForwardDiff,
+construct the operator inside the differentiated function with `zero(rhs)`
+as the prototype so its work buffers can hold dual numbers.
+
+```@example shifted
+M = LA.Diagonal([2.0, 0.0, 3.0])
+A = [-4.0 1.0 0.0; 1.0 -3.0 1.0; 0.0 1.0 -5.0]
+rhs = ones(3)
+op = SO.WOperator{true}(M, 0.1, A, zeros(3))
+dc = LS.init(LS.LinearProblem(op, rhs), LS.LHLFactorization())
+for γ in (0.1, 0.2)
+    LS.update_gamma!(dc, γ)
+    @assert (A - M / γ) * LS.solve!(dc).u ≈ rhs
+end
+```
+
 ## Limits
 
-  - **Dense Jacobians only.** The Hessenberg reduction fills in, so sparsity buys nothing;
-    a sparse Jacobian is rejected rather than silently densified.
-  - **The mass matrix must be a multiple of `I`.** A general one needs a
-    Hessenberg–triangular reduction of the pencil, which is not implemented.
+  - **Sparse Jacobians.** CSC inputs use sparse LHL. A Schur complement can
+    introduce fill. A coupled algebraic block currently uses a dense factorization
+    and a dense solve for its coupling to the differential variables.
+  - **Other mass matrices.** General nondiagonal pencils are unsupported.
   - **One workspace, one solve at a time.** The cache writes scratch buffers, so a single
     cache cannot serve concurrent solves.
   - **Not a general `Ax = b` solver.** Against a single system an LU wins on every axis. The

@@ -104,6 +104,7 @@ mutable struct SupernodalLUFactor{Tv, Ti <: Integer}
     # hundreds of ms of GEMM.
     bcaches::Vector{Any}
     bcacheidx::Vector{Int}
+    chain::Union{Nothing, BlockTridiagonalFactor{Ti}}
 end
 
 nperturbed(F::SupernodalLUFactor) = F.nperturbed

@@ -132,7 +132,11 @@ function LinearSolve.defaultalg(
     # (near-)singular matrix falls back to the generic column-pivoted sparse QR via
     # the default polyalgorithm's sparse-LU fallback chain.
     return if assump.issq
-        LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KLUFactorization)
+        if A isa SparseMatrixCSC{<:BLASELTYPES} && LinearSolve._use_sparse_ilu0_gmres(A, b)
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0)
+        else
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KLUFactorization)
+        end
     else
         error("Generic number sparse factorization for non-square is not currently handled")
     end
@@ -1508,16 +1512,85 @@ function LinearSolve.use_klulike_sparse_structure(A::AbstractSparseMatrixCSC, b)
         (size(b, 1) <= 10_000 && length(nonzeros(A)) / length(A) < 2.0e-4)
 end
 
+const _ILU0_GMRES_HIGH_FILL_MIN_SIZE = 1_024
+const _ILU0_GMRES_LARGE_MIN_SIZE = 15_000
+const _ILU0_GMRES_HIGH_FILL_BW_RATIO = 1.0
+const _ILU0_GMRES_LARGE_BW_RATIO = 0.4
+const _ILU0_GMRES_MIN_AVG_DEG = 3.5
+const _ILU0_GMRES_MAX_DENSITY = 0.02
+
+_use_sparse_ilu0_gmres(A, b) = false
+
+function _use_sparse_ilu0_gmres(
+        A::SparseMatrixCSC{<:BLASELTYPES, Ti}, b::StridedVector{<:BLASELTYPES}
+    ) where {Ti <: Integer}
+    m, n = size(A)
+    m == n || return false
+    n >= _ILU0_GMRES_HIGH_FILL_MIN_SIZE || return false
+    nnzA = nnz(A)
+    Float64(nnzA) >= _ILU0_GMRES_MIN_AVG_DEG * n || return false
+    Float64(nnzA) <= _ILU0_GMRES_MAX_DENSITY * Float64(n) * Float64(n) || return false
+
+    colptr = getcolptr(A)
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    all_zero = true
+    @inbounds for k in eachindex(nz)
+        if !iszero(nz[k])
+            all_zero = false
+            break
+        end
+    end
+    bw_sum = Int64(0)
+    offdiag_cnt = 0
+    dd_cols = 0
+    @inbounds for j in 1:n
+        has_diag = false
+        diag_abs = zero(real(eltype(nz)))
+        off_abs = zero(real(eltype(nz)))
+        for p in Int(colptr[j]):(Int(colptr[j + 1]) - 1)
+            r = Int(rv[p])
+            if r == j
+                if !all_zero && iszero(nz[p])
+                    return false
+                end
+                diag_abs = abs(nz[p])
+                has_diag = true
+            else
+                bw_sum += abs(r - j)
+                offdiag_cnt += 1
+                off_abs += abs(nz[p])
+            end
+        end
+        has_diag || return false
+        if diag_abs > oftype(diag_abs, 1.001) * off_abs
+            dd_cols += 1
+        end
+    end
+    offdiag_cnt > 0 || return false
+    mean_bw = bw_sum / offdiag_cnt
+    bw_ratio = mean_bw / sqrt(Float64(n))
+    return bw_ratio >= _ILU0_GMRES_HIGH_FILL_BW_RATIO ||
+        (
+        n >= _ILU0_GMRES_LARGE_MIN_SIZE &&
+            bw_ratio >= _ILU0_GMRES_LARGE_BW_RATIO &&
+            (all_zero || dd_cols * 2 >= n)
+    )
+end
+
 function LinearSolve.defaultalg(
         A::AbstractSparseMatrixCSC{<:Union{Float64, ComplexF64}, Ti}, b,
         assump::OperatorAssumptions{Bool}
     ) where {Ti}
     klulike = LinearSolve.use_klulike_sparse_structure(A, b)
     return if assump.issq
-        # Less structure → PureKLU; more structure → the supernodal LU.  Both
-        # are pure Julia, so the sparse LU default does not depend on
-        # Base.USE_GPL_LIBS.
-        if klulike
+        # Less structure → PureKLU; more structure → SupernodalLU; large / high-fill
+        # square CPU CSC with BLAS eltypes → ILU(0)-preconditioned GMRES (with
+        # SupernodalLU fallback). All are pure Julia, so the sparse default does not
+        # depend on Base.USE_GPL_LIBS.
+        if A isa SparseMatrixCSC && LinearSolve._use_sparse_ilu0_gmres(A, b)
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0)
+        elseif klulike
             LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KLUFactorization)
         else
             LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.SupernodalLUFactorization)

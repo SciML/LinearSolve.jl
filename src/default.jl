@@ -5,11 +5,24 @@ default_alias_A(::DefaultLinearSolver, ::WOperator, ::Any) = true
 # Every algorithm the default can dispatch to either ignores the tolerances
 # (the factorizations) or reads `cache.abstol`/`cache.reltol` at solve time (the
 # Krylov slots), so updating the `LinearCache` fields is enough.
-update_tolerances_internal!(cache, ::DefaultLinearSolver, abstol, reltol) = nothing
+_init_sparse_ilu0_gmres_cacheval(::DefaultLinearSolver, A, b) = nothing
+_reset_sparse_ilu0_gmres!(::Any) = nothing
+_mark_sparse_ilu0_gmres_tol_updated!(::Any) = nothing
+_resize_sparse_ilu0_gmres!(::Any) = nothing
+function _solve_default_sparse_ilu0_gmres! end
+
+function update_tolerances_internal!(cache, ::DefaultLinearSolver, abstol, reltol)
+    if cache.cacheval isa DefaultLinearSolverInit
+        _mark_sparse_ilu0_gmres_tol_updated!(
+            getfield(cache.cacheval, :KrylovJL_GMRES_ILU0)
+        )
+    end
+    return nothing
+end
 
 mutable struct DefaultLinearSolverInit{
         T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12,
-        T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23, T24, T25, T26,
+        T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23, T24, T25, T26, T27,
         TA, Tb, TR,
     }
     LUFactorization::T1
@@ -38,6 +51,7 @@ mutable struct DefaultLinearSolverInit{
     MetalLUFactorization::T24
     SparseColumnPivotedQRFactorization::T25
     LHLFactorization::T26
+    KrylovJL_GMRES_ILU0::T27
     A_backup::TA  # backup of cache.A for restoring after in-place LU and QR fallback
     residual_buf::Tb  # pre-allocated buffer for post-solve residual check (same size/type as b)
     a_backup_allocated::Bool  # true once A_backup has been replaced with a private buffer
@@ -53,6 +67,7 @@ end
 
 function resize_cacheval!(cache, cacheval::DefaultLinearSolverInit, i)
     resize_cacheval!(cache, cacheval.GenericLUFactorization, i)
+    _resize_sparse_ilu0_gmres!(getfield(cacheval, :KrylovJL_GMRES_ILU0))
     A_backup = cacheval.A_backup
     return if A_backup isa AbstractMatrix
         setfield!(cacheval, :A_backup, similar(A_backup, i, i))
@@ -546,6 +561,8 @@ function algchoice_to_alg(alg::Symbol)
         SupernodalLUFactorization()
     elseif alg === :LHLFactorization
         LHLFactorization()
+    elseif alg === :KrylovJL_GMRES_ILU0
+        KrylovJL_GMRES(gmres_restart = 30, precs = ILU0Precs())
     elseif alg === :KrylovJL_GMRES
         KrylovJL_GMRES()
     elseif alg === :GenericLUFactorization
@@ -649,27 +666,31 @@ end
         verbose::Union{LinearVerbosity, Bool}, assump::OperatorAssumptions,
         A_original
     )
-    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg
-        if alg === :LHLFactorization
+    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg_sym
+        if alg_sym === :LHLFactorization
             # Three n×n buffers, wanted only by the split form. Every other `A` — which is
             # nearly every `A` — would pay for them and never use the slot.
             quote
                 if _lhl_defaultable(A, assump)
                     init_cacheval(
-                        $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
                         reltol, verbose, assump
                     )
                 else
                     nothing
                 end
             end
-        elseif alg === :KrylovJL_GMRES || alg === :KrylovJL_CRAIGMR || alg === :KrylovJL_LSMR
+        elseif alg_sym === :KrylovJL_GMRES_ILU0
+            quote
+                _init_sparse_ilu0_gmres_cacheval(alg, A, b)
+            end
+        elseif alg_sym === :KrylovJL_GMRES || alg_sym === :KrylovJL_CRAIGMR || alg_sym === :KrylovJL_LSMR
             quote
                 if A isa DenseMatrix || issparsematrixcsc(A)
                     nothing
                 else
                     init_cacheval(
-                        $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters,
+                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters,
                         abstol, reltol,
                         verbose,
                         assump
@@ -679,7 +700,7 @@ end
         else
             quote
                 init_cacheval(
-                    $(algchoice_to_alg(alg)), A, b, u, Pl, Pr, maxiters, abstol,
+                    $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
                     reltol,
                     verbose,
                     assump
@@ -702,6 +723,7 @@ const _SPARSE_ONLY_ALGORITHMS = Symbol.(
         DefaultAlgorithmChoice.SparspakFactorization,
         DefaultAlgorithmChoice.CHOLMODFactorization,
         DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
+        DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0,
     )
 )
 
@@ -722,7 +744,8 @@ const _SPARSE_LU_FALLBACK_ALGORITHMS = Symbol.(
 # reuse and adjoint paths must read the slot that route wrote; the type of `cache.A`
 # does not decide it, since e.g. a `Tridiagonal` takes the dense route.
 _used_sparse_qr_fallback(alg::DefaultLinearSolver) =
-    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS
+    Symbol(alg.alg) in _SPARSE_LU_FALLBACK_ALGORITHMS ||
+    alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
 
 _qr_fallback_pivot(A::GPUArraysCore.AnyGPUArray) = NoPivot()
 function _qr_fallback_pivot(A)
@@ -883,7 +906,9 @@ function _do_sparse_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     red = cache.cacheval.sparse_reduction
     A = red === nothing || (!red.active && !red.pending) || cache.A === red.reduced ?
         cache.A : reduce_operand!(red, cache.A)
-    use_spqr = Base.USE_GPL_LIBS && !use_klulike_sparse_structure(A, cache.b)
+    use_spqr = Base.USE_GPL_LIBS &&
+        eltype(A) <: Union{Float64, ComplexF64} &&
+        !use_klulike_sparse_structure(A, cache.b)
     if use_spqr
         qr_fact = qr(convert(AbstractMatrix, A))
         y = _ldiv!(cache.u, qr_fact, cache.b)
@@ -1191,6 +1216,26 @@ end
                             error(
                                 "Sparse algorithm " * $(string(alg)) *
                                     " called on non-sparse matrix. This shouldn't happen."
+                            )
+                        end
+                    end
+                elseif alg == Symbol(DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0)
+                    newex = quote
+                        if !(cache.A isa Array)
+                            _red = cache.cacheval.sparse_reduction
+                            _Aop = reduce_operand!(_red, cache.A, cache.isfresh)
+                            if _Aop === cache.A
+                                _solve_default_sparse_ilu0_gmres!(cache, alg)
+                            else
+                                _origA = getfield(cache, :A)
+                                setfield!(cache, :A, _Aop)
+                                _result = _solve_default_sparse_ilu0_gmres!(cache, alg)
+                                setfield!(cache, :A, _origA)
+                                _result
+                            end
+                        else
+                            error(
+                                "Sparse algorithm KrylovJL_GMRES_ILU0 called on non-sparse matrix. This shouldn't happen."
                             )
                         end
                     end

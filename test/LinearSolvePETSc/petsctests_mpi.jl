@@ -54,7 +54,7 @@ end
         )
         pcache = cache.cacheval
         petsclib = PETScExt.get_petsclib(eltype(A))
-        PETSc.initialized(petsclib) || PETSc.initialize(petsclib)
+        PETScExt._petsc_isinitialized(petsclib) || PETSc.initialize(petsclib)
         pcache.petsclib = petsclib
         pcache.initialized = true
         return cache, alg, petsclib, pcache
@@ -77,11 +77,16 @@ end
         owned_rows = pcache.rend - pcache.rstart
         @test MPI.Allreduce(owned_rows, +, MPI.COMM_WORLD) == n
 
-        info = Ref{PETSc.LibPETSc.MatInfo}()
-        PETSc.LibPETSc.MatGetInfo(
-            petsclib, pcache.petsc_A, PETSc.LibPETSc.MAT_LOCAL, info
-        )
-        @test info[].mallocs == 0
+        info = if PETScExt._PETSC_V06
+            PETSc.LibPETSc.MatGetInfo(petsclib, pcache.petsc_A, PETSc.LibPETSc.MAT_LOCAL)
+        else
+            info_ref = Ref{PETSc.LibPETSc.MatInfo}()
+            PETSc.LibPETSc.MatGetInfo(
+                petsclib, pcache.petsc_A, PETSc.LibPETSc.MAT_LOCAL, info_ref
+            )
+            info_ref[]
+        end
+        @test info.mallocs == 0
         PETScExt.cleanup_petsc_cache!(cache)
     end
 

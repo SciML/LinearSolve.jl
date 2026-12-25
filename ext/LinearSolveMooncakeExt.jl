@@ -1,7 +1,7 @@
 module LinearSolveMooncakeExt
 
 using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
-    @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
+    @is_primitive, primal, zero_fcodual, zero_rdata, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
@@ -93,15 +93,20 @@ function Mooncake.rrule!!(
     setfield!(cache, :A, convert(typeof(cache.A), A_orig))
     cache.b = b_orig
 
-    function solve!_adjoint(::NoRData)
+    # `LinearSolution` carries rdata whenever `alg` has a differentiable field
+    # (`CholeskyFactorization.shift::Float64`), so the pullback cannot require `NoRData`.
+    # The solution cotangent lives in `sol.dx.data.u`. The returned alg cotangent must
+    # be that algorithm's reverse data: `NoRData` cannot increment `shift`.
+    function solve!_adjoint(_∂sol)
         ∂∅ = NoRData()
         ∂u = sol.dx.data.u
         # Only a direct read of `cache.u` puts a cotangent on it; `sol.u` has its own.
         if !iszero(fdata(_cache.dx).fields.u)
             error("Adjoint case currently not handled. Instead of using `solve!(cache); s1 = copy(cache.u) ...`, use `sol = solve!(cache); s1 = copy(sol.u)`.")
         end
+        ∂alg = zero_rdata(alg)
         if iszero(∂u)
-            return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
+            return (∂∅, rdata(_cache.dx), ∂alg, ntuple(_ -> ∂∅, length(args))...)
         end
 
         if sensealg.linsolve === missing && A_fwd !== nothing
@@ -132,7 +137,7 @@ function Mooncake.rrule!!(
         fdata(_cache.dx).fields.b .+= ∂b
 
         # rdata for cache is a struct with NoRdata field values
-        return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
+        return (∂∅, rdata(_cache.dx), ∂alg, ntuple(_ -> ∂∅, length(args))...)
     end
 
     return sol, solve!_adjoint

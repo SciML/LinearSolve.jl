@@ -583,6 +583,70 @@ Base.convert(::Type{CopiesToMatrix}, A::Matrix{Float64}) = CopiesToMatrix(A)
     @test dt ≈ dot(w, M \ c)
 end
 
+@testset "Cholesky and BunchKaufman Mooncake gradients" begin
+    S = [4.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 2.0]
+    I3 = [1.0 2.0 0.0; 2.0 -3.0 1.0; 0.0 1.0 1.0]
+    b = [1.0, 2.0, 3.0]
+
+    # Dense Cholesky and Bunch-Kaufman read one triangle, so an unsymmetric
+    # FiniteDiff step does not measure the dense cotangent. Perturb each entry
+    # together with its transpose and compare pair sums of the Mooncake gradient.
+    function symmetric_fd_A(f, A, b)
+        n = size(A, 1)
+        dA = zeros(n, n)
+        ε = cbrt(eps(Float64))
+        for j in 1:n, i in j:n
+            Ap = copy(A)
+            Am = copy(A)
+            Ap[i, j] += ε
+            Am[i, j] -= ε
+            if i != j
+                Ap[j, i] += ε
+                Am[j, i] -= ε
+            end
+            dA[i, j] = (f(Ap, b) - f(Am, b)) / (2ε)
+            i != j && (dA[j, i] = dA[i, j])
+        end
+        return dA
+    end
+
+    function pair_sums(G)
+        P = copy(G)
+        n = size(G, 1)
+        for j in 1:n, i in (j + 1):n
+            P[i, j] = G[i, j] + G[j, i]
+            P[j, i] = P[i, j]
+        end
+        return P
+    end
+
+    function check_grad(f, A, b)
+        cache = prepare_gradient_cache(f, copy(A), copy(b))
+        value, gradient = value_and_gradient!!(cache, f, copy(A), copy(b))
+        db = FiniteDiff.finite_difference_gradient(y -> f(A, y), b)
+        @test value ≈ f(A, b)
+        @test gradient[3] ≈ db
+        @test pair_sums(gradient[2]) ≈ symmetric_fd_A(f, A, b)
+    end
+
+    check_grad(
+        (A, b) -> sum(abs2, solve!(init(LinearProblem(A, b), CholeskyFactorization())).u),
+        S, b
+    )
+    check_grad(
+        (A, b) -> sum(abs2, solve(LinearProblem(A, b), CholeskyFactorization()).u),
+        S, b
+    )
+    check_grad(
+        (A, b) -> sum(abs2, solve!(init(LinearProblem(A, b), BunchKaufmanFactorization())).u),
+        I3, b
+    )
+    check_grad(
+        (A, b) -> sum(abs2, solve(LinearProblem(A, b), BunchKaufmanFactorization()).u),
+        I3, b
+    )
+end
+
 @testset "init keeps its keyword arguments" begin
     A = [4.0 1.0; 2.0 3.0]
     b = [2.0, -1.0]

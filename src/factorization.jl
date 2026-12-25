@@ -1625,6 +1625,24 @@ function init_cacheval(
 end
 
 function init_cacheval(
+        alg::BunchKaufmanFactorization,
+        A::Matrix{Float64}, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return PREALLOCATED_BUNCHKAUFMAN
+end
+
+function init_cacheval(
+        alg::BunchKaufmanFactorization,
+        A::Matrix, b, u, Pl, Pr,
+        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+        assumptions::OperatorAssumptions
+    )
+    return ArrayInterface.bunchkaufman_instance(A)
+end
+
+function init_cacheval(
         alg::BunchKaufmanFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions

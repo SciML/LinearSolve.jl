@@ -684,6 +684,19 @@ end
             quote
                 _init_sparse_ilu0_gmres_cacheval(alg, A, b)
             end
+        elseif alg_sym === :BunchKaufmanFactorization
+            # The default picks Bunch-Kaufman only for `Symmetric`/`Hermitian`
+            # wrappers, so a plain `Matrix` would build a factorization it never uses.
+            quote
+                if A isa Matrix
+                    nothing
+                else
+                    init_cacheval(
+                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
+                        reltol, verbose, assump
+                    )
+                end
+            end
         elseif alg_sym === :KrylovJL_GMRES || alg_sym === :KrylovJL_CRAIGMR || alg_sym === :KrylovJL_LSMR
             quote
                 if A isa DenseMatrix || issparsematrixcsc(A)
@@ -1386,6 +1399,16 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cach
     return adjoint(F) \ dy
 end
 
+function _default_supernodal_adjoint_eval(cache::LinearCache, dy)
+    # `SupernodalLUFactor` has no `adjoint`, so the default reverse path cannot use
+    # `F' \ dy`. Match the explicit algorithm: refactorize `A'` and solve.
+    Aadj = _adjoint_operand(SupernodalLUFactorization(), cache.A)
+    return solve(
+        LinearProblem(Aadj, dy), SupernodalLUFactorization();
+        cache.abstol, cache.reltol, cache.verbose
+    ).u
+end
+
 """
 ```
 elseif DefaultAlgorithmChoice.LUFactorization === cache.alg
@@ -1414,6 +1437,10 @@ because a later solve on the same matrix can fall back to QR after this one used
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg))).fact' \ dy
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.SupernodalLUFactorization)
+            quote
+                _default_supernodal_adjoint_eval(cache, dy)
+            end
         elseif alg == Symbol(DefaultAlgorithmChoice.MKLLUFactorization)
             # Copy: these two back-solve in place, and `dy` is the caller's `cache.b`.
             quote
@@ -1430,7 +1457,6 @@ because a later solve on the same matrix can fall back to QR after this one used
                     DefaultAlgorithmChoice.LUFactorization,
                     DefaultAlgorithmChoice.QRFactorization,
                     DefaultAlgorithmChoice.KLUFactorization,
-                    DefaultAlgorithmChoice.SupernodalLUFactorization,
                     DefaultAlgorithmChoice.LDLtFactorization,
                     DefaultAlgorithmChoice.SparspakFactorization,
                     DefaultAlgorithmChoice.BunchKaufmanFactorization,

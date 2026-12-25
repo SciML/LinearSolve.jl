@@ -530,7 +530,7 @@ function EnzymeRules.forward(
         end
     end
     if linsolve.val.alg isa LinearSolve.AbstractKrylovSubspaceMethod
-        error("Algorithm $(_linsolve.alg) is currently not supported by Enzyme rules on LinearSolve.jl. Please open an issue on LinearSolve.jl detailing which algorithm is missing the adjoint handling")
+        error("Algorithm $(linsolve.val.alg) is currently not supported by Enzyme rules on LinearSolve.jl. Please open an issue on LinearSolve.jl detailing which algorithm is missing the adjoint handling")
     end
 
     res = deepcopy(res)  # Without this copy, the next solve will end up mutating the result

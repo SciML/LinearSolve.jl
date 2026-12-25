@@ -1809,16 +1809,18 @@ end
 #     caching is assumed (the inner solver re-analyzes when the pattern changes).
 #     Best when the zeros are inconsistent (wobble too much for a stable union).
 #
-# In `auto` mode the reduction starts in union caching and switches to per-solve
-# dropzeros if the union bloats past `NONPERSISTENT_ZERO_FRACTION` (the zeros turned out
-# not to be persistent). `active` / `cache_union` are runtime fields (not types),
-# so `init_sparse_reduction` returns a concrete type either way — type-stable.
+# In `auto` mode the reduction starts in union caching and deactivates (`active = false`,
+# returning to the full stored pattern to preserve symbolic reuse) if the union bloats
+# past `NONPERSISTENT_ZERO_FRACTION` (the zeros turned out not to be persistent). Per-solve
+# dropzeros is used for explicit `NonstructuralZeros.Present` (or if `auto` sees a
+# caller-driven stored pattern change). `active` / `cache_union` are runtime fields (not
+# types), so `init_sparse_reduction` returns a concrete type either way — type-stable.
 mutable struct SparseReduction{Tv, Ti}
     active::Bool
     # `Auto` waits for values that reflect the matrix's actual zero fraction.
     pending::Bool
     cache_union::Bool             # true: union caching; false: per-solve dropzeros
-    auto::Bool                    # may switch union -> per-solve on bloat
+    auto::Bool                    # may deactivate on bloat or fall back on pattern change
     nstart_zeros::Int             # # stored entries zero on the starting matrix
     colptr::Vector{Ti}            # full stored pattern (reference, for validation)
     rowval::Vector{Ti}
@@ -1827,9 +1829,10 @@ mutable struct SparseReduction{Tv, Ti}
     reduced::SparseMatrixCSC{Tv, Ti}
     nanalyze::Int
     nrefactor::Int
-    # Tracks whether the most recent per-solve dropzeros changed the pattern of
-    # `reduced`, including a change that leaves nnz the same. Symbolic reuse is only
-    # valid while that pattern holds, so the sparse solvers read this to invalidate.
+    # Tracks whether the most recent reduction step changed the operand's pattern
+    # (activation, union growth, per-solve pattern change, or deactivation), including
+    # a change that leaves nnz the same. Symbolic reuse is only valid while that
+    # pattern holds, so the sparse solvers read this to invalidate.
     structure_changed::Bool
 end
 
@@ -1942,8 +1945,7 @@ end
 
 # The reduction can change the operand's pattern even when the caller's own is constant.
 _reduction_changed(::Nothing) = false
-_reduction_changed(red::SparseReduction) =
-    red.active && !red.cache_union && red.structure_changed
+_reduction_changed(red::SparseReduction) = red.structure_changed
 
 # Preserve the previous CSC indices for symbolic reuse. On a mismatch the
 # caller replaces the entire operand, so a partially written prefix is fine.
@@ -1976,8 +1978,26 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
 end
 
 function LinearSolve.reduce_operand!(red::SparseReduction, A)
-    red.pending && _resolve_pending!(red, A)
-    red.active || return A
+    if red.pending
+        _resolve_pending!(red, A)
+        return red.active ? red.reduced : A
+    end
+    if !red.active
+        # Track the full CSC pattern after Auto deactivates so later pattern changes invalidate.
+        if red.auto && !isempty(red.mask)
+            changed = nnz(A) != red.colptr[end] - 1 ||
+                getcolptr(A) != red.colptr || rowvals(A) != red.rowval
+            red.structure_changed = changed
+            if changed
+                red.colptr = copy(getcolptr(A))
+                red.rowval = copy(rowvals(A))
+                red.nanalyze += 1
+            end
+        else
+            red.structure_changed = false
+        end
+        return A
+    end
     nz = nonzeros(A)
     # A change in the stored pattern breaks union caching: `mask`/`keep` index into the
     # starting matrix's positions, and `_persistent_reduced` lays the kept values out on
@@ -2011,7 +2031,11 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         # different set of dropped zeros can also leave nnz the same.
         red.structure_changed = !_same_structure(new_reduced, red.reduced)
         red.reduced = new_reduced
-        red.nrefactor += 1
+        if red.structure_changed
+            red.nanalyze += 1
+        else
+            red.nrefactor += 1
+        end
         return red.reduced
     end
     grew = false
@@ -2022,39 +2046,33 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         end
     end
     if grew
+        nkept = count(red.mask)
+        red.nanalyze += 1
+        activated = nkept - (length(red.mask) - red.nstart_zeros)
+        # Deactivate once the union covers every stored entry (dead weight), or in
+        # auto mode once too many starting zeros have activated (non-persistent zeros:
+        # returning to the full stored pattern preserves symbolic reuse instead of
+        # re-analyzing per solve).
+        if nkept == length(red.mask) ||
+                (
+                red.auto && red.nstart_zeros > 0 &&
+                    activated > LinearSolve.NONPERSISTENT_ZERO_FRACTION * red.nstart_zeros
+            )
+            red.active = false
+            red.structure_changed = true
+            return A
+        end
         red.keep, red.reduced = _persistent_reduced(
             A, red.colptr, red.rowval, red.mask, nz
         )
-        red.nanalyze += 1
-        # The union only ever grows, so once it covers every stored entry no future matrix
-        # can have anything dropped: the reduction is dead weight from here on. Deactivating
-        # is safe rather than merely cheap — `reduced` currently equals the full pattern, so
-        # the operand handed to the factorization keeps the same structure it just had.
-        if length(red.keep) == length(red.mask)
-            red.active = false
-            red.structure_changed = false
-            return A
-        end
-        # auto mode: if more than NONPERSISTENT_ZERO_FRACTION of the starting zeros
-        # have activated, the zeros are not persistent — stop caching the union and
-        # drop per solve instead (this matrix's own zeros only). `activated` is
-        # `keep` minus the initial keep count (`length(mask) - nstart_zeros`).
-        activated = length(red.keep) - (length(red.mask) - red.nstart_zeros)
-        if red.auto && red.nstart_zeros > 0 &&
-                activated > LinearSolve.NONPERSISTENT_ZERO_FRACTION * red.nstart_zeros
-            red.cache_union = false
-            red.reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
-            dropzeros!(red.reduced)
-            # the operand goes from the union-reduced pattern to this matrix's own
-            # dropzeros result, which can differ at equal nnz
-            red.structure_changed = true
-        end
+        red.structure_changed = true
     else
         rnz = nonzeros(red.reduced)
         keep = red.keep
         @inbounds @simd for j in eachindex(keep)
             rnz[j] = nz[keep[j]]
         end
+        red.structure_changed = false
         red.nrefactor += 1
     end
     return red.reduced

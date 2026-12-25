@@ -32,7 +32,7 @@ os = ["ubuntu-latest"]
 arch = "x86"
 
 [AppleAccelerate]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 os = ["macos-latest"]
 num_threads = 2
 
@@ -129,6 +129,8 @@ num_threads = 2
 
 [LinearSolvePureUMFPACK]
 versions = ["lts", "1", "pre"]
+runner = "self-hosted"
+num_threads = 2
 
 # juliac links the trimmed executable with gcc/clang, so Trim is the one group
 # that needs a runner with a C compiler. `ubuntu-latest` does not give that:

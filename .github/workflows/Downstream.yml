@@ -2,8 +2,11 @@ name: IntegrationTest
 on:
   push:
     branches: [main]
-    tags: [v*]
+    paths-ignore:
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,4 +30,5 @@ jobs:
       repo: "${{ matrix.package.repo }}"
       group: "${{ matrix.package.group }}"
       julia-version: "1"
+      coverage: false
     secrets: "inherit"

@@ -53,6 +53,36 @@ b1 = rand(n);
     end
 end
 
+@testset "SupernodalLU sparse adjoint" begin
+    mat = spdiagm(0 => fill(4.0, 12))
+    mat[4, 10] = 0.5
+    mat[10, 4] = -0.25
+    rhs = collect(1.0:12.0)
+    for ordering in (:natural, :block_tridiagonal)
+        alg = SupernodalLUFactorization(; ordering)
+        cache = init(LinearProblem(mat, rhs), alg)
+        @test solve!(cache).u ≈ Matrix(mat) \ rhs
+        @test solve!(cache; adjoint = true).u ≈ adjoint(Matrix(mat)) \ rhs
+        db, = Zygote.gradient(b -> sum(solve(LinearProblem(mat, b), alg).u), rhs)
+        @test db ≈ adjoint(Matrix(mat)) \ ones(12)
+        shared = copy(rhs)
+        aliased = init(
+            LinearProblem(mat, shared; u0 = shared), alg;
+            alias = LinearAliasSpecifier(; alias_b = true)
+        )
+        @test aliased.u === aliased.b
+        @test solve!(aliased; adjoint = true).u ≈ adjoint(Matrix(mat)) \ rhs
+        wrapped = init(LinearProblem(LinearSolve.MatrixOperator(mat), rhs), alg)
+        @test solve!(wrapped; adjoint = true).u ≈ adjoint(Matrix(mat)) \ rhs
+        sensealg = LinearSolveAdjoint(; linsolve = alg)
+        @test only(
+            Zygote.gradient(
+                b -> sum(solve(LinearProblem(mat, b), alg; sensealg).u), rhs
+            )
+        ) ≈ adjoint(Matrix(mat)) \ ones(12)
+    end
+end
+
 @testset "Adjoint setup failure and recovery" begin
     for (alg, bad) in (
             (GenericFactorization(lu), ones(2, 2)),

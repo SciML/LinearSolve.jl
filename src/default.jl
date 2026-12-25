@@ -904,7 +904,8 @@ function _do_sparse_qr_fallback(cache::LinearCache, alg, sol, reason::Symbol)
     # the pure-Julia solver there.
     # A warm solve skips the per-solve reduction, so `cache.A` may still be unreduced here.
     red = cache.cacheval.sparse_reduction
-    A = red === nothing || cache.A === red.reduced ? cache.A : reduce_operand!(red, cache.A)
+    A = red === nothing || (!red.active && !red.pending) || cache.A === red.reduced ?
+        cache.A : reduce_operand!(red, cache.A)
     use_spqr = Base.USE_GPL_LIBS &&
         eltype(A) <: Union{Float64, ComplexF64} &&
         !use_klulike_sparse_structure(A, cache.b)

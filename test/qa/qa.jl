@@ -143,6 +143,7 @@ linearsolve_internal_accesses = (
     :__is_extension_loaded, :__nonstructural_zeros, :_adjoint_factorization_solve,
     :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
+    :_damped_krylov_terms,
     :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
     :_default_adjoint_uses_forward_factors,
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,

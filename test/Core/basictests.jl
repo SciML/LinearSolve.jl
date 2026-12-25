@@ -378,11 +378,11 @@ end
         cache.A = X
         @test X * solve!(cache) ≈ b1
 
-        # numerically singular systems surface as Infeasible, not NaN Success
+        # numerically singular systems surface as Singular, not NaN Success
         Z = spzeros(4, 4)
         Z[1, 1] = 1.0
         zsol = solve(LinearProblem(Z, ones(4)), SupernodalLUFactorization())
-        @test zsol.retcode == ReturnCode.Infeasible
+        @test zsol.retcode == ReturnCode.Singular
     end
 
     @testset "Sparspak Factorization (Float64)" begin
@@ -396,6 +396,9 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(SparspakFactorization(), prob1, prob2)
+        @test solve(prob1, SparspakFactorization()).retcode == ReturnCode.Success
+        cache_sp = init(prob1, SparspakFactorization())
+        @test solve!(cache_sp).retcode == ReturnCode.Success
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin
@@ -500,6 +503,11 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(LinearSolve.FastLUFactorization(), prob1, prob2)
+        @test solve(prob1, LinearSolve.FastLUFactorization()).retcode == ReturnCode.Success
+        cache_flu = init(prob1, LinearSolve.FastLUFactorization())
+        @test solve!(cache_flu).retcode == ReturnCode.Success
+        cache_flu.A = zeros(n, n)
+        @test solve!(cache_flu).retcode == ReturnCode.Singular
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
         # Column pivoting has its own workspace type.
         test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
@@ -806,7 +814,7 @@ end
         cacheb.b = bb
         @test (@allocated solve!(cacheb)) < 1_000_000
     end
-      
+
     @testset "Simple GMRES new A reuses workspace: blocksize = $blocksize" for
         blocksize in (0, 2)
 
@@ -843,7 +851,7 @@ end
         @test (@allocated step()) < 10_000
         @test norm(Ab2 * cb.u - cb.b) < 1.0e-8 * norm(cb.b)
     end
-          
+
     # `restart = false` grows the Krylov basis past `memory` once; re-solving a
     # reused cache must not grow it again.
     @testset "Simple GMRES unrestarted resolve does not grow: blocksize = $blocksize" for
@@ -871,6 +879,62 @@ end
         end
         @test length(cache.cacheval.V) == nV
         @test length(cache.cacheval.R) == nR
+    end
+
+    # `A` is block diagonal, so both layouts solve the same systems.
+    @testset "Simple GMRES breakdown: restart = $restart, blocksize = $blocksize" for
+        restart in (true, false), blocksize in (0, 4)
+
+        alg = SimpleGMRES(; restart, blocksize)
+        kw = (; abstol = 0.0, reltol = 1.0e-10)
+        blk(d) = [float(i == j ? d + i : 0.3 * (i + 2j)) for i in 1:4, j in 1:4]
+        blocks(Bs...) = Matrix(blockdiag(sparse.(Bs)...))
+        # Its Krylov spaces have dimension 2, up to rounding.
+        rank1 = 3I + [0.1, 0.2, 0.3, 0.4] * [0.7, 0.1, 0.9, 0.3]'
+        b = [0.3i + 1 for i in 1:12]
+        bzero = [zeros(4); b[5:12]]
+        A = blocks(blk(10), blk(12), blk(14))
+
+        # Solve, then re-solve through the cache, which starts from another system.
+        function solve_both(A, b)
+            cache = init(LinearProblem(blocks(blk(9), blk(8), blk(7)), ones(12)), alg; kw...)
+            solve!(cache)
+            cache.A = copy(A)
+            cache.b = copy(b)
+            return solve(LinearProblem(copy(A), copy(b)), alg; kw...), solve!(cache)
+        end
+
+        @testset "$desc" for (desc, As, bs) in (
+                ("zero right-hand side block", A, bzero),
+                ("block converging exactly", blocks(2I(4), blk(12), blk(14)), b),
+                ("block converging up to rounding", blocks(blk(10), rank1, blk(14)), b),
+                ("scaled by 1e-13", 1.0e-13A, 1.0e-13b),
+                ("scaled by 1e-13, zero block", 1.0e-13A, 1.0e-13bzero),
+            )
+            for sol in solve_both(As, bs)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ As \ bs rtol = 1.0e-9
+            end
+        end
+
+        @testset "singular and inconsistent, scale = $scale" for scale in (1.0, 1.0e-13)
+            As = scale * blocks(blk(10), Diagonal([1.0, 2.0, 3.0, 0.0]), blk(14))
+            for sol in solve_both(As, scale * b)
+                @test !SciMLBase.successful_retcode(sol)
+                @test all(isfinite, sol.u)
+            end
+        end
+
+        if blocksize > 0
+            @testset "blocks of different scale" begin
+                As = blocks(1.0e13blk(10), blk(12), blk(14))
+                bs = 1.0e13b
+                for sol in solve_both(As, bs)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ As \ bs rtol = 1.0e-9
+                end
+            end
+        end
     end
 
     # The Arnoldi loop builds its Krylov space from `Pl \ (b - Ax)`, so the
@@ -1030,8 +1094,12 @@ end
                     small = b5 .* 1.0e-6
                     cache.b = small
                     sol = solve!(cache)
-                    @test norm(A5 * sol.u - small) / norm(small) <= 1.0e-9
                     @test sol.retcode == ReturnCode.Success
+                    @test cache.cacheval.tol ≈ 1.0e-10 * norm(small)
+                    # IDR(s) and BiCGStab(l) update their residual recursively, and from
+                    # the previous solution the true residual can drift above `reltol`.
+                    drifts = f in (IterativeSolversJL_IDRS, IterativeSolversJL_BICGSTAB)
+                    @test norm(A5 * sol.u - small) / norm(small) <= (drifts ? 1.0e-6 : 1.0e-9)
                 end
             end
 
@@ -1376,11 +1444,13 @@ end
     end
 
     @testset "Solve Function" begin
-        A1 = rand(n) |> Diagonal
-        b1 = rand(n)
+        # GMRES may stop at a residual of `abstol + reltol * norm(b)`, which is within the default
+        # tolerance of `≈` only for `norm(b) > 2.05` with `cache_kwargs`.
+        A1 = Diagonal(collect(range(0.5, 1.5; length = n)))
+        b1 = collect(range(1.0, 2.0; length = n))
         x1 = zero(b1)
-        A2 = rand(n) |> Diagonal
-        b2 = rand(n)
+        A2 = Diagonal(collect(range(2.0, 1.0; length = n)))
+        b2 = collect(range(3.0, 1.0; length = n))
         x2 = zero(b1)
 
         @testset "LinearSolveFunction" begin
@@ -1585,10 +1655,19 @@ end
     bc = rand(ComplexF64, size(Ac, 1))
     @test solve(LinearProblem(Ac, copy(bc)), LUFactorization()).u ≈ Matrix(Ac) \ bc
 
-    # A singular block reports failure rather than crashing.
+    # A singular block reports Singular rather than crashing.
     Asing = BlockDiagonal([zeros(3, 3), rand(3, 3) + 3I])
     sol_sing = solve(LinearProblem(Asing, rand(6)), LUFactorization())
-    @test sol_sing.retcode === ReturnCode.Failure
+    @test sol_sing.retcode === ReturnCode.Singular
+
+    Aperm = BlockDiagonal([[0.0 1.0; 1.0 0.0], [1.0 0.0; 0.0 1.0]])
+    prob = LinearProblem(Aperm, [1.0, 2.0, 3.0, 4.0])
+    @test solve(
+        prob, LUFactorization(; pivot = NoPivot()); alias = LinearAliasSpecifier(alias_A = false)
+    ).retcode === ReturnCode.Failure
+    sol_perm = solve(prob, LUFactorization())
+    @test sol_perm.retcode === ReturnCode.Success
+    @test sol_perm.u == [2.0, 1.0, 3.0, 4.0]
 
     # Rectangular blocks do not decompose into independent square subsystems,
     # so they keep the generic dense representation.

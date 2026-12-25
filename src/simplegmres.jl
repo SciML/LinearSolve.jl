@@ -90,6 +90,7 @@ end
     c
     z
     R
+    btol
     β
     warm_start::Bool
 end
@@ -245,7 +246,7 @@ end
 function _gmres_start!(l::BatchedLayout, z, V, r₀)
     β = _norm2(l.batch(r₀), 1)
     z[1] .= vec(β)
-    l.batch(V[1]) .= l.batch(r₀) ./ β
+    l.batch(V[1]) .= ifelse.(iszero.(β), zero(eltype(β)), l.batch(r₀) ./ β)
     return nothing
 end
 
@@ -269,6 +270,30 @@ end
 # hₖ₊₁.ₖ = ‖vₖ₊₁‖₂
 _gmres_hbis(::ScalarLayout, q) = _norm2(q)
 _gmres_hbis(l::BatchedLayout, q) = vec(_norm2(l.batch(q), 1))
+
+# Reduce `f.(args...)` without materializing it.
+function _gmres_lazy_reduce(f::F, op::OP, args...) where {F, OP}
+    return mapreduce(identity, op, Broadcast.instantiate(Broadcast.broadcasted(f, args...)))
+end
+
+# Tolerance for breakdown detection, relative to the largest ‖MANvₖ‖ so far and stored
+# at `btol[1]`. The batched layout has one per block, and `btol[2]` is scratch.
+_gmres_reset_btol!(::ScalarLayout, btol) = (btol[1] = zero(eltype(btol)); nothing)
+_gmres_reset_btol!(::BatchedLayout, btol) = (fill!(btol[1], false); nothing)
+
+function _gmres_update_btol!(::ScalarLayout, btol, q, ::Type{T}) where {T}
+    btol[1] = max(btol[1], T(eps(T)^(3 / 4)) * _norm2(q))
+    return nothing
+end
+
+function _gmres_update_btol!(l::BatchedLayout, btol, q, ::Type{T}) where {T}
+    sum!(abs2, btol[2]', l.batch(q))
+    btol[1] .= max.(btol[1], T(eps(T)^(3 / 4)) .* sqrt.(btol[2]))
+    return nothing
+end
+
+_gmres_breakdown(::ScalarLayout, Hbis, btol) = Hbis ≤ btol
+_gmres_breakdown(::BatchedLayout, Hbis, btol) = _gmres_lazy_reduce(≤, &, Hbis, btol)
 
 # Apply the previous Givens reflection Ωᵢ to rows i, i+1 of the current column.
 # [cᵢ  sᵢ] [ r̄ᵢ.ₖ ] = [ rᵢ.ₖ ]
@@ -317,20 +342,22 @@ end
 _gmres_rnorm(::ScalarLayout, ζₖ₊₁) = abs(ζₖ₊₁)
 _gmres_rnorm(::BatchedLayout, ζₖ₊₁) = maximum(abs, ζₖ₊₁)
 
-_gmres_maximum(::ScalarLayout, Hbis) = Hbis
-_gmres_maximum(::BatchedLayout, Hbis) = maximum(Hbis)
-
-# hₖ₊₁.ₖvₖ₊₁ = q
-function _gmres_next_v!(::ScalarLayout, V, z, q, Hbis, ζₖ₊₁, k::Int)
+# hₖ₊₁.ₖvₖ₊₁ = q. A block that breaks down before the others has exhausted its Krylov
+# space: it continues with zero vectors, and the residual it stopped at is folded into
+# the returned `stalled`.
+function _gmres_next_v!(::ScalarLayout, V, z, q, Hbis, ζₖ₊₁, k::Int, btol, stalled)
     @. V[k + 1] = q / Hbis
     z[k + 1] = ζₖ₊₁
-    return nothing
+    return stalled
 end
 
-function _gmres_next_v!(l::BatchedLayout, V, z, q, Hbis, ζₖ₊₁, k::Int)
-    l.batch(V[k + 1]) .= l.batch(q) ./ Hbis'
-    z[k + 1] .= ζₖ₊₁
-    return nothing
+function _gmres_next_v!(l::BatchedLayout, V, z, q, Hbis, ζₖ₊₁, k::Int, btol, stalled)
+    l.batch(V[k + 1]) .= ifelse.(Hbis' .≤ btol', zero(stalled), l.batch(q) ./ Hbis')
+    z[k + 1] .= ifelse.(Hbis .≤ btol, zero(stalled), ζₖ₊₁)
+    residual = _gmres_lazy_reduce(max, Hbis, btol, ζₖ₊₁) do h, tol, ζ
+        ifelse(h ≤ tol, abs(ζ), zero(ζ))
+    end
+    return max(stalled, residual)
 end
 
 # yᵢ ← yᵢ - rᵢⱼyⱼ
@@ -360,9 +387,12 @@ end
 function _gmres_backsub_solve!(
         ::BatchedLayout, y, i::Int, R, pos::Int, btol, ::Type{T}
     ) where {T}
-    singular = abs.(R[pos]) .≤ btol
-    y[i] .= ifelse.(singular, zero(T), y[i] ./ R[pos])
-    return any(singular)
+    # The zero columns of a finished block have yᵢ = 0 and are consistent.
+    inconsistent = _gmres_lazy_reduce(|, R[pos], btol, y[i]) do ρ, tol, yᵢ
+        (abs(ρ) ≤ tol) & !iszero(yᵢ)
+    end
+    y[i] .= ifelse.(abs.(R[pos]) .≤ btol, zero(T), y[i] ./ R[pos])
+    return inconsistent
 end
 
 # xₖ ← xₖ + yᵢvᵢ
@@ -442,7 +472,8 @@ function _init_cacheval(
             similar(u, 0), similar(u, 0), u, A, b, abstol, reltol, similar(u, 0),
             Vector{typeof(u)}(undef, 0), _gmres_scratch(layout, u, 0),
             _gmres_scratch(layout, u, 0), _gmres_scratch(layout, u, 0),
-            _gmres_scratch(layout, u, 0), zero(eltype(u)), warm_start
+            _gmres_scratch(layout, u, 0), _gmres_scratch(layout, u, 0),
+            zero(eltype(u)), warm_start
         )
     end
 
@@ -469,6 +500,7 @@ function _init_cacheval(
     c = _gmres_scratch(layout, u, memory)
     z = _gmres_scratch(layout, u, memory)
     R = _gmres_scratch(layout, u, (memory * (memory + 1)) ÷ 2)
+    btol = _gmres_scratch(layout, u, 2)
 
     q = PlisI ? w : q
     r₀ = PlisI ? w : q
@@ -488,13 +520,13 @@ function _init_cacheval(
 
     return SimpleGMRESCache{UBD}(
         memory, n, restart, maxiters, blocksize, ε, PlisI, PrisI,
-        Pl, Pr, Δx, q, p, x, A, b, abstol, reltol, w, V, s, c, z, R, β, warm_start
+        Pl, Pr, Δx, q, p, x, A, b, abstol, reltol, w, V, s, c, z, R, btol, β, warm_start
     )
 end
 
 function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
     (; memory, restart, maxiters, ε, PlisI, PrisI, Pl, Pr) = cache
-    (; Δx, q, p, x, A, b, w, V, s, c, z, R, β, warm_start) = cache
+    (; Δx, q, p, x, A, b, w, V, s, c, z, R, btol, β, warm_start) = cache
     layout = _layout(cache)
 
     T = eltype(x)
@@ -515,8 +547,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
     iter = 0        # Cumulative number of iterations
     inner_iter = 0  # Number of iterations in a pass
 
-    # Tolerance for breakdown detection.
-    btol = eps(T)^(3 / 4)
+    _gmres_reset_btol!(layout, btol)
 
     # Stopping criterion
     breakdown = false
@@ -544,6 +575,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
         # Initial ζ₁ and V₁
         _gmres_start!(layout, z, V, r₀)
 
+        stalled = zero(T)  # Largest residual norm among the finished blocks.
         npass = npass + 1
         inner_iter = 0
         inner_tired = false
@@ -561,6 +593,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
             PrisI || ldiv!(p, Pr, V[inner_iter])  # p ← Nvₖ
             mul!(w, A, p)                         # w ← ANvₖ
             PlisI || ldiv!(q, Pl, w)                 # q ← MANvₖ
+            _gmres_update_btol!(layout, btol, q, T)
             for i in 1:inner_iter
                 _gmres_orth_step!(layout, R, nr + i, V, i, q, cache.p)
             end
@@ -578,18 +611,18 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
             ζₖ₊₁ = _gmres_update_z!(layout, z, c, s, inner_iter)
 
             # Update residual norm estimate.
-            rNorm = _gmres_rnorm(layout, ζₖ₊₁)
+            rNorm = max(_gmres_rnorm(layout, ζₖ₊₁), stalled)
 
             # Update the number of coefficients in Rₖ
             nr = nr + inner_iter
 
             # Stopping conditions that do not depend on user input.
             # This is to guard against tolerances that are unreasonably small.
-            resid_decrease_mach = (rNorm + one(T) ≤ one(T))
+            resid_decrease_mach = (rNorm + β ≤ β)
 
             # Update stopping criterion.
             resid_decrease_lim = rNorm ≤ ε
-            breakdown = _gmres_maximum(layout, Hbis) ≤ btol
+            breakdown = _gmres_breakdown(layout, Hbis, btol[1])
             solved = resid_decrease_lim || resid_decrease_mach
             inner_tired = restart ? inner_iter ≥ min(memory, inner_maxiters) :
                 inner_iter ≥ inner_maxiters
@@ -599,7 +632,9 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
                 if !restart && (inner_iter ≥ length(V))
                     _gmres_grow_krylov!(layout, V, z, T)
                 end
-                _gmres_next_v!(layout, V, z, q, Hbis, ζₖ₊₁, inner_iter)
+                stalled = _gmres_next_v!(
+                    layout, V, z, q, Hbis, ζₖ₊₁, inner_iter, btol[1], stalled
+                )
             end
         end
 
@@ -611,7 +646,7 @@ function SciMLBase.solve!(cache::SimpleGMRESCache, lincache::LinearCache)
                 _gmres_backsub_update!(layout, y, i, R, pos, j)
                 pos = pos - j + 1            # position of rᵢ.ⱼ₋₁
             end
-            inconsistent |= _gmres_backsub_solve!(layout, y, i, R, pos, btol, T)
+            inconsistent |= _gmres_backsub_solve!(layout, y, i, R, pos, btol[1], T)
         end
 
         # Form xₖ = NVₖyₖ

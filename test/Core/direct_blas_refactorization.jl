@@ -39,7 +39,7 @@ function test_direct_blas_refactorization(alg, ::Type{T}) where {T}
     @test LinearSolve._can_reuse_cache_factorization(alg, cache.cacheval)
 
     @test direct_blas_refactor_solve!(cache, Awork, Asing).retcode ==
-        ReturnCode.Failure
+        ReturnCode.Singular
     sol = direct_blas_refactor_solve!(cache, Awork, A1)
     @test sol.retcode == ReturnCode.Success
     return @test sol.u ≈ A1 \ b
@@ -87,5 +87,21 @@ if Base.get_extension(LinearSolve, :LinearSolveBLISExt) !== nothing
             )
         end
         test_direct_blas_resize(LinearSolve.BLISLUFactorization())
+    end
+end
+
+@testset "Direct LU preserves failure for non-finite pivot breakdown" begin
+    for (available, algorithm) in (
+            (LinearSolve.useopenblas, OpenBLASLUFactorization),
+            (LinearSolve.usemkl, MKLLUFactorization),
+            (LinearSolve.__appleaccelerate_isavailable(), AppleAccelerateLUFactorization),
+            (LinearSolve.useblis(nothing), BLISLUFactorization),
+        )
+        available || continue
+        alg = algorithm()
+        for T in (Float32, Float64), invalid in (NaN, Inf)
+            prob = LinearProblem(T[0 1; 0 invalid], T[1, 2])
+            @test solve(prob, alg).retcode === ReturnCode.Failure
+        end
     end
 end

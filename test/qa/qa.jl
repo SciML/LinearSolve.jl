@@ -179,6 +179,8 @@ external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
     :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    # Base.Broadcast
+    :broadcasted, :instantiate,
     # LinearAlgebra (+ .BLAS / .LAPACK)
     :AdjointFactorization, :BlasFloat, :BlasInt, :PivotingStrategy, :QRCompactWY,
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),

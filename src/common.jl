@@ -341,6 +341,7 @@ end
             # No `A_backup` refresh here: every algorithm the default can fall back from
             # snapshots `A` at solve time instead.
             cache.cacheval.fell_back_to_qr = false
+            _reset_sparse_ilu0_gmres!(getfield(cache.cacheval, :KrylovJL_GMRES_ILU0))
         end
         update_cacheval!(cache, :A, x)
     elseif name === :p

@@ -2,7 +2,7 @@ module LinearSolveFastLapackInterfaceExt
 
 using LinearSolve: LinearSolve, FastLUFactorization, FastQRFactorization,
     LinearVerbosity, OperatorAssumptions
-using SciMLBase: SciMLBase
+using SciMLBase: SciMLBase, ReturnCode
 using LinearAlgebra: LinearAlgebra, ColumnNorm, LAPACK, NoPivot, ldiv!
 using ArrayInterface: ArrayInterface
 using Setfield: @set!
@@ -44,10 +44,14 @@ function SciMLBase.solve!(
             )...
         )
         cache.cacheval = ws_and_fact
+        if !LinearAlgebra.issuccess(ws_and_fact.factors)
+            retcode = ws_and_fact.factors.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
+            return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode)
+        end
         cache.isfresh = false
     end
     y = ldiv!(cache.u, cache.cacheval.factors, cache.b)
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 
 function _check_fastqr_layout(A)

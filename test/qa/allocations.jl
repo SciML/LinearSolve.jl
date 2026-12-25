@@ -219,3 +219,48 @@ end
 # the QA group includes: this file also runs under `[AppleAccelerate]`, which
 # covers `pre`, and that proof only holds on 1.12 (it bottoms out in stdlib
 # `ldiv!`/`mul!` wrappers).  The direct-BLAS proofs above hold on every release.
+
+@check_allocs allocation_checked_ilu0_ldiv!(y, P, x) = ldiv!(y, P, x)
+@check_allocs allocation_checked_ilu0_ldiv_ip!(P, x) = ldiv!(P, x)
+@check_allocs allocation_checked_ilu0_refactor!(P, A) = ilu0!(P, A)
+
+function ilu0_precs_warm_allocations(precs, A)
+    precs(A, nothing)
+    return @allocated precs(A, nothing)
+end
+
+@testset "ILU0Preconditioner hot paths are allocation-free" begin
+    n = 64
+    A = spdiagm(0 => fill(4.0, n), 1 => fill(-1.0, n - 1), -1 => fill(-1.0, n - 1))
+    P = ilu0(A)
+    x = ones(n)
+    y = similar(x)
+    W_u = LinearSolve.SciMLOperators.WOperator{true}(I, 0.5, A, zeros(n))
+    W_d = LinearSolve.SciMLOperators.WOperator{true}(Diagonal(fill(2.0, n)), 0.5, A, zeros(n))
+
+    @test allocation_checked_ilu0_ldiv!(y, P, x) === y
+    @test allocation_checked_ilu0_ldiv_ip!(P, y) === y
+    @test allocation_checked_ilu0_refactor!(P, A) === P
+    @test allocation_checked_ilu0_refactor!(P, W_u) === P
+    @test allocation_checked_ilu0_refactor!(P, W_d) === P
+
+    precs_t = ILU0Precs{Float64, Int}()
+    @test ilu0_precs_warm_allocations(precs_t, A) == 0
+    @test ilu0_precs_warm_allocations(precs_t, W_u) == 0
+    @test ilu0_precs_warm_allocations(precs_t, W_d) == 0
+
+    alg_def = LinearSolve.DefaultLinearSolver(
+        LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
+    )
+    cache_def = init(LinearProblem(copy(A), ones(n)), alg_def)
+    solve!(cache_def)
+    copyto!(nonzeros(cache_def.A), nonzeros(A))
+    cache_def.A = cache_def.A
+    solve!(cache_def)
+    function _default_ilu0_warm_alloc(cache, A)
+        copyto!(nonzeros(cache.A), nonzeros(A))
+        cache.A = cache.A
+        return @allocated solve!(cache)
+    end
+    @test _default_ilu0_warm_alloc(cache_def, A) <= 256
+end

@@ -2,7 +2,7 @@ module LinearSolveSparspakExt
 
 using LinearSolve: LinearSolve, LinearVerbosity, OperatorAssumptions,
     SparspakFactorization
-using SciMLBase: SciMLBase, LinearProblem, solve
+using SciMLBase: SciMLBase, LinearProblem, ReturnCode, solve
 using LinearAlgebra: LinearAlgebra, I, ldiv!
 using Sparspak: Sparspak
 using Sparspak.SparseCSCInterface: sparspaklu, sparspaklu!
@@ -89,7 +89,7 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
     y = ldiv!(cache.u, LinearSolve.@get_cacheval(cache, :SparspakFactorization), cache.b)
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
 end
 
 LinearSolve.PrecompileTools.@compile_workload begin

@@ -1235,3 +1235,15 @@ end
     @test all(isempty, getfield(cache, :partials_A_list))
     @test all(isempty, getfield(cache, :partials_b_list))
 end
+
+@testset "LHL diagonal mass RHS derivative" begin
+    M = Diagonal([2.0, 0, 3])
+    b = [1.0, 2, 3]
+    for J in ([-4.0 1 0; 1 -3 1; 0 1 -5], sparse([-4.0 1 0; 1 -3 1; 0 1 -5]))
+        derivative = ForwardDiff.jacobian(b) do rhs
+            W = LinearSolve.SciMLOperators.WOperator{true}(M, 0.5, J, zero(rhs))
+            solve(LinearProblem(W, rhs), LHLFactorization()).u
+        end
+        @test (J - 2M) * derivative ≈ I
+    end
+end

@@ -270,6 +270,24 @@ matrix, missing structural diagonals are inserted once at symbolic build time
 when shifted, and warm updates of `gamma` or in-place `J` entries fuse the
 shift directly into the factor buffers with zero allocations.
 
+### Automatic Use in `DefaultLinearSolver`
+
+For large or high-fill-in square CPU `SparseMatrixCSC` systems with `Float32`,
+`Float64`, `ComplexF32`, or `ComplexF64` element types (with a full nonzero
+diagonal, `avg_deg >= 3.5`, density `<= 0.02`, and either `n >= 1_024` with mean
+bandwidth `>= sqrt(n)` or `n >= 15_000` with mean bandwidth `>= 0.4 * sqrt(n)`
+and strict diagonal dominance on at least half the columns, or an all-zero
+prototype),
+`DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
+GMRES (`gmres_restart = 30`, default `maxiters = 200`). Unconfigured direct
+`solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,
+`5e-6` for `Float32`) while explicit tolerances and `update_tolerances!` calls
+are honored directly. Updating `cache.A` refactors the preconditioner in place,
+updating `cache.b` alone never refactorizes, and any ILU(0) breakdown, GMRES
+non-convergence, non-finite entry, or residual-check failure falls back cleanly
+to `SupernodalLUFactorization` (and sparse QR if singular), logging at the
+`:default_lu_fallback` verbosity level (silent under `Standard` and `Minimal`).
+
 ### Breakdown Handling
 
 If a matrix lacks a required diagonal entry (unshifted) or ILU(0) encounters a

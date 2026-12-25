@@ -536,10 +536,10 @@ Apply a supernodal triangular-panel operation using the requested backend.
       + `:blas`: `BLAS.trsm!` for `:lower`/`:upper` when `W` and `B` are strided
         `BlasFloat` matrices, the kernels for other element types; the `:factor_*`
         operations are forwarded to `:triangularsolve`.
-      + `:triangularsolve`: `LinearAlgebra.ldiv!`/`rdiv!` on the triangular
-        wrappers, replaced by TriangularSolve.jl kernels for strided `Float32`
-        and `Float64` panels when RecursiveFactorization.jl and TriangularSolve.jl
-        are loaded.
+      + `:triangularsolve`: `LinearAlgebra.rdiv!` for `:factor_right_upper` and
+        `BLAS.trsm!` or the kernels for `:factor_lower`, replaced by
+        TriangularSolve.jl kernels for strided `Float32` and `Float64` panels when
+        RecursiveFactorization.jl and TriangularSolve.jl are loaded.
       + `:auto`: `:factor_right_upper` and `:factor_lower` always go to
         `:triangularsolve`. `:lower` and `:upper` use `:kernel` when
         `np <= PANEL_KERNEL_MAX_NP` (256), when `B` has a single column, or when
@@ -586,8 +586,7 @@ combinations they implement; the generic methods provide the fallback behavior.
     `:factor_right_upper`/`:factor_lower` are forwarded to `Val(:triangularsolve)`.
   - `Val(:triangularsolve)`: the in-tree method runs `:factor_right_upper` through
     `LinearAlgebra.rdiv!` with `UpperTriangular` and `:factor_lower` through
-    `LinearAlgebra.ldiv!` with `UnitLowerTriangular`, and forwards
-    `:lower`/`:upper` to `Val(:blas)`.
+    `BLAS.trsm!` or the kernels, and forwards `:lower`/`:upper` to `Val(:blas)`.
 
 This is the extension hook: a package can add a more specific method for
 `Val(:triangularsolve)` and supported panel types. The

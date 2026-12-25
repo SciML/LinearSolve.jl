@@ -2,6 +2,7 @@ using Zygote, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using InteractiveUtils, Random, SparseArrays
+using SciMLOperators: FunctionOperator
 import CliqueTrees
 
 struct UnregisteredFactorization <: LinearSolve.AbstractFactorization end
@@ -715,4 +716,29 @@ end
     dM, db = Zygote.gradient((N, y) -> sum(solve(LinearProblem(transpose(N), y)).u), M, b)
     @test db ≈ λ rtol = 1.0e-6
     @test dM ≈ -x * λ' rtol = 1.0e-6
+end
+
+@testset "Default Krylov adjoint preserves operator state" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [1.0, 2.0]
+    dy = [2.0, -1.0]
+    forward_state = Ref(-1)
+    function forward!(w, v, u, p, t)
+        forward_state[] = p[1]
+        return mul!(w, A, v, 1 + p[1], 0)
+    end
+    function adjoint!(w, v, u, p, t)
+        p[1] += 1
+        return mul!(w, A', v)
+    end
+    op = FunctionOperator(forward!, zeros(2); op_adjoint = adjoint!, p = [0], islinear = true)
+    cache = init(LinearProblem(op, b))
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+    @test solve!(cache).u ≈ A \ b
+
+    cache.b = dy
+    @test solve!(cache; adjoint = true).u ≈ A' \ dy
+
+    @test solve!(cache).u ≈ A \ dy
+    @test forward_state[] == 0
 end

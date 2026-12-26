@@ -1516,6 +1516,10 @@ const _ILU0_GMRES_HIGH_FILL_MIN_SIZE = 1_024
 const _ILU0_GMRES_LARGE_MIN_SIZE = 15_000
 const _ILU0_GMRES_HIGH_FILL_BW_RATIO = 1.0
 const _ILU0_GMRES_LARGE_BW_RATIO = 0.4
+# Moderate-bandwidth 2D stencils need a meaningful diagonal-dominance margin before
+# ILU(0)-GMRES beats SupernodalLU on both first solve and same-pattern refactorization
+# (weakly shifted 2D FD with ratio ~1.0025 takes >100 iterations vs ~40 at >=1.02).
+const _ILU0_GMRES_LARGE_DD_FACTOR = 1.02
 const _ILU0_GMRES_MIN_AVG_DEG = 3.5
 const _ILU0_GMRES_MAX_DENSITY = 0.02
 
@@ -1563,7 +1567,7 @@ function _use_sparse_ilu0_gmres(
             end
         end
         has_diag || return false
-        if diag_abs > oftype(diag_abs, 1.001) * off_abs
+        if diag_abs > oftype(diag_abs, _ILU0_GMRES_LARGE_DD_FACTOR) * off_abs
             dd_cols += 1
         end
     end

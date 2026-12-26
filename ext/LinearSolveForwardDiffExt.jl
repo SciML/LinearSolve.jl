@@ -584,7 +584,7 @@ function __dual_init(
         non_partial_cache,
         ∂_A,
         ∂_b,
-        !isnothing(∂_b) ? zero.(∂_b) : ∂_b,
+        !isnothing(∂_b) ? fill!(similar(non_partial_cache.u, eltype(∂_b)), zero(eltype(∂_b))) : nothing,
         partials_A_list,
         partials_b_list,
         rhs_list,
@@ -705,7 +705,69 @@ function _solve_direct_dual!(
     )
 end
 
+@noinline function _throw_dual_assignment_size(name::Symbol, expected, actual)
+    throw(DimensionMismatch("`cache.$name` must have size $expected, got $actual."))
+end
+
+@inline function _dual_u_sizes_compatible(u, target)
+    actual = size(u)
+    expected = size(target)
+    actual == expected && return true
+    if u isa AbstractVector && target isa AbstractMatrix
+        return size(target, 2) == 1 && length(u) == size(target, 1)
+    elseif u isa AbstractMatrix && target isa AbstractVector
+        return size(u, 2) == 1 && size(u, 1) == length(target)
+    end
+    return false
+end
+
+@inline _canonicalize_u_shape(u::AbstractVector, target::AbstractMatrix) = reshape(u, size(target))
+@inline _canonicalize_u_shape(u::AbstractMatrix, target::AbstractVector) = reshape(u, size(target))
+@inline _canonicalize_u_shape(u, target) = u
+
+@inline function _check_dual_target_size(::Val{name}, target, x) where {name}
+    if name === :u
+        _dual_u_sizes_compatible(x, target) ||
+            _throw_dual_assignment_size(name, size(target), size(x))
+    else
+        size(x) == size(target) ||
+            _throw_dual_assignment_size(name, size(target), size(x))
+    end
+    return nothing
+end
+
+@inline function _check_dual_assignment_size(
+        dc::DualLinearCache, ::Val{name}, x
+    ) where {name}
+    lc = getfield(dc, :linear_cache)
+    if lc isa DualLinearCache
+        _check_dual_assignment_size(lc, Val(name), x)
+    else
+        _check_dual_target_size(Val(name), getfield(lc, name), x)
+    end
+    partials = if name === :A
+        getfield(dc, :partials_A)
+    elseif name === :b
+        getfield(dc, :partials_b)
+    elseif name === :u
+        getfield(dc, :partials_u)
+    else
+        nothing
+    end
+    if partials !== nothing
+        _check_dual_target_size(Val(name), partials, x)
+    end
+    if name === :u
+        dual_u = getfield(dc, :dual_u)
+        if dual_u isa AbstractArray
+            _check_dual_target_size(Val(:u), dual_u, x)
+        end
+    end
+    return nothing
+end
+
 function setA!(dc::DualLinearCache, A)
+    _check_dual_assignment_size(dc, Val(:A), A)
     # Put the Dual-stripped versions in the LinearCache
     prop = nodual_value!(getproperty(dc.linear_cache, :A), A) # Update in-place
     setproperty!(dc.linear_cache, :A, prop) # Does additional invalidation logic etc.
@@ -726,6 +788,7 @@ function setA!(dc::DualLinearCache, A)
     return setfield!(dc, :A_partials_valid, false)
 end
 function setb!(dc::DualLinearCache, b)
+    _check_dual_assignment_size(dc, Val(:b), b)
     # Put the Dual-stripped versions in the LinearCache
     prop = nodual_value!(getproperty(dc.linear_cache, :b), b) # Update in-place
     setproperty!(dc.linear_cache, :b, prop) # Does additional invalidation logic etc.
@@ -740,9 +803,16 @@ function setb!(dc::DualLinearCache, b)
     return setfield!(dc, :b_partials_valid, false)
 end
 function setu!(dc::DualLinearCache{DT}, u) where {DT}
+    _check_dual_assignment_size(dc, Val(:u), u)
     # Put the Dual-stripped versions in the LinearCache
-    prop = nodual_value!(getproperty(dc.linear_cache, :u), u) # Update in-place
-    setproperty!(dc.linear_cache, :u, prop) # Does additional invalidation logic etc.
+    lc = getfield(dc, :linear_cache)
+    lc_u = getproperty(lc, :u)
+    prop = nodual_value!(lc_u, _canonicalize_u_shape(u, lc_u)) # Update in-place
+    setproperty!(lc, :u, prop) # Does additional invalidation logic etc.
+
+    dual_u_field = getfield(dc, :dual_u)
+    u_dual = _canonicalize_u_shape(u, dual_u_field)
+    pu = getfield(dc, :partials_u)
 
     if get_dual_type(u) === nothing
         # `u` is primal-only (e.g. the Vector{Float64} iterate handed in by
@@ -752,19 +822,22 @@ function setu!(dc::DualLinearCache{DT}, u) where {DT}
         # the field invariant is preserved without dropping derivatives — the
         # next solve! will rewrite the partials from the Dual A / b via
         # `linearsolve_dual_solution!`.
-        dual_u_field = getfield(dc, :dual_u)
         if dual_u_field isa AbstractArray
-            dual_u_field .= DT.(u)
+            dual_u_field .= DT.(u_dual)
         else
-            setfield!(dc, :dual_u, DT(u))
+            setfield!(dc, :dual_u, DT(u_dual))
         end
-        pu = getfield(dc, :partials_u)
         pu === nothing || fill!(pu, zero(eltype(pu)))
         return nothing
     end
 
-    setfield!(dc, :dual_u, u)
-    return partial_vals!(getfield(dc, :partials_u), u)
+    if dual_u_field isa AbstractArray && !(u_dual isa typeof(dual_u_field))
+        dual_u_field .= u_dual
+    else
+        setfield!(dc, :dual_u, u_dual)
+    end
+    pu === nothing || partial_vals!(pu, _canonicalize_u_shape(u, pu))
+    return nothing
 end
 
 function SciMLBase.reinit!(
@@ -775,6 +848,10 @@ function SciMLBase.reinit!(
         p = nothing,
         reuse_precs = false
     )
+    isnothing(A) || _check_dual_assignment_size(cache, Val(:A), A)
+    isnothing(b) || _check_dual_assignment_size(cache, Val(:b), b)
+    isnothing(u) || _check_dual_assignment_size(cache, Val(:u), u)
+
     if !isnothing(A)
         setA!(cache, A)
     end
@@ -801,7 +878,7 @@ function SciMLBase.reinit!(
     return nothing
 end
 
-function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
+@inline function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
     # If the property is A or b, also update it in the LinearCache
     if sym === :A
         setA!(dc, val)

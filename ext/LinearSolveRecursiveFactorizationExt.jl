@@ -135,15 +135,6 @@ const PREALLOCATED_RF32_LU = let
     (luinst, Vector{LinearAlgebra.BlasInt}(undef, 0))
 end
 
-function LinearSolve._init_u0(::ButterflyFactorization, prob_A, prob_b, A, b, u0)
-    if u0 !== nothing && u0 isa Array &&
-            !Base.mightalias(u0, prob_A) && !Base.mightalias(u0, prob_b) &&
-            !Base.mightalias(u0, A) && !Base.mightalias(u0, b)
-        return u0
-    end
-    return LinearSolve.__init_u0_from_Ab(A, b)
-end
-
 function LinearSolve.init_cacheval(
         alg::RF32MixedLUFactorization{P, T}, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},

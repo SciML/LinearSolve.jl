@@ -873,6 +873,87 @@ end
     end
 end
 
+@testset "sparse Symmetric/Hermitian default fallbacks (#1567)" begin
+    cholmod_or_chol = Base.USE_GPL_LIBS ?
+        LinearSolve.DefaultAlgorithmChoice.CHOLMODFactorization :
+        LinearSolve.DefaultAlgorithmChoice.CholeskyFactorization
+
+    # Real BLAS sparse Symmetric/Hermitian keep the Cholesky default.
+    R = sparse(Float64[4 1 0; 1 4 1; 0 1 4])
+    bR = ones(3)
+    @test LinearSolve.defaultalg(Symmetric(R), bR).alg === cholmod_or_chol
+    @test LinearSolve.defaultalg(Hermitian(R), bR).alg === cholmod_or_chol
+    solR = solve(LinearProblem(Symmetric(R), bR))
+    @test solR.retcode == ReturnCode.Success
+    @test norm(Symmetric(R) * solR.u - bR) / norm(bR) < 1.0e-12
+
+    # Dense Symmetric/Hermitian are unchanged (Bunch-Kaufman), including complex.
+    @test LinearSolve.defaultalg(Symmetric(Matrix(R)), bR).alg ===
+        LinearSolve.DefaultAlgorithmChoice.BunchKaufmanFactorization
+    Mc = ComplexF64[4 1im 0; 1im 4 1; 0 1 4]
+    bc = ones(ComplexF64, 3)
+    @test LinearSolve.defaultalg(Symmetric(Mc), bc).alg ===
+        LinearSolve.DefaultAlgorithmChoice.BunchKaufmanFactorization
+    sold = solve(LinearProblem(Symmetric(Mc), bc))
+    @test sold.retcode == ReturnCode.Success
+    @test norm(Symmetric(Mc) * sold.u - bc) / norm(bc) < 1.0e-12
+
+    # Complex sparse Symmetric is not Hermitian: CHOLMOD rejects it. Route to
+    # the unwrapped sparse LU default (PureKLU / KLU slot).
+    for T in (ComplexF32, ComplexF64)
+        C = sparse(T[4 1im 0; 1im 4 1; 0 1 4])
+        bC = ones(T, 3)
+        @test LinearSolve.defaultalg(Symmetric(C), bC).alg ===
+            LinearSolve.DefaultAlgorithmChoice.KLUFactorization
+        solC = solve(LinearProblem(Symmetric(C), bC))
+        @test solC.retcode == ReturnCode.Success
+        @test eltype(solC.u) === T
+        @test norm(Symmetric(C) * solC.u - bC) / norm(bC) < 1.0e-5
+
+        # Only one triangle stored: LU must materialize the wrapper, not the parent.
+        U = sparse(T[4 1im 0; 0 4 1; 0 0 4])
+        solU = solve(LinearProblem(Symmetric(U, :U), bC))
+        @test solU.retcode == ReturnCode.Success
+        @test norm(Symmetric(U, :U) * solU.u - bC) / norm(bC) < 1.0e-5
+    end
+
+    # Complex sparse Hermitian remains on the Cholesky/CHOLMOD route.
+    Hc = sparse(ComplexF64[4 -1im 0; 1im 4 1; 0 1 4])
+    bH = ones(ComplexF64, 3)
+    @test LinearSolve.defaultalg(Hermitian(Hc), bH).alg === cholmod_or_chol
+    solH = solve(LinearProblem(Hermitian(Hc), bH))
+    @test solH.retcode == ReturnCode.Success
+    @test norm(Hermitian(Hc) * solH.u - bH) / norm(bH) < 1.0e-12
+
+    # Non-BLAS sparse Symmetric/Hermitian (e.g. BigFloat) had no default route.
+    # The default solver still initializes the QR cache slot; that slot must not
+    # call SPQR on the wrapper (SPQR only supports Float64/ComplexF64 CSC).
+    B = sparse(BigFloat[4 1 0; 1 4 1; 0 1 4])
+    bB = ones(BigFloat, 3)
+    @test LinearSolve.defaultalg(Symmetric(B), bB).alg ===
+        LinearSolve.DefaultAlgorithmChoice.KLUFactorization
+    @test LinearSolve.defaultalg(Hermitian(B), bB).alg ===
+        LinearSolve.DefaultAlgorithmChoice.KLUFactorization
+    @test LinearSolve.defaultalg(B, bB).alg ===
+        LinearSolve.DefaultAlgorithmChoice.KLUFactorization
+    for W in (
+            Symmetric(B), Hermitian(B),
+            Symmetric(SparseMatrixCSC{BigFloat, Int32}(B)),
+            Hermitian(SparseMatrixCSC{BigFloat, Int32}(B)),
+        )
+        cacheB = init(LinearProblem(W, bB))
+        @test cacheB.cacheval.QRFactorization === nothing
+        solB = solve!(cacheB)
+        @test solB.retcode == ReturnCode.Success
+        @test eltype(solB.u) === BigFloat
+        @test norm(W * solB.u - bB) / norm(bB) < 1.0e-30
+    end
+    # Dense Symmetric is unchanged: Bunch-Kaufman for every eltype, including
+    # BigFloat (whether that factorization then succeeds is a BLAS limitation).
+    @test LinearSolve.defaultalg(Symmetric(Matrix(B)), bB).alg ===
+        LinearSolve.DefaultAlgorithmChoice.BunchKaufmanFactorization
+end
+
 @testset "QRFactorization on banded LinearAlgebra matrices (#1443)" begin
     b = [1.0, 2.0, 3.0]
     mats = (

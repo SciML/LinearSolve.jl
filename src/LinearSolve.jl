@@ -340,6 +340,11 @@ function _fast_sym_givens! end
 issparsematrixcsc(A) = false
 handle_sparsematrixcsc_lu(A) = lu(A)
 issparsematrix(A) = false
+# The matrix `LUFactorization` factorizes in place of `A` (see sparsearrays.jl)
+lu_operand(alg, A, b, u) = A
+# Whether `LUFactorization` leaves `A` unfactorized because UMFPACK would have to
+# factorize it but the system is empty (see sparsearrays.jl)
+_skips_empty_lu(alg, A, b, u) = false
 make_SparseMatrixCSC(A) = nothing
 makeempty_SparseMatrixCSC(A) = nothing
 

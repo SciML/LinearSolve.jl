@@ -334,6 +334,13 @@ end
 
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
+    if _skips_empty_lu(alg, A, cache.b, cache.u)
+        # The forward solve left no factor to reuse, and the solution is empty.
+        size(b, 1) == 0 || throw(
+            DimensionMismatch("A has size $(size(A)) and b has size $(size(b))")
+        )
+        return zeros(promote_type(eltype(A), eltype(b)), size(b)), ReturnCode.Success
+    end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached, ReturnCode.Success
 

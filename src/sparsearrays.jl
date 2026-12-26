@@ -221,6 +221,80 @@ end # @static if Base.USE_GPL_LIBS
 # UMFPACK-backed algorithms must be bounded by this, not by `BLASELTYPES`.
 const UMFPACKELTYPES = Union{Float64, ComplexF64}
 
+# `lu` on a sparse `Symmetric`/`Hermitian` wrapper runs LinearAlgebra's generic dense
+# LU on the sparse storage, which takes O(n³) time. `LUFactorization` factorizes the
+# `SparseMatrixCSC` with both triangles filled in instead, like any other sparse matrix
+# (UMFPACK, so only for the element and index types it supports).
+@static if Base.USE_GPL_LIBS
+    const UMFPACKHermOrSym = Union{
+        Hermitian{T, <:SparseMatrixCSC{T, <:Union{Int32, Int64}}},
+        Symmetric{T, <:SparseMatrixCSC{T, <:Union{Int32, Int64}}},
+    } where {T <: UMFPACKELTYPES}
+
+    # Whether `LUFactorization` takes the UMFPACK path for the wrapper `A`. It decides on
+    # types alone, so `init_cacheval` and `solve!` pick the same factorization type.
+    # UMFPACK always pivots and back-solves only with arrays of the factor's element
+    # type, so other pivot policies and right-hand side or output types keep the
+    # generic `lu` path.
+    _umfpack_wrapper_lu(alg, A, b, u) = false
+    function _umfpack_wrapper_lu(
+            alg::LUFactorization, A::UMFPACKHermOrSym{T},
+            b::StridedVecOrMat{T}, u::StridedVecOrMat{T}
+        ) where {T}
+        return LinearSolve._normalize_pivot(alg.pivot) isa LinearAlgebra.RowMaximum
+    end
+
+    function LinearSolve.lu_operand(alg::LUFactorization, A::UMFPACKHermOrSym, b, u)
+        return _umfpack_wrapper_lu(alg, A, b, u) ? SparseMatrixCSC(A) : A
+    end
+
+    # UMFPACK cannot factorize an empty matrix, and the empty solve needs no factor
+    function LinearSolve._skips_empty_lu(alg::LUFactorization, A::UMFPACKHermOrSym, b, u)
+        isempty(A) && _umfpack_wrapper_lu(alg, A, b, u) || return false
+        size(b, 1) == 0 && size(u) == size(b) || throw(
+            DimensionMismatch(
+                "A has size $(size(A)), b has size $(size(b)) and u has size $(size(u))"
+            )
+        )
+        return true
+    end
+    function LinearSolve._skips_empty_lu(alg::LUFactorization, A::MatrixOperator, b, u)
+        return LinearSolve._skips_empty_lu(alg, A.A, b, u)
+    end
+
+    function LinearSolve.init_cacheval(
+            alg::LUFactorization, A::UMFPACKHermOrSym, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        )
+        _umfpack_wrapper_lu(alg, A, b, u) ||
+            return ArrayInterface.lu_instance(convert(AbstractMatrix, A))
+        # only the types matter here, so there is no need to fill in the other triangle
+        return LinearSolve.init_cacheval(
+            alg, parent(A), b, u, Pl, Pr, maxiters, abstol, reltol, verbose, assumptions
+        )
+    end
+
+    # UMFPACK back-solves only between distinct unit-stride arrays (at least up to Julia
+    # 1.12, SparseArrays throws for an output that aliases the right-hand side), so stage
+    # only the buffers that need it. It also checks the row counts one column at a time,
+    # which misses a right-hand side without columns.
+    function LinearSolve._ldiv!(
+            x::StridedVecOrMat{T}, F::SparseArrays.UMFPACK.UmfpackLU{T},
+            b::StridedVecOrMat{T}
+        ) where {T <: UMFPACKELTYPES}
+        size(b, 1) == size(F, 1) && size(x, 1) == size(F, 2) || throw(
+            DimensionMismatch(
+                "A has size $(size(F)), b has size $(size(b)) and u has size $(size(x))"
+            )
+        )
+        out = stride(x, 1) == 1 ? x : similar(x)
+        rhs = stride(b, 1) == 1 && !Base.mightalias(out, b) ? b : copy(b)
+        ldiv!(out, F, rhs)
+        return out === x ? x : copyto!(x, out)
+    end
+end
+
 function LinearSolve.init_cacheval(
         alg::LUFactorization, A::AbstractSparseArray{<:Number, <:Integer}, b, u,
         Pl, Pr,

@@ -239,3 +239,18 @@ if Base.USE_GPL_LIBS
         @test size(LinearSolve.PREALLOCATED_UMFPACK) == (0, 0)
     end
 end
+
+@testset "BunchKaufmanFactorization accepts a dense Matrix" begin
+    A = [1.0 2.0 0.0; 2.0 -3.0 1.0; 0.0 1.0 1.0]
+    b = [1.0, 2.0, 3.0]
+    expected = Symmetric(A) \ b
+    sol = solve(LinearProblem(copy(A), copy(b)), BunchKaufmanFactorization())
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ expected
+    cache = init(LinearProblem(copy(A), copy(b)), BunchKaufmanFactorization())
+    @test solve!(cache).u ≈ expected
+    cache.b = 2 .* b
+    @test solve!(cache).u ≈ 2 .* expected
+    default_cache = init(LinearProblem(copy(A), copy(b)))
+    @test default_cache.cacheval.BunchKaufmanFactorization === nothing
+end

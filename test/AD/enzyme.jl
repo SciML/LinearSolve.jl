@@ -1,5 +1,5 @@
 using Enzyme, ForwardDiff
-using LinearSolve, LinearAlgebra, Test
+using LinearSolve, LinearAlgebra, SparseArrays, Test
 using FiniteDiff, RecursiveFactorization
 
 @testset "One-shot default solve reverse gradients" begin
@@ -696,4 +696,45 @@ end
     # sum(x) where (lambda * I) x = 1 is 100 / lambda, so the derivative is -100 / lambda^2.
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
+end
+
+@testset "Enzyme forward Krylov reports the unsupported algorithm" begin
+    A = [4.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 2.0]
+    b = [1.0, 2.0, 3.0]
+    cache = init(LinearProblem(A, b), KrylovJL_GMRES())
+    dcache = Enzyme.make_zero(cache)
+    err = try
+        Enzyme.autodiff(Forward, solve!, Duplicated(cache, dcache))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ErrorException
+    msg = sprint(showerror, err)
+    @test occursin("KrylovJL", msg)
+    @test occursin("not supported by Enzyme rules", msg)
+end
+
+@testset "Enzyme reverse default sparse SupernodalLU" begin
+    n = 1001
+    A = spdiagm(
+        -1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1),
+        5 => fill(0.5, n - 5)
+    )
+    b = ones(n)
+    @test LinearSolve.defaultalg(A, b).alg ===
+        LinearSolve.DefaultAlgorithmChoice.SupernodalLUFactorization
+    dA = Enzyme.make_zero(A)
+    db = zero(b)
+    Enzyme.autodiff(
+        Reverse, (A, b) -> sum(abs2, solve(LinearProblem(A, b)).u), Active,
+        Duplicated(A, dA), Duplicated(b, db)
+    )
+    x = A \ b
+    λ = A' \ (2 .* x)
+    dA_ref = -λ * x'
+    @test db ≈ λ rtol = 1.0e-8
+    @test nnz(dA) == nnz(A)
+    rows, cols, vals = findnz(dA)
+    @test vals ≈ [dA_ref[i, j] for (i, j) in zip(rows, cols)] rtol = 1.0e-8
 end

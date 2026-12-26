@@ -204,6 +204,9 @@ external_internal_accesses = (
     # Krylov / Mooncake / EnumX / PureKLU / MKL_jll / OpenBLAS_jll
     :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
     :symbol_map, :KLU_OK, :KLU_SINGULAR, :is_available,
+    # Core.kwcall is the keyword-call primitive Mooncake rules dispatch on.
+    # Mooncake.zero_tangent builds the kwargs reverse for those rules.
+    :kwcall, :zero_tangent,
     # Reactant has no public callback or non-wrapper registration API; these hooks
     # preserve the solve as one operation and let it traverse LinearSolution.
     Symbol("@reactant_overlay"), :Ops, :_parent_type, :julia_callback,

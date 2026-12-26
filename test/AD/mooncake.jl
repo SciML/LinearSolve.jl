@@ -532,7 +532,8 @@ end
     @test iszero(db2)
 end
 
-# These factorize into `cache.A`, which the rule replaces after the forward solve.
+# These factorize into `cache.A`, which the rule leaves in place while preserving a
+# pre-factorization copy for subsequent adjoint solves.
 @testset "Second solve! reuses factors held in cache.A ($(nameof(typeof(alg))))" for alg in (
         GenericLUFactorization(), QRFactorization(),
     )
@@ -610,4 +611,194 @@ end
         @test ∂[2].A == ones(2, 2) && ∂[2].b == [1.0, 2.0]
         @test all(==(CRC.NoTangent()), ∂[4:end])
     end
+end
+
+# `LinearProblem` keeps `A` and `b`. Krylov `init` keeps them too, as does
+# `alias_b = true`. A write to `b` after construction must move that entry's
+# cotangent onto the written value.
+@testset "Aliased b keeps its tangent across init and solve!" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    b_written = [7.0, -1.0]
+    u = A \ b_written
+    λ = A' \ ones(2)
+    dA_ref = -λ * u'
+    db_ref = [0.0, λ[2]]
+    dr_ref = λ[1]
+
+    function f_krylov(A, b, r)
+        cache = init(LinearProblem(A, b), KrylovJL_GMRES())
+        b[1] = r
+        return sum(solve!(cache).u)
+    end
+    rule = Mooncake.build_rrule(f_krylov, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_krylov, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u)
+    @test dA ≈ dA_ref
+    @test db ≈ db_ref
+    @test dr ≈ dr_ref
+
+    function f_lu_prob(A, b, r)
+        prob = LinearProblem(A, b)
+        b[1] = r
+        return sum(solve(prob, LUFactorization()).u)
+    end
+    rule = Mooncake.build_rrule(f_lu_prob, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_lu_prob, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u)
+    @test dA ≈ dA_ref
+    @test db ≈ db_ref
+    @test dr ≈ dr_ref
+
+    function f_lu_alias(A, b, r)
+        cache = init(
+            LinearProblem(A, b), LUFactorization();
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        b[1] = r
+        return sum(solve!(cache).u)
+    end
+    rule = Mooncake.build_rrule(f_lu_alias, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_lu_alias, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u)
+    @test dA ≈ dA_ref
+    @test db ≈ db_ref
+    @test dr ≈ dr_ref
+
+    # Default LU copies `b`, so a later write to the caller's vector is invisible
+    # to the solve and must not take a cotangent.
+    function f_lu_copy(A, b, r)
+        cache = init(LinearProblem(A, b), LUFactorization())
+        b[1] = r
+        return sum(solve!(cache).u)
+    end
+    u_copy = A \ b
+    λ_copy = A' \ ones(2)
+    rule = Mooncake.build_rrule(f_lu_copy, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, f_lu_copy, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u_copy)
+    @test dA ≈ -λ_copy * u_copy'
+    @test db ≈ λ_copy
+    @test dr ≈ 0.0
+end
+
+@testset "Reading cache.b after solve! sees later writes when b is aliased" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    u0 = A \ b
+    λ = A' \ ones(2)
+
+    function g(A, b, r)
+        cache = init(LinearProblem(A, b), KrylovJL_GMRES())
+        s = sum(solve!(cache).u)
+        b[1] = r
+        return s + sum(cache.b)
+    end
+    @test g(copy(A), copy(b), 7.0) ≈ sum(u0) + 6.0
+    rule = Mooncake.build_rrule(g, copy(A), copy(b), 7.0)
+    val, (_, dA, db, dr) = Mooncake.value_and_pullback!!(
+        rule, 1.0, g, copy(A), copy(b), 7.0
+    )
+    @test val ≈ sum(u0) + 6.0
+    @test dA ≈ -λ * u0'
+    # The solve uses `b` before the write, so `b[1]` keeps `λ[1]`. The write then
+    # makes `sum(cache.b)` depend on `r` and `b[2]`.
+    @test db ≈ [λ[1], λ[2] + 1]
+    @test dr ≈ 1.0
+end
+
+@testset "Reused cache with custom sensealg.linsolve preserves unfactored A" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b1 = [2.0, -1.0]
+    b2 = [1.0, 3.0]
+    u1 = A \ b1
+    u2 = A \ b2
+    λ = A' \ ones(2)
+    val_ref = sum(u1) + 2.0 * sum(u2)
+    dA_ref = -λ * (u1 + 2.0 .* u2)'
+    db1_ref = λ
+    db2_ref = 2.0 .* λ
+
+    fwd_cases = (
+        (LUFactorization(), LinearAliasSpecifier(alias_A = true), OperatorAssumptions(true)),
+        (GenericLUFactorization(), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (QRFactorization(), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (QRFactorization(ColumnNorm()), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (SVDFactorization(), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (
+            nothing, LinearAliasSpecifier(),
+            OperatorAssumptions(true; condition = LinearSolve.OperatorCondition.VeryIllConditioned),
+        ),
+        (
+            nothing, LinearAliasSpecifier(),
+            OperatorAssumptions(true; condition = LinearSolve.OperatorCondition.SuperIllConditioned),
+        ),
+    )
+
+    for (fwd_alg, alias, assumptions) in fwd_cases,
+            adj_alg in (KrylovJL_GMRES(), LUFactorization())
+
+        function loss(A, b1, b2)
+            cache = init(
+                LinearProblem(A, b1), fwd_alg;
+                alias, assumptions, sensealg = LinearSolveAdjoint(; linsolve = adj_alg)
+            )
+            s1 = sum(solve!(cache).u)
+            cache.b = b2
+            s2 = sum(solve!(cache).u)
+            return s1 + 2.0 * s2
+        end
+        gc = prepare_gradient_cache(loss, copy(A), copy(b1), copy(b2))
+        val, (_, dA, db1, db2) = Mooncake.value_and_gradient!!(gc, loss, copy(A), copy(b1), copy(b2))
+        @test val ≈ val_ref
+        @test dA ≈ dA_ref
+        @test db1 ≈ db1_ref
+        @test db2 ≈ db2_ref
+    end
+
+    function same_b(A, b)
+        cache = init(
+            LinearProblem(A, b), GenericLUFactorization();
+            sensealg = LinearSolveAdjoint(; linsolve = KrylovJL_GMRES())
+        )
+        s1 = sum(solve!(cache).u)
+        s2 = sum(solve!(cache).u)
+        return s1 + 2.0 * s2
+    end
+    gc = prepare_gradient_cache(same_b, copy(A), copy(b1))
+    val, (_, dA, db) = Mooncake.value_and_gradient!!(gc, same_b, copy(A), copy(b1))
+    @test val ≈ 3.0 * sum(u1)
+    @test dA ≈ -3.0 .* λ * u1'
+    @test db ≈ 3.0 .* λ
+end
+
+@testset "Reading prob.u0 after out-of-place LinearSolveFunction callback" begin
+    callback(A, b, u, p, fresh, Pl, Pr, work; kwargs...) = A \ b
+    function loss(prob)
+        cache = init(
+            prob, LinearSolveFunction(callback);
+            sensealg = LinearSolveAdjoint(; linsolve = LUFactorization())
+        )
+        return sum(solve!(cache).u) + sum(prob.u0)
+    end
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    u0 = [3.0, 5.0]
+    prob = LinearProblem(A, b; u0)
+    u = A \ b
+    λ = A' \ ones(2)
+    gc = prepare_gradient_cache(loss, prob)
+    val, (_, dprob) = Mooncake.value_and_gradient!!(gc, loss, prob)
+    @test val ≈ sum(u) + sum(u0)
+    @test dprob.fields.A ≈ -λ * u'
+    @test dprob.fields.b ≈ λ
+    @test dprob.fields.u0 ≈ [1.0, 1.0]
 end

@@ -8,7 +8,26 @@ using SciMLBase: SciMLBase, LinearProblem, LinearSolution, ReturnCode
 
 Reactant._parent_type(::Type{T}) where {T <: LinearSolution} = T
 
+const NATIVE_LU_SVD_SUPPORTED = Base.pkgversion(Reactant) >= v"0.2.323"
+
 algorithm_name(alg) = isnothing(alg) ? "the default algorithm" : nameof(typeof(alg))
+
+function _supports_native_lu_svd(prob, args, kwargs)
+    NATIVE_LU_SVD_SUPPORTED || return false
+    length(args) <= 1 && isempty(kwargs) && isempty(prob.kwargs) &&
+        prob.u0 === nothing && !isempty(prob.b) || return false
+    prob.A isa Reactant.TracedRArray{<:Any, 2} &&
+        prob.b isa Reactant.TracedRArray && ndims(prob.b) <= 2 || return false
+    T = eltype(prob.A)
+    T === eltype(prob.b) && T === promote_type(real(T), Float32) || return false
+    alg = isempty(args) ? nothing : first(args)
+    return alg === nothing ||
+        (
+        alg isa LUFactorization && size(prob.A, 1) == size(prob.A, 2) &&
+            alg.pivot isa LinearAlgebra.RowMaximum && !alg.residualsafety
+    ) ||
+        (alg isa SVDFactorization && !alg.full && alg.alg === nothing)
+end
 
 function solve_route(prob, inputs, args, kwargs)
     alg = isempty(args) ? nothing : first(args)
@@ -29,14 +48,7 @@ function solve_route(prob, inputs, args, kwargs)
             )
         )
     end
-    T = eltype(prob.A)
-    if length(args) <= 1 && isempty(kwargs) && isempty(prob.kwargs) &&
-            prob.u0 === nothing && prob.A isa Reactant.TracedRArray{<:Any, 2} &&
-            prob.b isa Reactant.TracedRArray && ndims(prob.b) <= 2 &&
-            T === eltype(prob.b) && T === promote_type(real(T), Float32) &&
-            (alg === nothing || alg isa Union{LUFactorization, SVDFactorization})
-        return :lu_svd
-    end
+    _supports_native_lu_svd(prob, args, kwargs) && return :lu_svd
     if !applicable(Reactant.Ops.julia_callback, identity, (), inputs...)
         throw(
             ArgumentError(
@@ -48,14 +60,45 @@ function solve_route(prob, inputs, args, kwargs)
     return :callback
 end
 
-function _native_lu_svd(A, b, alg)
-    if alg isa SVDFactorization || size(A, 1) != size(A, 2)
-        return LinearAlgebra.svd(A) \ b
-    end
+function _svd_solve(A, b)
+    F = LinearAlgebra.svd(A)
+    S = F.S
+    tol = eps(real(eltype(S))) * max(size(A)...) * maximum(S)
+    keep = S .> tol
+    safe_S = ifelse.(keep, S, one(eltype(S)))
+    invS = ifelse.(keep, inv.(safe_S), zero(eltype(S)))
+    return F.Vt' * (invS .* (F.U' * b))
+end
+
+function _zero_rhs(A, b)
+    return fill!(similar(b, (size(A, 2), Base.tail(size(b))...)), zero(eltype(b)))
+end
+
+function _square_solve(A, b, alg)
     F = LinearAlgebra.lu(A; check = false)
     ok = LinearAlgebra.issuccess(F)
-    fallback = alg isa LUFactorization ? zero.(b) : LinearAlgebra.svd(A) \ b
-    return ifelse.(ok, F \ b, fallback)
+    u_lu = F \ b
+    if alg isa LUFactorization
+        return ifelse.(ok, u_lu, _zero_rhs(A, b))
+    end
+    u = u_lu
+    Reactant.@trace track_numbers = false if !ok
+        u = _svd_solve(A, b)
+    end
+    return u
+end
+
+function _native_lu_svd(A, b, alg)
+    finite_A = all(isfinite, A)
+    u = _zero_rhs(A, b)
+    Reactant.@trace track_numbers = false if finite_A
+        if alg isa SVDFactorization || size(A, 1) != size(A, 2)
+            u = _svd_solve(A, b)
+        else
+            u = _square_solve(A, b, alg)
+        end
+    end
+    return u
 end
 
 function reactant_solve(prob::LinearProblem, args...; kwargs...)
@@ -77,6 +120,8 @@ function reactant_solve(prob::LinearProblem, args...; kwargs...)
         )
     elseif route === :lu_svd
         alg = isempty(args) ? nothing : first(args)
+        # `LinearAlgebra.lu`/`svd` are Reactant overlays (not `TracedRArray` methods), so
+        # invoking them from inside `@reactant_overlay` requires `call_with_reactant`.
         u = Reactant.call_with_reactant(_native_lu_svd, prob.A, prob.b, alg)
         resolved_alg = alg === nothing ?
             LinearSolve.defaultalg(prob.A, prob.b, OperatorAssumptions(size(prob.A, 1) == size(prob.A, 2))) :

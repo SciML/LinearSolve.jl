@@ -1,5 +1,5 @@
 using Enzyme: Enzyme, Const, Duplicated, Forward
-using LinearAlgebra: Diagonal, UnitLowerTriangular, UnitUpperTriangular
+using LinearAlgebra: Diagonal, NoPivot, UnitLowerTriangular, UnitUpperTriangular
 using LinearSolve
 using Reactant
 using Test
@@ -123,4 +123,69 @@ end
 @testset "unsupported callback representation" begin
     wrapped(A, b) = solve(LinearProblem(Diagonal(A), b), LUFactorization())
     @test_throws "Julia callback requires dense traced buffers" @jit wrapped(b_reactant, b_reactant)
+end
+
+@testset "native SVD matches LAPACK rank truncation" begin
+    A_rank = Diagonal(Float32[1, 1.5f0 * eps(Float32), 0]) |> Matrix
+    b_rank = Float32[0, 1, 1]
+    Ar = Reactant.to_rarray(A_rank)
+    br = Reactant.to_rarray(b_rank)
+    for alg in (nothing, SVDFactorization())
+        fn = alg === nothing ? solve_once : (A, b) -> solve(LinearProblem(A, b), alg).u
+        @test Array(@jit fn(Ar, br)) ≈ zeros(Float32, 3) atol = 1.0f-6
+    end
+end
+
+@testset "unsupported LU/SVD options and shapes stay on callback or error" begin
+    A_np = Reactant.to_rarray(Float32[0 1; 1 0])
+    b_np = Reactant.to_rarray(Float32[1, 2])
+    np_fn(A, b) = solve(LinearProblem(A, b), LUFactorization(; pivot = NoPivot())).u
+    @test occursin("reactant_julia_callback", repr(@code_hlo np_fn(A_np, b_np)))
+    @test Array(@jit np_fn(A_np, b_np)) == Float32[0, 0]
+
+    rs_fn(A, b) = solve(LinearProblem(A, b), LUFactorization(; residualsafety = true)).u
+    @test occursin("reactant_julia_callback", repr(@code_hlo rs_fn(A_reactant, b_reactant)))
+
+    A_empty = Reactant.to_rarray(Float32[4 1 0; 2 3 0; 0 0 1])
+    b_empty = Reactant.to_rarray(zeros(Float32, 3, 0))
+    for fn in (solve_once, (A, b) -> solve(LinearProblem(A, b), SVDFactorization()).u)
+        @test occursin("reactant_julia_callback", repr(@code_hlo fn(A_empty, b_empty)))
+        res = Array(@jit fn(A_empty, b_empty))
+        @test size(res) == (3, 0)
+    end
+
+    A_tall = Reactant.to_rarray(ones(Float32, 3, 2))
+    b_tall = Reactant.to_rarray(Float32[1, 2, 3])
+    rect_lu(A, b) = solve(LinearProblem(A, b), LUFactorization()).u
+    @test_throws Exception @jit rect_lu(A_tall, b_tall)
+end
+
+@testset "nonfinite input returns zero failure vector" begin
+    A_nf = Reactant.to_rarray(Float32[1 NaN; 2 3])
+    b_nf = Reactant.to_rarray(Float32[1, 2])
+    for alg in (nothing, LUFactorization(), SVDFactorization())
+        fn = alg === nothing ? solve_once : (A, b) -> solve(LinearProblem(A, b), alg).u
+        @test Array(@jit fn(A_nf, b_nf)) == Float32[0, 0]
+    end
+end
+
+@testset "default square solve lazily guards SVD fallback" begin
+    hlo = repr(@code_hlo optimize = false solve_once(A_reactant, b_reactant))
+    @test occursin("stablehlo.if", hlo)
+    @test !occursin("reactant_julia_callback", hlo)
+end
+
+@testset "forward derivative w.r.t. b for native LU/SVD" begin
+    db = Float32[1, 0]
+    dbr = Reactant.to_rarray(db)
+    for fn in (
+            solve_once,
+            (A, b) -> solve(LinearProblem(A, b), LUFactorization()).u,
+            (A, b) -> solve(LinearProblem(A, b), SVDFactorization()).u,
+        )
+        deriv(A, b, db) = only(
+            Enzyme.autodiff(Forward, fn, Duplicated, Const(A), Duplicated(b, db))
+        )
+        @test Array(@jit deriv(A_reactant, b_reactant, dbr)) ≈ A \ db
+    end
 end

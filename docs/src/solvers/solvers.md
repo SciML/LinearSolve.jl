@@ -249,12 +249,20 @@ differentiate in forward mode with respect to the right-hand side. The implicit
 unit diagonal makes the matrix nonsingular, so the full solution reports
 `ReturnCode.Success`.
 
-Dense LU and QR requests use the selected LinearSolve implementation through
-Reactant's Julia callback. The callback supports one device on CPU or CUDA and
-requires CUDA.jl on CUDA. The same version guidance applies to the callback's
-return value. With Reactant 0.2.309, the full `LinearSolution` reports
-`ReturnCode.Success` even when the inner solve fails. Differentiation through
-the callback is unsupported.
+With Reactant 0.2.323 or newer, default, `LUFactorization()`, and `SVDFactorization()`
+requests use native Reactant lowering for matching `Float32` or `Float64` dense traced
+arrays with a nonempty vector or matrix right-hand side, no initial guess, and default
+options (`RowMaximum` pivoting and `residualsafety = false` for square `LUFactorization`,
+`full = false` and `alg = nothing` for `SVDFactorization`). Forward-mode differentiation
+with respect to `b` is supported for native dense LU/SVD; differentiation with respect to
+`A` is not currently supported.
+
+QR requests, non-default options, empty right-hand sides, and older Reactant versions use
+the selected LinearSolve implementation through Reactant's Julia callback. The callback
+supports one device on CPU or CUDA and requires CUDA.jl on CUDA. The same version guidance
+applies to the callback's return value. With Reactant 0.2.309 or newer, the full
+`LinearSolution` reports `ReturnCode.Success` even when the inner solve fails.
+Differentiation through the callback is unsupported.
 
 #### Low-rank updates of a factorized matrix
 

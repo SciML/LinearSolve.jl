@@ -344,6 +344,22 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
         )
     elseif _default_adjoint_uses_forward_factors(alg)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
+    elseif alg isa DefaultLinearSolver && alg.alg in (
+            DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
+            DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
+        )
+        # The adjoint operand's default cache may not have the selected Krylov workspace.
+        invprob = LinearProblem(adjoint(A), b)
+        krylov = if alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES
+            KrylovJL_GMRES()
+        elseif alg.alg === DefaultAlgorithmChoice.KrylovJL_LSMR
+            KrylovJL_LSMR()
+        else
+            KrylovJL_CRAIGMR()
+        end
+        alias = LinearAliasSpecifier(alias_A = false, alias_b = false)
+        result = solve(invprob, krylov; cache.abstol, cache.reltol, cache.verbose, alias)
+        return result.u, result.retcode
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.
         invprob = LinearProblem(_adjoint_operand(alg, A), b)

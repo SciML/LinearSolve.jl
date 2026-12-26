@@ -261,7 +261,8 @@ function _adjoint_krylov_solution(
         maxiters = length(b), Pl = nothing, Pr = nothing
     )
     invprob = LinearProblem(adjoint(A), b)
-    return solve(invprob, alg; abstol, reltol, verbose, maxiters, Pl, Pr)
+    invcache = init(invprob, alg; abstol, reltol, verbose, maxiters, Pl, Pr)
+    return invcache isa LinearCache ? solve!(invcache, invcache.alg) : solve!(invcache)
 end
 
 _adjoint_krylov_solve(alg::AbstractKrylovSubspaceMethod, A, b; kwargs...) =
@@ -438,7 +439,9 @@ end
 function _strip_krylov_metric(alg)
     alg isa KrylovJL || return alg
     kept = pairs(
-        (; (k => v for (k, v) in pairs(alg.kwargs) if k ∉ (:sqd, :λ, :radius, :M, :N))...)
+        Base.structdiff(
+            NamedTuple(alg.kwargs), NamedTuple{(:sqd, :λ, :radius, :M, :N)}
+        )
     )
     return KrylovJL(
         alg.KrylovAlg, alg.gmres_restart, alg.window, alg.warm_start,
@@ -855,7 +858,7 @@ _default_adjoint_uses_forward_factors(::SciMLLinearSolveAlgorithm) = false
 function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
     return alg.alg ∉ (
         DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
-        DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
+        DefaultAlgorithmChoice.KrylovJL_CRAIGMR, DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0,
     )
 end
 
@@ -866,6 +869,13 @@ function _adjoint_operand(::SupernodalLUFactorization, A)
     return issparsematrixcsc(mat) ? copy(adjoint(mat)) : adjoint(A)
 end
 
+function _adjoint_operand(alg::DefaultLinearSolver, A)
+    if alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0 && issparsematrixcsc(A)
+        return copy(adjoint(A))
+    end
+    return adjoint(A)
+end
+
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1)
     alg = cache.alg
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
@@ -873,11 +883,19 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
 
     sol = if alg isa AbstractKrylovSubspaceMethod
         if A isa AbstractMatrix && !issquare(A) && _is_unweighted_pinv_krylov(alg, cache)
-            _adjoint_krylov_solution(
-                _unweighted_adjoint_krylov_alg(alg), A, b;
-                abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
-                maxiters = _adjoint_maxiters(cache, A, b)
-            )
+            if _is_leastsquares_krylov(alg)
+                _adjoint_krylov_solution(
+                    _strip_krylov_metric(alg), A, b;
+                    abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+                    maxiters = _adjoint_maxiters(cache, A, b)
+                )
+            else
+                _adjoint_krylov_solution(
+                    KrylovJL_LSMR(), A, b;
+                    abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+                    maxiters = _adjoint_maxiters(cache, A, b)
+                )
+            end
         else
             Pl, Pr = _adjoint_precs(alg, cache.sensealg, cache.Pl, cache.Pr)
             _adjoint_krylov_solution(

@@ -907,7 +907,7 @@ end
                 sa_sq_sp = LinearSolveAdjoint(
                     linsolve = KrylovJL_LSMR(axtol = 1.0e-14, btol = 1.0e-14, etol = 1.0e-14)
                 )
-                sq_opts = (; abstol = 1.0e-12, reltol = 1.0e-12, verbose = false)
+                sq_opts = (; abstol = 1.0e-14, reltol = 1.0e-14, verbose = false)
                 sq_loss(rhs, maxiters) = dot(
                     d_sq_sp,
                     solve(

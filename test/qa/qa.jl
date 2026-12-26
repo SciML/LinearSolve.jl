@@ -142,7 +142,8 @@ linearsolve_internal_accesses = (
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
     :__is_extension_loaded, :__nonstructural_zeros, Symbol("_add_nonsquare_pullback!"),
     :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve,
+    :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
     :_default_adjoint_uses_forward_factors,
@@ -179,6 +180,8 @@ external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
     :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    # Base.Broadcast
+    :broadcasted, :instantiate,
     # LinearAlgebra (+ .BLAS / .LAPACK)
     :AdjointFactorization, :BlasFloat, :BlasInt, :PivotingStrategy, :QRCompactWY,
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),

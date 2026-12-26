@@ -1411,6 +1411,10 @@ because a later solve on the same matrix can fall back to QR after this one used
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg)))[1]' \ dy
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.CHOLMODFactorization)
+            quote
+                cholmod_factor(getproperty(cache.cacheval, $(Meta.quot(alg))))' \ dy
+            end
         elseif alg == Symbol(DefaultAlgorithmChoice.GenericLUFactorization)
             quote
                 getproperty(cache.cacheval, $(Meta.quot(alg))).fact' \ dy
@@ -1435,7 +1439,6 @@ because a later solve on the same matrix can fall back to QR after this one used
                     DefaultAlgorithmChoice.LDLtFactorization,
                     DefaultAlgorithmChoice.SparspakFactorization,
                     DefaultAlgorithmChoice.BunchKaufmanFactorization,
-                    DefaultAlgorithmChoice.CHOLMODFactorization,
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
                     DefaultAlgorithmChoice.NormalCholeskyFactorization,

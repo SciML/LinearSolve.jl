@@ -700,7 +700,15 @@ function SciMLBase.init(prob::LinearProblem, alg::SciMLLinearSolveAlgorithm, arg
         buffer, repack, _ = SciMLStructures.canonicalize(
             SciMLStructures.Tunable(), prob.b
         )
-        flat = LinearProblem(prob.A, buffer; u0 = zero(buffer), p = prob.p)
+        # `u0` can be the flat vector the solve runs on, or a container like `b`.
+        u0 = if prob.u0 === nothing
+            zero(buffer)
+        elseif prob.u0 isa AbstractArray
+            prob.u0
+        else
+            first(SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.u0))
+        end
+        flat = LinearProblem(prob.A, buffer; u0, p = prob.p)
         return StructureLinearCache(
             __init(flat, alg, args...; kwargs...), prob.b,
             repack(zero(buffer)), repack

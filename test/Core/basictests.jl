@@ -1253,6 +1253,37 @@ end
             pd = Q * Q' + 20I
             @test solve(LinearProblem(Symmetric(pd), bind)).retcode == ReturnCode.Success
         end
+
+        @testset "Int32 indices" begin
+            rng = Random.MersenneTwister(1)
+            Q = sprand(rng, 30, 30, 0.1)
+            A = SparseMatrixCSC{Float64, Int32}(Q * Q' + 30I)
+            b = rand(rng, 30)
+            for W in (A, Symmetric(A), Hermitian(A))
+                sol = solve(LinearProblem(W, b), CHOLMODFactorization())
+                @test sol.retcode == ReturnCode.Success
+                @test A * sol.u ≈ b
+            end
+            sol = solve(LinearProblem(Symmetric(A), b))
+            @test sol.retcode == ReturnCode.Success
+            @test A * sol.u ≈ b
+
+            Ac = SparseMatrixCSC{ComplexF64, Int32}(Q * Q' + 30I + im * (Q - Q'))
+            sol = solve(LinearProblem(Hermitian(Ac), complex(b)), CHOLMODFactorization())
+            @test Ac * sol.u ≈ b
+
+            cache = init(LinearProblem(Symmetric(A), b), CHOLMODFactorization())
+            solve!(cache)
+            A2 = A + 5I
+            cache.A = Symmetric(A2)
+            @test A2 * solve!(cache).u ≈ b
+
+            # indefinite: `cholesky` fails and the `ldlt!` fallback solves it
+            Aind = SparseMatrixCSC{Float64, Int32}(sparse([2.0 1.0; 1.0 -3.0]))
+            sol = solve(LinearProblem(Symmetric(Aind), [1.0, 2.0]), CHOLMODFactorization())
+            @test sol.retcode == ReturnCode.Success
+            @test Aind * sol.u ≈ [1.0, 2.0]
+        end
     end
 
     @testset "Preconditioners" begin

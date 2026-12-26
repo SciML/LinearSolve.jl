@@ -388,3 +388,19 @@ end
         @test sol.u ≈ Matrix(Symmetric(A2)) \ b
     end
 end
+
+@testset "minimum norm preserves least-squares row weights" begin
+    for (A, b) in (
+            (Float32[1.0f20 1.0f20 0 0; 1 1 0 0], Float32[0, 2]),
+            ([1.0e200 1.0e200 0 0; 2.0e199 2.0e199 0 0], [0.0, 2.0e199]),
+            ([1.0e155 1.0e155 0 0; 1 1 0 0], [0.0, 2.0]),
+        )
+        sol = solve(LinearProblem(sparse(A), b), SupernodalQRFactorization(wide = :minnorm))
+        xref = pinv(A) * b
+        @test SciMLBase.successful_retcode(sol)
+        @test norm(A * sol.u - b) ≈ norm(A * xref - b)
+        if abs(A[2, 1] / A[1, 1]) > 0.1
+            @test sol.u ≈ xref
+        end
+    end
+end

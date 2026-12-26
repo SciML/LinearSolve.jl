@@ -299,7 +299,14 @@ function _build_minnorm_aux!(F::SupernodalQRFactor)
         return F
     end
     R = _extract_R(F)
-    F.aux = snqr(sparse(R[live, :]'); wide = :basic)
+    M = sparse(R[live, :]')
+    smax = maximum(j -> F.colscale[j], F.sym.qf)
+    rows = rowvals(M)
+    vals = nonzeros(M)
+    @inbounds for p in eachindex(vals)
+        vals[p] *= F.colscale[F.sym.qf[rows[p]]] / smax
+    end
+    F.aux = snqr(M; wide = :basic)
     return F
 end
 
@@ -360,9 +367,16 @@ function _solve_block!(X::AbstractVecOrMat, F::SupernodalQRFactor{Tv}, B::Abstra
     W = _bview(ws.W, B)
     C = _bview(ws.C, B)
     if sym.transposed
-        @inbounds for c in 1:k, i in eachindex(qf)
-            j = qf[i]
-            C[i, c] = _scaled_rhs(B[j, c], F.colscale[j])
+        if F.aux === nothing
+            @inbounds for c in 1:k, i in eachindex(qf)
+                j = qf[i]
+                C[i, c] = _scaled_rhs(B[j, c], F.colscale[j])
+            end
+        else
+            smax = maximum(j -> F.colscale[j], qf)
+            @inbounds for c in 1:k, i in eachindex(qf)
+                C[i, c] = _scaled_rhs(B[qf[i], c], smax)
+            end
         end
         sb = _safe_rhs_scale(C)
         if !isone(sb)

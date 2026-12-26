@@ -697,3 +697,80 @@ end
     @test Enzyme.gradient(Enzyme.Reverse, via_sol, 0.3)[1] ≈ -100 / 0.3^2 rtol = 1.0e-6
     @test_throws ErrorException Enzyme.gradient(Enzyme.Reverse, via_cache, 0.3)
 end
+
+@testset "Enzyme reverse through the default solve for structured A (#1550)" begin
+    default_loss(A, b) = sum(abs2, solve(LinearProblem(A, b)).u)
+    bk_loss(A, b) = sum(abs2, solve(LinearProblem(A, b), BunchKaufmanFactorization()).u)
+    cache_loss(cache) = sum(abs2, solve!(cache).u)
+
+    A0 = [4 0.1 0.2; 0.3 5 0.4; 0.5 0.6 6]
+    A1 = [0.5 1.0 0.3; 0.2 -0.7 0.9; 0.8 0.4 0.6]
+    b0 = [1.0, 2.0, 3.0]
+    b1 = [2.0, -1.0, 1.0]
+
+    # Each case pairs a wrapper with the map from the dense gradient `G` to the gradient
+    # of the wrapper's free parent entries.
+    free_symmetric(G, part) = part(G + transpose(G)) - Diagonal(diag(G))
+    cases = (
+        (A -> Symmetric(A, :U), G -> free_symmetric(G, triu)),
+        (A -> Symmetric(A, :L), G -> free_symmetric(G, tril)),
+        (UpperTriangular, triu),
+        (LowerTriangular, tril),
+        (UnitUpperTriangular, G -> triu(G, 1)),
+        (UnitLowerTriangular, G -> tril(G, -1)),
+        (Diagonal, diag),
+    )
+    free_entries(dA::Diagonal) = dA.diag
+    free_entries(dA) = parent(dA)
+
+    @testset "$T $(nameof(typeof(wrapper(A0))))" for T in (Float64, ComplexF64),
+            (wrapper, free_gradient) in cases
+
+        M = T <: Complex ? complex.(A0, A1) : copy(A0)
+        b = T <: Complex ? complex.(b0, b1) : copy(b0)
+        x = Matrix(wrapper(M)) \ b
+        λ = Matrix(wrapper(M))' \ 2x
+        G = -λ * x'
+        symmetric = wrapper(M) isa Symmetric
+
+        for alg in (symmetric ? (nothing, BunchKaufmanFactorization()) : (nothing,))
+            cache = init(LinearProblem(wrapper(copy(M)), copy(b)), alg)
+            dcache = deepcopy(cache)
+            foreach(x -> fill!(x, 0), (free_entries(dcache.A), dcache.b, dcache.u))
+            Enzyme.autodiff(Reverse, cache_loss, Active, Duplicated(cache, dcache))
+            @test dcache.b ≈ λ
+            @test free_entries(dcache.A) ≈ free_gradient(G)
+        end
+
+        # On Julia 1.10 the default `init` of a complex problem infers a `Union`, which
+        # Enzyme cannot compile, for a plain `Matrix` too.
+        (VERSION >= v"1.11" || T <: Real) || continue
+        for loss in (symmetric ? (default_loss, bk_loss) : (default_loss,))
+            A = wrapper(copy(M))
+            dA = Enzyme.make_zero(A)
+            db = zero(b)
+            Enzyme.autodiff(Reverse, loss, Active, Duplicated(A, dA), Duplicated(copy(b), db))
+            @test db ≈ λ
+            @test free_entries(dA) ≈ free_gradient(G)
+        end
+    end
+end
+
+@testset "shadow accumulation skips unstored entries (#1488)" begin
+    ext = Base.get_extension(LinearSolve, :LinearSolveEnzymeExt)
+    full = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
+    cases = (
+        (A -> Symmetric(A, :U), triu(full)),
+        (A -> Symmetric(A, :L), tril(full)),
+        (UpperTriangular, triu(full)),
+        (LowerTriangular, tril(full)),
+        (UnitUpperTriangular, triu(full, 1)),
+        (UnitLowerTriangular, tril(full, -1)),
+    )
+    for (wrapper, stored) in cases
+        src = wrapper(ifelse.(iszero.(stored), NaN, full))
+        dst = wrapper(zeros(3, 3))
+        ext._safe_add!(dst, src)
+        @test parent(dst) == stored
+    end
+end

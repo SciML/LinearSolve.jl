@@ -644,6 +644,29 @@ end
         @test !cache.isfresh  # Cache should still not be fresh
     end
 
+    @testset "DiagonalFactorization $T" for T in (Float32, Float64, ComplexF64)
+        for k in (1, 3, 37)
+            D, b = Diagonal(rand(T, k) .+ T(1)), rand(T, k)
+            cache = init(LinearProblem(D, b), DiagonalFactorization())
+            @test solve!(cache).u == D.diag .\ b
+            cache.b = rand(T, k - 1)
+            @test_throws BoundsError solve!(cache)
+        end
+        @static if VERSION >= v"1.11"
+            if T <: Real
+                # u shifted one element ahead of b in the same memory: solved in index order
+                mem = Memory{T}(rand(T, 38) .+ T(1))
+                u = Base.wrap(Array, memoryref(mem, 2), 37)
+                b = Base.wrap(Array, memoryref(mem, 1), 37)
+                d = rand(T, 37) .+ T(1)
+                expected = accumulate((x, di) -> di \ x, d; init = mem[1])
+                cache = init(LinearProblem(Diagonal(d), rand(T, 37)), DiagonalFactorization())
+                cache.u, cache.b = u, b
+                @test solve!(cache).u == expected
+            end
+        end
+    end
+
     @testset "Tridiagonal cache not mutated (issue #825)" begin
         # Test that solving with Tridiagonal does not mutate cache.A
         # See https://github.com/SciML/LinearSolve.jl/issues/825

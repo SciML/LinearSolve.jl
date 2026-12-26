@@ -2686,7 +2686,17 @@ function SciMLBase.solve!(
         kwargs...
     )
     A = convert(AbstractMatrix, cache.A)
-    if cache.u isa Vector && cache.b isa Vector
+    u, b = cache.u, cache.b
+    # only all-real solves take the unchecked loop: complex ones are slower in it at some sizes
+    if A isa Diagonal{<:Real} && u isa Vector{<:Real} && b isa Vector{<:Real}
+        d = A.diag
+        checkbounds(b, eachindex(u))
+        checkbounds(d, eachindex(u))
+        # no `ivdep`: `u` may share memory with `b` or `d`
+        @inbounds @simd for i in eachindex(u)
+            u[i] = d[i] \ b[i]
+        end
+    elseif u isa Vector && b isa Vector
         @simd ivdep for i in eachindex(cache.u)
             cache.u[i] = A.diag[i] \ cache.b[i]
         end

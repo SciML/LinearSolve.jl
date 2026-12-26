@@ -2620,9 +2620,10 @@ end
     NormalBunchKaufmanFactorization(; rook = false)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Bunch-Kaufman factorization of `Symmetric(A' * A)`. Can be much faster than LU
-factorization, but squares the condition number of `A` and thus should only be
-applied to well-conditioned matrices.
+Bunch-Kaufman factorization of `Hermitian(A' * A)` if the normal matrix is a complex `Matrix`
+or sparse CSC matrix, and of `Symmetric(A' * A)` otherwise. Can be much faster than LU
+factorization, but squares the condition number of `A` and thus should only be applied to
+well-conditioned matrices.
 
 ## Keyword Arguments
 
@@ -2644,7 +2645,16 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.bunchkaufman_instance(convert(AbstractMatrix, A))
+    A_ = convert(AbstractMatrix, A)
+    # `bunchkaufman_instance` factorizes a non-square view or adjoint itself, and on Julia 1.10 LAPACK
+    # rejects its empty complex matrix unless it is wrapped in `Symmetric`
+    if A_ isa Union{
+            Matrix{<:BLASELTYPES}, SubArray{<:BLASELTYPES, 2, <:Matrix},
+            Adjoint{<:BLASELTYPES, <:Matrix}, Transpose{<:BLASELTYPES, <:Matrix},
+        }
+        return bunchkaufman(Symmetric(similar(A_, 0, 0)); check = false)
+    end
+    return ArrayInterface.bunchkaufman_instance(A_)
 end
 
 function SciMLBase.solve!(
@@ -2654,7 +2664,11 @@ function SciMLBase.solve!(
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
-        fact = bunchkaufman(Symmetric((A)' * A), alg.rook)
+        AᴴA = (A)' * A
+        # Array backends overload the `Symmetric` method and set up the cache for its factor,
+        # so only a complex `Matrix` or sparse CSC normal matrix is passed as `Hermitian`
+        hermitian = eltype(AᴴA) <: Complex && (AᴴA isa Matrix || issparsematrixcsc(AᴴA))
+        fact = bunchkaufman(hermitian ? Hermitian(AᴴA) : Symmetric(AᴴA), alg.rook)
         cache.cacheval = fact
         cache.isfresh = false
     end

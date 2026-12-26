@@ -87,6 +87,112 @@ solve(
     )
 ).u;
 
+# The normal matrix of a complex `A` is Hermitian, not symmetric
+@testset "NormalBunchKaufmanFactorization $T $(m)x$n, rook = $rook" for T in (ComplexF64, ComplexF32),
+        (m, n) in ((8, 8), (16, 4)), rook in (false, true)
+
+    rng = MersenneTwister(123)
+    A1 = rand(rng, T, m, n) + Matrix{T}(n * I, m, n)
+    A2 = rand(rng, T, m, n) + Matrix{T}(n * I, m, n)
+    b = rand(rng, T, m)
+    cache = init(LinearProblem(copy(A1), copy(b)), NormalBunchKaufmanFactorization(; rook))
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ A1 \ b
+    cache.A = copy(A2)
+    @test solve!(cache).u ≈ A2 \ b
+
+    # Julia 1.10 has no sparse `bunchkaufman`
+    if VERSION >= v"1.11"
+        sparse_cache = init(
+            LinearProblem(sparse(A1), copy(b)), NormalBunchKaufmanFactorization(; rook)
+        )
+        @test solve!(sparse_cache).u ≈ A1 \ b
+        sparse_cache.A = sparse(A2)
+        @test solve!(sparse_cache).u ≈ A2 \ b
+    end
+end
+
+@testset "NormalBunchKaufmanFactorization view $T" for T in (Float64, ComplexF64, ComplexF32)
+    rng = MersenneTwister(123)
+    A1 = rand(rng, T, 16, 4) + Matrix{T}(4I, 16, 4)
+    A2 = rand(rng, T, 16, 4) + Matrix{T}(4I, 16, 4)
+    b = rand(rng, T, 16)
+    cache = init(LinearProblem(view(A1, :, :), b), NormalBunchKaufmanFactorization())
+    @test solve!(cache).u ≈ A1 \ b
+    cache.A = view(A2, :, :)
+    @test solve!(cache).u ≈ A2 \ b
+end
+
+# An array backend's normal matrix is passed to `bunchkaufman` as `Symmetric`, the method
+# that backends overload, without indexing individual entries
+struct BackendMatrix{T} <: AbstractMatrix{T}
+    data::Matrix{T}
+end
+Base.size(A::BackendMatrix) = size(A.data)
+Base.getindex(::BackendMatrix, ::Int, ::Int) = error("scalar indexing is disabled")
+Base.setindex!(A::BackendMatrix, v, i::Int, j::Int) = setindex!(A.data, v, i, j)
+function Base.similar(::BackendMatrix, ::Type{T}, dims::Dims{2}) where {T}
+    return BackendMatrix(Matrix{T}(undef, dims))
+end
+function Base.:*(L::Adjoint{T, BackendMatrix{T}}, R::BackendMatrix{T}) where {T}
+    return BackendMatrix(parent(L).data' * R.data)
+end
+function Base.:*(L::Adjoint{T, BackendMatrix{T}}, b::Vector{T}) where {T}
+    return parent(L).data' * b
+end
+function LinearAlgebra.bunchkaufman(A::BackendMatrix, rook::Bool = false; check::Bool = true)
+    return bunchkaufman(A.data, rook; check)
+end
+function LinearAlgebra.bunchkaufman(
+        A::Symmetric{T, BackendMatrix{T}}, rook::Bool = false; check::Bool = true
+    ) where {T}
+    return bunchkaufman(Symmetric(parent(A).data, Symbol(A.uplo)), rook; check)
+end
+
+# The common phase of the complex `A` cancels in the normal matrix, which is then real
+@testset "NormalBunchKaufmanFactorization array backend $T, rook = $rook" for (T, phase) in (
+            (Float64, 1.0), (ComplexF64, 1.0 + 1.0im),
+        ), rook in (false, true)
+
+    A = BackendMatrix(phase * [4.0 1.0; 1.0 3.0])
+    cache = init(LinearProblem(A, phase * [2.0, -5.0]), NormalBunchKaufmanFactorization(; rook))
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ [1.0, -2.0]
+    @test cache.cacheval.rook == rook
+end
+
+# A non-real normal matrix on a backend gets the same `Symmetric` call, and the factor still
+# fits the cache
+@testset "NormalBunchKaufmanFactorization array backend non-symmetric normal matrix" begin
+    data = ComplexF64[4 im; im 3]
+    b = ComplexF64[2, -5]
+    cache = init(
+        LinearProblem(BackendMatrix((1.0 + 1.0im) * [4.0 1.0; 1.0 3.0]), b),
+        NormalBunchKaufmanFactorization()
+    )
+    solve!(cache)
+    cache.A = BackendMatrix(data)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    # Complex backends get Symmetric, as on main, so the normal matrix is treated as symmetric
+    @test_broken sol.u ≈ data \ b
+end
+
+@testset "NormalBunchKaufmanFactorization $wrapper $T" for wrapper in (adjoint, transpose),
+        T in (Float64, ComplexF64, ComplexF32)
+
+    rng = MersenneTwister(123)
+    A1 = rand(rng, T, 4, 16) + Matrix{T}(4I, 4, 16)
+    A2 = rand(rng, T, 4, 16) + Matrix{T}(4I, 4, 16)
+    b = rand(rng, T, 16)
+    cache = init(LinearProblem(wrapper(A1), b), NormalBunchKaufmanFactorization())
+    @test solve!(cache).u ≈ Matrix(wrapper(A1)) \ b
+    cache.A = wrapper(A2)
+    @test solve!(cache).u ≈ Matrix(wrapper(A2)) \ b
+end
+
 # Underdetermined
 m, n = 2, 3
 

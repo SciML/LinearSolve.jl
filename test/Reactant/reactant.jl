@@ -1,5 +1,6 @@
 using Enzyme: Enzyme, Const, Duplicated, Forward
-using LinearAlgebra: Diagonal, NoPivot, UnitLowerTriangular, UnitUpperTriangular
+using LinearAlgebra: Diagonal, NoPivot, UnitLowerTriangular, UnitUpperTriangular,
+    issuccess, lu, norm
 using LinearSolve
 using Reactant
 using Test
@@ -125,14 +126,43 @@ end
     @test_throws "Julia callback requires dense traced buffers" @jit wrapped(b_reactant, b_reactant)
 end
 
-@testset "native SVD matches LAPACK rank truncation" begin
-    A_rank = Diagonal(Float32[1, 1.5f0 * eps(Float32), 0]) |> Matrix
-    b_rank = Float32[0, 1, 1]
-    Ar = Reactant.to_rarray(A_rank)
-    br = Reactant.to_rarray(b_rank)
+@testset "native SVD matches host LinearAlgebra.SVD rank cutoff" begin
+    A_ill = Matrix(Diagonal(Float32[1, 2.0f0 * eps(Float32), 0.5f0]))
+    b_ill = Float32[0, 1, 0]
+    B_ill = hcat(b_ill, 2.0f0 .* b_ill)
+    A_ill_r = Reactant.to_rarray(A_ill)
+    b_ill_r = Reactant.to_rarray(b_ill)
+    B_ill_r = Reactant.to_rarray(B_ill)
+    host_ill = solve(LinearProblem(A_ill, b_ill), SVDFactorization()).u
+    host_ill_B = solve(LinearProblem(A_ill, B_ill), SVDFactorization()).u
     for alg in (nothing, SVDFactorization())
         fn = alg === nothing ? solve_once : (A, b) -> solve(LinearProblem(A, b), alg).u
-        @test Array(@jit fn(Ar, br)) ≈ zeros(Float32, 3) atol = 1.0f-6
+        u = Array(@jit fn(A_ill_r, b_ill_r))
+        @test u ≈ host_ill
+        @test norm(A_ill * u - b_ill) < 1.0f-5
+        U = Array(@jit fn(A_ill_r, B_ill_r))
+        @test U ≈ host_ill_B
+        @test norm(A_ill * U - B_ill) < 1.0f-5
+    end
+
+    A_sub = Matrix(Diagonal(Float32[1, 0.5f0 * eps(Float32), 0.5f0]))
+    b_sub = Float32[0, 1, 0]
+    A_sub_r = Reactant.to_rarray(A_sub)
+    b_sub_r = Reactant.to_rarray(b_sub)
+    svd_fn(A, b) = solve(LinearProblem(A, b), SVDFactorization()).u
+    @test Array(@jit svd_fn(A_sub_r, b_sub_r)) ≈ zeros(Float32, 3) atol = 1.0f-6
+    @test Array(@jit solve_once(A_sub_r, b_sub_r)) ≈ solve(LinearProblem(A_sub, b_sub)).u
+
+    A_ill64 = Matrix(Diagonal(Float64[1, 2 * eps(Float64), 0.5]))
+    b_ill64 = Float64[0, 1, 0]
+    A_ill64_r = Reactant.to_rarray(A_ill64)
+    b_ill64_r = Reactant.to_rarray(b_ill64)
+    host_ill64 = solve(LinearProblem(A_ill64, b_ill64), SVDFactorization()).u
+    for alg in (nothing, SVDFactorization())
+        fn = alg === nothing ? solve_once : (A, b) -> solve(LinearProblem(A, b), alg).u
+        u64 = Array(@jit fn(A_ill64_r, b_ill64_r))
+        @test u64 ≈ host_ill64
+        @test norm(A_ill64 * u64 - b_ill64) < 1.0e-12
     end
 end
 
@@ -219,5 +249,19 @@ end
         @test norm(A_exact * u_lu - b_tiny) < 1.0f-4
     else
         @test u_lu == zeros(Float32, 3)
+    end
+
+    for scale in (1.0f-20, 1.0f20)
+        A_sc_r = Reactant.to_rarray(scale .* A_tiny)
+        b_sc_r = Reactant.to_rarray(scale .* b_tiny)
+        B_sc_r = Reactant.to_rarray(scale .* B_tiny)
+        for fn in (solve_once, lu_fn)
+            u_sc = Array(@jit fn(A_sc_r, b_sc_r))
+            @test all(isfinite, u_sc)
+            @test maximum(abs, A_tiny * u_sc - b_tiny) < 1.0f-4
+            U_sc = Array(@jit fn(A_sc_r, B_sc_r))
+            @test all(isfinite, U_sc)
+            @test maximum(abs, A_tiny * U_sc - B_tiny) < 1.0f-4
+        end
     end
 end

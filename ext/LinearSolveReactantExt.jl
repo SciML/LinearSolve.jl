@@ -63,7 +63,7 @@ end
 function _svd_solve(A, b)
     F = LinearAlgebra.svd(A)
     S = F.S
-    tol = eps(real(eltype(S))) * max(size(A)...) * maximum(S)
+    tol = eps(real(eltype(S))) * maximum(S)
     keep = S .> tol
     safe_S = ifelse.(keep, S, one(eltype(S)))
     invS = ifelse.(keep, inv.(safe_S), zero(eltype(S)))
@@ -77,16 +77,20 @@ end
 function _lu_backward_ok(A, b, u)
     T = real(eltype(b))
     tol = T(64) * T(max(size(A)...)) * eps(T)
-    r = A * u - b
-    normA = sqrt(sum(abs2, A))
+    normA = maximum(abs, A)
+    safe_normA = ifelse(iszero(normA), one(T), normA)
+    A_scaled = A ./ safe_normA
+    b_scaled = b ./ safe_normA
     if ndims(b) == 1
-        scale = normA * sqrt(sum(abs2, u)) + sqrt(sum(abs2, b))
-        return all(isfinite, u) & (sum(abs2, r) <= (tol * scale)^2)
+        scale = max(maximum(abs, u), maximum(abs, b_scaled))
+        safe_scale = ifelse(iszero(scale), one(T), scale)
+        r_scaled = A_scaled * (u ./ safe_scale) .- b_scaled ./ safe_scale
+        return all(isfinite, u) & (maximum(abs, r_scaled) <= tol)
     else
-        norm_u = sqrt.(sum(abs2, u; dims = 1))
-        norm_b = sqrt.(sum(abs2, b; dims = 1))
-        scale = normA .* norm_u .+ norm_b
-        return all(isfinite, u) & all(sum(abs2, r; dims = 1) .<= (tol .* scale) .^ 2)
+        scale = max.(maximum(abs, u; dims = 1), maximum(abs, b_scaled; dims = 1))
+        safe_scale = ifelse.(iszero.(scale), one(T), scale)
+        r_scaled = A_scaled * (u ./ safe_scale) .- b_scaled ./ safe_scale
+        return all(isfinite, u) & all(maximum(abs, r_scaled; dims = 1) .<= tol)
     end
 end
 
@@ -144,6 +148,9 @@ function reactant_solve(prob::LinearProblem, args...; kwargs...)
         alg = isempty(args) ? nothing : first(args)
         # `LinearAlgebra.lu`/`svd` are Reactant overlays (not `TracedRArray` methods), so
         # invoking them from inside `@reactant_overlay` requires `call_with_reactant`.
+        # Maintainer-approved (2026-12-26) use of unexported `Reactant.TracedRArray` and
+        # `Reactant.call_with_reactant`, gated on `NATIVE_LU_SVD_SUPPORTED` (`Reactant >= 0.2.323`),
+        # so dense solves lower natively without `julia_callback` for GPU/AD/batching.
         u = Reactant.call_with_reactant(_native_lu_svd, prob.A, prob.b, alg)
         resolved_alg = alg === nothing ?
             LinearSolve.defaultalg(prob.A, prob.b, OperatorAssumptions(size(prob.A, 1) == size(prob.A, 2))) :

@@ -798,7 +798,7 @@ end
     gc = prepare_gradient_cache(loss, prob)
     val, (_, dprob) = Mooncake.value_and_gradient!!(gc, loss, prob)
     @test val ≈ sum(u) + sum(u0)
-    @test dprob.A ≈ -λ * u'
-    @test dprob.b ≈ λ
-    @test dprob.u0 ≈ [1.0, 1.0]
+    @test dprob.fields.A ≈ -λ * u'
+    @test dprob.fields.b ≈ λ
+    @test dprob.fields.u0 ≈ [1.0, 1.0]
 end

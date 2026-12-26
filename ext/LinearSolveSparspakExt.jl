@@ -55,16 +55,13 @@ function SciMLBase.solve!(
     A = cache.A
     if cache.isfresh
         cached = LinearSolve.@get_cacheval(cache, :SparspakFactorization)
-        # When the DefaultLinearSolver applies per-solve dropzeros, the reduced
-        # matrix handed to us may have a different sparsity structure (nnz) than
-        # what the cached symbolic factorization was built for. In that case
-        # sparspaklu! (which reuses the symbolic ordering) would produce an invalid
-        # factorization, causing wrong linear-solve results and stalled nonlinear
-        # iterations. Detect this via the `structure_changed` flag on the
-        # SparseReduction state and fall back to a full sparspaklu in that case.
+        # When the DefaultLinearSolver's sparse reduction changes the operand
+        # pattern (activation, union growth, per-solve dropzeros, or deactivation),
+        # `sparspaklu!` would reuse a stale symbolic ordering. Fall back to a full
+        # `sparspaklu` whenever `structure_changed` is set.
         skip_symbolic_reuse = if cache.cacheval isa LinearSolve.DefaultLinearSolverInit
             red = cache.cacheval.sparse_reduction
-            red !== nothing && !red.cache_union && red.active && red.structure_changed
+            red !== nothing && red.structure_changed
         else
             false
         end

@@ -1244,6 +1244,13 @@ function LinearSolve._custom_adjoint_factorization_solve(
     return adjoint(factorization) \ b
 end
 
+function LinearSolve._basic_qr_active_cols(
+        ::SparseColumnPivotedQRFactorization,
+        F::SCPQR.SparseColumnPivotedQRFactorization
+    )
+    return F.q_eff[1:LinearAlgebra.rank(F)]
+end
+
 # SparseColumnPivotedQR's ldiv! only accepts vector right-hand sides; batched
 # (matrix) right-hand sides solve column-by-column against the one factorization.
 function LinearSolve._ldiv!(
@@ -1476,7 +1483,30 @@ end
         λ[F.prow, :] = v
         return λ
     end
+
+    _is_basic_qr(::SparseArrays.SPQR.QRSparse) = true
+    _cached_factorization_adjoint_solve(F::SparseArrays.SPQR.QRSparse, b) =
+        _spqr_adjoint_solve(F, b)
+    function _basic_qr_active_cols(::QRFactorization, F::SparseArrays.SPQR.QRSparse)
+        rnk = LinearAlgebra.rank(F)
+        return isempty(F.pcol) ? collect(1:rnk) : F.pcol[1:rnk]
+    end
 end # @static if Base.USE_GPL_LIBS
+
+function LinearSolve._outer_add!(
+        dA::SparseArrays.SparseMatrixCSC, u::AbstractVector, v::AbstractVector
+    )
+    rows = SparseArrays.rowvals(dA)
+    vals = SparseArrays.nonzeros(dA)
+    colptr = SparseArrays.getcolptr(dA)
+    @inbounds for col in 1:size(dA, 2)
+        vc = conj(v[col])
+        for idx in colptr[col]:(colptr[col + 1] - 1)
+            vals[idx] += u[rows[idx]] * vc
+        end
+    end
+    return dA
+end
 
 function LinearSolve.pattern_changed(
         fact::Nothing,

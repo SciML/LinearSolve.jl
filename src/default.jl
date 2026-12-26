@@ -1344,10 +1344,10 @@ routed the way `_reuse_qr_fallback` / `_reuse_sparse_qr_fallback` route the
 forward solve.
 
 Dense: the fallback returns the minimum-norm least-squares solution `pinv(A) b`,
-whose adjoint is `pinv(A)' dy` — the minimum-norm least-squares solution of
-`Aᴴ λ = dy`, computed by a fresh column-pivoted QR of the backed-up `A`. The
-stored `QRPivoted` cannot be transposed and reused: its adjoint solve does not
-truncate rank the way its forward solve does.
+whose adjoint is `pinv(A)' dy`. When `A_backup === cache.cacheval.A_backup` and
+the fallback used `ColumnNorm`, it reuses the stored `QRPivoted` via
+`_cached_factorization_adjoint_solve`; otherwise it computes a fresh column-pivoted
+QR of the backed-up `A`.
 
 Sparse: the fallback's `F \\ b` is a basic solution, so the consistent adjoint
 is the transpose of that same stored solution map — `adjoint(F) \\ dy` for
@@ -1358,6 +1358,11 @@ forward solve is already the minimum-norm least-squares one).
 function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cacheval.A_backup)
     cv = cache.cacheval
     if !_used_sparse_qr_fallback(cache.alg)
+        if A_backup === cv.A_backup && _qr_fallback_pivot(cache.A) isa LinearAlgebra.ColumnNorm
+            F_piv = getfield(cv, :QRFactorizationPivoted)
+            F_piv isa LinearAlgebra.QRPivoted &&
+                return _cached_factorization_adjoint_solve(F_piv, dy)
+        end
         A = A_backup
         Aq = A isa _QR_DENSE_COPY_TYPES ? Matrix(adjoint(A)) : adjoint(A)
         F = if A isa GPUArraysCore.AnyGPUArray || is_cusparse(A)
@@ -1421,6 +1426,11 @@ because a later solve on the same matrix can fall back to QR after this one used
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))[1]
                 getrs!('C', A.factors, A.ipiv, copy(dy))
             end
+        elseif alg == Symbol(DefaultAlgorithmChoice.NormalCholeskyFactorization)
+            # the cacheval factorizes `AᴴA`, so the adjoint solve is `A (AᴴA)⁻¹ dy`
+            quote
+                cache.A * (getproperty(cache.cacheval, $(Meta.quot(alg))) \ dy)
+            end
         elseif alg == Symbol(DefaultAlgorithmChoice.AppleAccelerateLUFactorization)
             quote
                 A = getproperty(cache.cacheval, $(Meta.quot(alg)))
@@ -1438,13 +1448,14 @@ because a later solve on the same matrix can fall back to QR after this one used
                     DefaultAlgorithmChoice.CHOLMODFactorization,
                     DefaultAlgorithmChoice.SVDFactorization,
                     DefaultAlgorithmChoice.CholeskyFactorization,
-                    DefaultAlgorithmChoice.NormalCholeskyFactorization,
                     DefaultAlgorithmChoice.QRFactorizationPivoted,
                     DefaultAlgorithmChoice.SparseColumnPivotedQRFactorization,
                 )
             )
             quote
-                getproperty(cache.cacheval, $(Meta.quot(alg)))' \ dy
+                _cached_factorization_adjoint_solve(
+                    getproperty(cache.cacheval, $(Meta.quot(alg))), dy
+                )
             end
         else
             # Interpolate the algorithm name at generator time: inside `quote`, the

@@ -6,6 +6,14 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
 using SciMLBase: SciMLBase
+using LinearAlgebra: Diagonal, Hermitian, LowerTriangular, Symmetric, Tridiagonal,
+    UpperTriangular
+using SparseArrays: SparseMatrixCSC, nzrange, rowvals
+
+const StructuredMatrix = Union{
+    Diagonal, Symmetric, Hermitian, UpperTriangular, LowerTriangular, Tridiagonal,
+    SparseMatrixCSC,
+}
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
@@ -15,19 +23,90 @@ using SciMLBase: SciMLBase
     Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
 
-function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
-    f.data.A .+= t.A
-    f.data.b .+= t.b
-
-    return NoRData()
+# The ChainRules rule above hands Mooncake the cotangent of a structured `A` as a
+# ChainRulesCore `Tangent`, which has no `increment_and_get_rdata!` method. The problem
+# stores `A` itself, so its tangent holds the cotangent of `A`, which the pullback adds to
+# the tangent of `A`.
+function Mooncake.rrule!!(
+        T::CoDual{<:Type{<:LinearProblem}}, A::CoDual{<:StructuredMatrix},
+        b::CoDual{<:AbstractVector}, p::CoDual{SciMLBase.NullParameters}
+    )
+    prob = zero_fcodual(primal(T)(primal(A), primal(b), primal(p)))
+    function LinearProblem_pullback(_)
+        Mooncake.increment!!(A.dx, prob.dx.data.A)
+        Mooncake.increment!!(b.dx, prob.dx.data.b)
+        return NoRData(), Mooncake.zero_rdata(primal(A)), NoRData(), NoRData()
+    end
+    return prob, LinearProblem_pullback
 end
 
-function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearCache)
-    f.fields.A .+= t.A
+# Mooncake stores the tangent of a wrapper such as `Symmetric` field by field, so a dense
+# cotangent `G` of `A` is added to the stored entries only. `A` gives the structure (`uplo`,
+# sparsity pattern): the primal, or a cotangent already projected onto the structure of `A`.
+_add_cotangent!(fA, A::AbstractArray, G) = (fA .+= G; nothing)
+
+function _add_cotangent!(fA, A::Union{Symmetric, Hermitian}, G)
+    D = fA.data.data
+    for j in axes(D, 2)
+        for i in (A.uplo == 'U' ? (1:(j - 1)) : ((j + 1):size(D, 1)))
+            D[i, j] += G[i, j] + (A isa Hermitian ? conj(G[j, i]) : G[j, i])
+        end
+        D[j, j] += A isa Hermitian ? real(G[j, j]) : G[j, j]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::Union{UpperTriangular, LowerTriangular}, G)
+    D = fA.data.data
+    for j in axes(D, 2), i in (A isa UpperTriangular ? (1:j) : (j:size(D, 1)))
+        D[i, j] += G[i, j]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::Diagonal, G)
+    for i in eachindex(fA.data.diag)
+        fA.data.diag[i] += G[i, i]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::Tridiagonal, G)
+    (; dl, d, du) = fA.data
+    for i in eachindex(d)
+        d[i] += G[i, i]
+    end
+    for i in eachindex(dl)
+        dl[i] += G[i + 1, i]
+        du[i] += G[i, i + 1]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::SparseMatrixCSC, G)
+    nz = fA.data.nzval
+    rows = rowvals(A)
+    for j in axes(A, 2), k in nzrange(A, j)
+        nz[k] += G[rows[k], j]
+    end
+    return nothing
+end
+
+# `t.A` is the cotangent projected onto the structure of the primal `A`
+# (see `_project_cotangent` in the ChainRulesCore extension).
+function Mooncake.increment_and_get_rdata!(f, r, t::LinearProblem)
+    _add_cotangent!(f.data.A, t.A, t.A)
+    f.data.b .+= t.b
+
+    return r
+end
+
+function Mooncake.increment_and_get_rdata!(f, r, t::LinearCache)
+    _add_cotangent!(f.fields.A, t.A, t.A)
     f.fields.b .+= t.b
     f.fields.u .+= t.u
 
-    return NoRData()
+    return r
 end
 
 # rrules for LinearCache
@@ -128,7 +207,7 @@ function Mooncake.rrule!!(
         ∂A = .-(λ .* tu)
         ∂b = λ
 
-        fdata(_cache.dx).fields.A .+= ∂A
+        _add_cotangent!(fdata(_cache.dx).fields.A, cache.A, ∂A)
         fdata(_cache.dx).fields.b .+= ∂b
 
         # rdata for cache is a struct with NoRdata field values

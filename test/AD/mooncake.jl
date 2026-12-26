@@ -2,6 +2,7 @@ using ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
+using SparseArrays
 using StableRNGs
 using SciMLLogging: None
 import ChainRulesCore as CRC
@@ -609,5 +610,54 @@ end
         @test length(∂) == 3 + length(args)
         @test ∂[2].A == ones(2, 2) && ∂[2].b == [1.0, 2.0]
         @test all(==(CRC.NoTangent()), ∂[4:end])
+    end
+end
+
+# A structured or sparse `A` has a field-wise Mooncake tangent, so the gradient is
+# checked against finite differences of the stored entries only.
+@testset "Structured and sparse A" begin
+    n = 4
+    D = [0.3 * sin(i + 2j) for i in 1:n, j in 1:n] + 6I
+    b = [1.0, 2, 3, 4]
+    S = sparse(D .* [abs(i - j) <= 1 || (i, j) == (1, n) for i in 1:n, j in 1:n])
+    cases = (
+        "Symmetric, upper" => (M -> Symmetric(M, :U), D, A -> A.data),
+        "Symmetric, lower" => (M -> Symmetric(M, :L), D, A -> A.data),
+        "Hermitian, upper" => (M -> Hermitian(M, :U), D, A -> A.data),
+        "UpperTriangular" => (M -> UpperTriangular(M), D, A -> A.data),
+        "LowerTriangular" => (M -> LowerTriangular(M), D, A -> A.data),
+        "Diagonal" => (v -> Diagonal(v), diag(D), A -> A.diag),
+        "Tridiagonal" => (
+            v -> Tridiagonal(v[1:(n - 1)], v[n:(2n - 1)], v[(2n):(3n - 2)]),
+            [diag(D, -1); diag(D); diag(D, 1)], A -> [A.dl; A.d; A.du],
+        ),
+        "SparseMatrixCSC" => (
+            v -> SparseMatrixCSC(n, n, S.colptr, S.rowval, v), copy(S.nzval),
+            A -> A.nzval,
+        ),
+    )
+    @testset "$name, $(nameof(typeof(alg)))" for (name, (ctor, x0, stored)) in cases,
+            alg in (LUFactorization(), KrylovJL_GMRES())
+
+        f(A, b) = sum(abs2, solve(LinearProblem(A, copy(b)), alg).u)
+        A = ctor(copy(x0))
+        cache = Mooncake.prepare_gradient_cache(f, A, copy(b))
+        _, grad = Mooncake.value_and_gradient!!(cache, f, A, copy(b))
+        @test stored(grad[2].fields) ≈
+            FiniteDiff.finite_difference_gradient(x -> f(ctor(x), b), copy(x0)) rtol = 1.0e-5
+        @test grad[3] ≈ FiniteDiff.finite_difference_gradient(x -> f(A, x), copy(b)) rtol = 1.0e-5
+    end
+
+    @testset "default algorithm, $name" for name in (
+            "Symmetric, upper", "Symmetric, lower", "Hermitian, upper", "Tridiagonal",
+            "SparseMatrixCSC",
+        )
+        ctor, x0, stored = Dict(cases)[name]
+        f(A, b) = sum(abs2, solve(LinearProblem(A, copy(b))).u)
+        A = ctor(copy(x0))
+        cache = Mooncake.prepare_gradient_cache(f, A, copy(b))
+        _, grad = Mooncake.value_and_gradient!!(cache, f, A, copy(b))
+        @test stored(grad[2].fields) ≈
+            FiniteDiff.finite_difference_gradient(x -> f(ctor(x), b), copy(x0)) rtol = 1.0e-5
     end
 end

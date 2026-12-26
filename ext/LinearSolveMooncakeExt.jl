@@ -104,6 +104,9 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
+        u_fwd isa AbstractMatrix && size(u_fwd, 2) > 1 &&
+            LinearSolve._check_matrix_rhs_cotangent(cache)
+
         if sensealg.linsolve === missing && A_fwd !== nothing
             λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
         elseif sensealg.linsolve === missing &&
@@ -125,7 +128,13 @@ function Mooncake.rrule!!(
         end
 
         tu = adjoint(u_fwd)
-        ∂A = .-(λ .* tu)
+        # A matrix right-hand side sums the outer products of the columns.
+        ∂A = λ isa AbstractMatrix ? (-λ) * tu : .-(λ .* tu)
+        # `∂A` is complex when the right-hand side is. A non-square `A` has no complete
+        # gradient here, so it is left as it is, to fail on the addition below.
+        if λ isa AbstractMatrix && eltype(A_orig) <: Real && size(A_orig, 1) == size(A_orig, 2)
+            ∂A = real(∂A)
+        end
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

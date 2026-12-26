@@ -577,8 +577,8 @@ function ButterflyFactorization(; thread = Val(true), throwerror = true)
     return ButterflyFactorization(thread; throwerror)
 end
 
-# `solve!` factorizes a copy and does not overwrite `A`, so `init` need not copy it.
-default_alias_A(::ButterflyFactorization, ::Any, ::Any) = true
+# `solve!` factorizes a copy and does not overwrite `A`, so `init` need not copy a `Matrix`.
+default_alias_A(::ButterflyFactorization, ::Matrix, ::Any) = true
 
 
 # There's no options like pivot here.

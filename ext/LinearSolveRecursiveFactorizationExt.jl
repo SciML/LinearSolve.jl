@@ -135,6 +135,15 @@ const PREALLOCATED_RF32_LU = let
     (luinst, Vector{LinearAlgebra.BlasInt}(undef, 0))
 end
 
+function LinearSolve._init_u0(::ButterflyFactorization, prob_A, prob_b, A, b, u0)
+    if u0 !== nothing && u0 isa Array &&
+            !Base.mightalias(u0, prob_A) && !Base.mightalias(u0, prob_b) &&
+            !Base.mightalias(u0, A) && !Base.mightalias(u0, b)
+        return u0
+    end
+    return LinearSolve.__init_u0_from_Ab(A, b)
+end
+
 function LinearSolve.init_cacheval(
         alg::RF32MixedLUFactorization{P, T}, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
@@ -261,12 +270,22 @@ function SciMLBase.solve!(
 
     mul!(b, V, tmp)
     out .= @view b[1:M]
-    u = if cache.u isa Array && size(cache.u) == size(out) && eltype(cache.u) == eltype(out)
+    u = if cache.u isa Array && size(cache.u) == size(out) && eltype(cache.u) == eltype(out) &&
+            !Base.mightalias(cache.u, cache_A) && !Base.mightalias(cache.u, cache_b)
         copyto!(cache.u, out)
     else
         out
     end
     return SciMLBase.build_linear_solution(alg, u, nothing, nothing; retcode = ReturnCode.Success)
+end
+
+function LinearSolve._init_u0(::ButterflyFactorization, prob_A, prob_b, A, b, u0)
+    if u0 !== nothing && u0 isa Array &&
+            !Base.mightalias(u0, prob_A) && !Base.mightalias(u0, prob_b) &&
+            !Base.mightalias(u0, A) && !Base.mightalias(u0, b)
+        return u0
+    end
+    return LinearSolve.__init_u0_from_Ab(A, b)
 end
 
 function LinearSolve.init_cacheval(

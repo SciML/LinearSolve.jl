@@ -88,6 +88,17 @@ end
     @test init(LinearProblem(A, rand(8)), ButterflyFactorization()).A === A
 end
 
+@testset "view input accepts dense replacement" begin
+    parent = Matrix{Float64}(2I, 8, 8)
+    A1 = @view parent[1:6, 1:6]
+    A2 = Matrix{Float64}(4I, 6, 6)
+    b = ones(6)
+    cache = init(LinearProblem(A1, b), ButterflyFactorization())
+    @test solve!(cache).u ≈ fill(0.5, 6)
+    cache.A = A2
+    @test solve!(cache).u ≈ fill(0.25, 6)
+end
+
 @testset "Padding as in RecursiveFactorization: n = $n" for n in (5, 6, 7)
     pad! = Base.get_extension(LinearSolve, :LinearSolveRecursiveFactorizationExt).pad!
     A = rand(n, n)
@@ -108,6 +119,45 @@ end
 
     prob = LinearProblem(Matrix{Float64}(I, 8, 8), ones(8); u0 = zero(SVector{8, Float64}))
     @test solve(prob, ButterflyFactorization()).u ≈ ones(8)
+end
+
+@testset "u0 aliasing A or b preserves caller inputs" begin
+    A = fill(2.0, 1, 1)
+    b = [1.0]
+    cache = init(
+        LinearProblem(A, b; u0 = vec(A)), ButterflyFactorization();
+        alias = LinearAliasSpecifier(; alias_A = false)
+    )
+    @test solve!(cache).u ≈ [0.5]
+    @test A == fill(2.0, 1, 1)
+    @test solve!(cache).u ≈ [0.5]
+    @test A == fill(2.0, 1, 1)
+
+    A = fill(2.0, 1, 1)
+    b = [1.0]
+    cache = init(
+        LinearProblem(A, b; u0 = b), ButterflyFactorization();
+        alias = LinearAliasSpecifier(; alias_b = false)
+    )
+    @test solve!(cache).u ≈ [0.5]
+    @test b == [1.0]
+    @test solve!(cache).u ≈ [0.5]
+    @test b == [1.0]
+
+    A = fill(2.0, 1, 1)
+    b = [1.0]
+    cache = init(LinearProblem(A, b), ButterflyFactorization())
+    cache.u = vec(cache.A)
+    @test solve!(cache).u ≈ [0.5]
+    @test cache.A == fill(2.0, 1, 1)
+    @test solve!(cache).u ≈ [0.5]
+    @test cache.A == fill(2.0, 1, 1)
+
+    cache.u = cache.b
+    @test solve!(cache).u ≈ [0.5]
+    @test cache.b == [1.0]
+    @test solve!(cache).u ≈ [0.5]
+    @test cache.b == [1.0]
 end
 
 # `n = 102` is padded to 104. A new workspace would allocate several matrices.

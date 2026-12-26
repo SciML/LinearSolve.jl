@@ -601,6 +601,8 @@ function __init_u0_from_Ab(
     return zeros(SMatrix{S2, S2b, Tb})
 end
 
+_init_u0(alg, prob_A, prob_b, A, b, u0) = u0 !== nothing ? u0 : __init_u0_from_Ab(A, b)
+
 """
     _check_batched_rhs_support(alg, b)
 
@@ -857,7 +859,7 @@ function __init(
     _check_batched_rhs_support(alg, b)
     _check_square_A_support(alg, A)
 
-    u0_ = u0 !== nothing ? u0 : __init_u0_from_Ab(A, b)
+    u0_ = _init_u0(alg, prob.A, prob.b, A, b, u0)
 
     # Guard against type mismatch for user-specified reltol/abstol. Use the working
     # `b`, not `prob.b`: an integer `b` has been promoted to float above, and

@@ -86,10 +86,7 @@ function SciMLBase.solve!(
 
     # Convert b to 32-bit for solving
     b_f32 .= T32.(cache.b)
-
-    # Create a temporary Float32 LU factorization for solving
-    fact_f32 = LU(T32.(fact.factors), fact.ipiv, fact.info)
-    ldiv!(u_f32, fact_f32, b_f32)
+    ldiv!(u_f32, fact, b_f32)
 
     # Convert back to original precision
     cache.u .= Torig.(u_f32)

@@ -228,7 +228,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::PardisoJL; kwargs
         cache.cacheval, u,
         A_pardiso, b
     )
-    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing)
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode = ReturnCode.Success)
 end
 
 LinearSolve._custom_can_reuse_adjoint_factorization(

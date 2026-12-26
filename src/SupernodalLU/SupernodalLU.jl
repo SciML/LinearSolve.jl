@@ -27,10 +27,11 @@
 
 module SupernodalLU
 
-using SparseArrays: SparseMatrixCSC, sparse, getcolptr, rowvals, nonzeros, nnz
+using SparseArrays: SparseMatrixCSC, sparse, getcolptr, rowvals, nonzeros, nnz, nzrange
 using LinearAlgebra: LinearAlgebra, SingularException, UpperTriangular,
     UnitLowerTriangular, ldiv!, rdiv!, mul!, norm, BLAS
 using Base: require_one_based_indexing
+using StaticArrays: SMatrix, SVector
 using ..LinearSolve: LinearSolve
 import ..LinearSolve: supernodal_panel_solve!, supernodal_panel_solve_backend!
 using SciMLBase: SciMLBase
@@ -39,6 +40,7 @@ include("amd.jl")          # vendored BSD-3 SuiteSparse AMD port (module AMD)
 include("ordering.jl")
 include("symbolic.jl")
 include("matching.jl")
+include("block_tridiagonal.jl")
 include("numeric.jl")
 include("solve.jl")
 include("interface.jl")

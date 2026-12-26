@@ -1,6 +1,6 @@
 using Enzyme, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
-using FiniteDiff, RecursiveFactorization
+using FiniteDiff, RecursiveFactorization, SparseArrays
 
 @testset "One-shot default solve reverse gradients" begin
     A = [3.0 1.0; 2.0 4.0]
@@ -323,6 +323,93 @@ end
     @show en_jac
 
     @test en_jac ≈ fd_jac rtol = 1.0e-4
+end
+
+function fresolve(A, b, b2, alg)
+    cache = init(LinearProblem(A, b), alg)
+    s = sum(solve!(cache).u)
+    cache.b = b2
+    return s + sum(solve!(cache).u)
+end
+
+# https://github.com/SciML/LinearSolve.jl/issues/1309
+@testset "non-square reverse" begin
+    for (rows, cols) in ((9, 4), (4, 9))
+        A = randn(rows, cols)
+        b = randn(rows)
+        grad_A = ForwardDiff.gradient(X -> sum(X \ b), A)
+        algs = rows > cols ?
+            (
+                SVDFactorization(), QRFactorization(), NormalCholeskyFactorization(),
+                KrylovJL_LSMR(), nothing,
+            ) :
+            (SVDFactorization(), QRFactorization(ColumnNorm()), KrylovJL_LSMR(), nothing)
+        for alg in algs
+            dA = zeros(rows, cols)
+            Enzyme.autodiff(
+                set_runtime_activity(Reverse), fnice, Active,
+                Duplicated(copy(A), dA), Const(b), Const(alg)
+            )
+            @test dA ≈ grad_A rtol = 1.0e-8
+        end
+    end
+
+    # a reused cache rebuilds `A` from the factorization that overwrote it
+    for (rows, cols) in ((9, 4), (4, 9))
+        A, b, b2 = randn(rows, cols), randn(rows), randn(rows)
+        grad_A = ForwardDiff.gradient(X -> sum(X \ b) + sum(X \ b2), A)
+        svd_algs = (SVDFactorization(), SVDFactorization(true, nothing))
+        algs = rows > cols ?
+            (QRFactorization(), svd_algs..., nothing) :
+            (QRFactorization(ColumnNorm()), svd_algs..., nothing)
+        for alg in algs
+            dA = zeros(rows, cols)
+            Enzyme.autodiff(
+                set_runtime_activity(Reverse), fresolve, Active, Duplicated(copy(A), dA),
+                Duplicated(copy(b), zero(b)), Duplicated(copy(b2), zero(b2)), Const(alg)
+            )
+            @test dA ≈ grad_A rtol = 1.0e-8
+        end
+    end
+
+    # rank one along a direction that keeps it so, with derivative 1
+    f_tall(A) = solve(LinearProblem(A, [1.0, 1.0, 0.0]), SVDFactorization()).u[2]
+    f_wide(A) = solve(LinearProblem(A, [0.0, 1.0]), SVDFactorization()).u[1]
+    for (f, A, i, j) in (
+            (f_tall, [1.0 0.0; 0.0 0.0; 0.0 0.0], 1, 2),
+            (f_wide, [1.0 0.0 0.0; 0.0 0.0 0.0], 2, 1),
+        )
+        dA = zero(A)
+        Enzyme.autodiff(set_runtime_activity(Reverse), f, Active, Duplicated(copy(A), dA))
+        @test dA[i, j] ≈ 1
+    end
+
+    A_sp = sparse([1.0 0.0; 0.0 1.0; 0.5 0.0; 0.0 0.5])
+    b_sp = [1.0, 2.0, 3.0, 4.0]
+    for alg in (KrylovJL_LSMR(), SparseColumnPivotedQRFactorization(), nothing)
+        dA_sp = SparseMatrixCSC(
+            A_sp.m, A_sp.n, copy(A_sp.colptr), copy(A_sp.rowval), zeros(nnz(A_sp))
+        )
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), fnice, Active,
+            Duplicated(copy(A_sp), dA_sp), Const(b_sp), Const(alg)
+        )
+        @test dA_sp[3, 1] ≈ 0.8
+        @test dA_sp.rowval == A_sp.rowval && dA_sp.colptr == A_sp.colptr
+    end
+
+    f_cplx(X) = real(sum(solve(LinearProblem(X, ComplexF64[im, 0]), QRFactorization()).u))
+    mats = Base.USE_GPL_LIBS ?
+        (ones(ComplexF64, 2, 1), sparse(ones(ComplexF64, 2, 1))) :
+        (ones(ComplexF64, 2, 1),)
+    for A_c in mats
+        dA_c = copy(A_c)
+        fill!(issparse(dA_c) ? nonzeros(dA_c) : dA_c, 0)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), f_cplx, Active, Duplicated(copy(A_c), dA_c)
+        )
+        @test dA_c ≈ ComplexF64[0.5im; 0.0im;;] rtol = 1.0e-8
+    end
 end
 
 # https://github.com/SciML/LinearSolve.jl/issues/479

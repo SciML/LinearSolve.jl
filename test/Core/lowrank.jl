@@ -147,11 +147,17 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test, Random
 
     # An update that makes the whole matrix singular shows up as a singular capacitance
     # matrix, and has to be reported rather than returned as a wrong answer.
-    @testset "a singular update reports failure" begin
+    @testset "singular base and singular update" begin
         A = Matrix{Float64}(I, 4, 4)
         u = [1.0, 0, 0, 0]
         v = [-1.0, 0, 0, 0]
         sol = solve(LinearProblem(LowRankUpdatedMatrix(A, u, v), rand(4)))
-        @test sol.retcode != LinearSolve.ReturnCode.Success
+        @test sol.retcode == ReturnCode.Singular
+
+        A[1, 1] = 0.0
+        b = ones(4)
+        M = LowRankUpdatedMatrix(A, u, u)
+        @test Matrix(M) == Matrix{Float64}(I, 4, 4)
+        @test solve(LinearProblem(M, b), LUFactorization()).retcode == ReturnCode.Failure
     end
 end

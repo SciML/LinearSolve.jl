@@ -2,6 +2,11 @@ using LinearSolve, LinearAlgebra, SparseArrays, Random, SciMLBase
 using Test
 import ParU_jll
 
+# SparseArrays installs Julia's counted allocator (`jl_malloc`/`jl_free`) into SuiteSparse on
+# its first UMFPACK or CHOLMOD call. Make that call before any ParU solve, as a session that
+# used `\` on a sparse matrix first does, so that every ParU call below runs under it.
+lu(sparse([2.0 1.0; 1.0 2.0])) \ [1.0, 2.0]
+
 Random.seed!(1234)
 
 n = 8
@@ -44,4 +49,32 @@ end
         cache.A = A2
         @test A2 * solve!(cache) ≈ b1
     end
+end
+
+# ParU allocates through SuiteSparse, from its OpenMP threads as well as the calling thread.
+# Every byte it allocates has to be released through the same accounting, or the collector's
+# heap size drifts with each factorization. Once it drifts below zero it wraps around, and
+# every allocation in the process then runs a full collection.
+@testset "Repeated solves keep the GC heap accounting balanced" begin
+    m = 20_000
+    A = spdiagm(-1 => fill(-1.0, m - 1), 0 => fill(2.01, m), 1 => fill(-1.0, m - 1))
+    b = ones(m)
+    solve_and_drop() = (solve!(SciMLBase.init(LinearProblem(A, b), ParUFactorization())); nothing)
+    # Collecting between solves runs each cache's finalizer outside `solve!`, as it does
+    # when a collection lands between two solves in user code.
+    solve_and_drop()
+    GC.gc()
+    before = Base.gc_live_bytes()
+    drift = 0
+    for _ in 1:10
+        solve_and_drop()
+        GC.gc()
+        drift = Base.gc_live_bytes() - before
+        # One factorization of this matrix holds far more than 1 MiB, so an unbalanced
+        # allocator call shows up well above this bound. Stop at the first one: a few more
+        # would take the heap size below zero, and the test would then stall in collections
+        # instead of failing.
+        abs(drift) < 2^20 || break
+    end
+    @test abs(drift) < 2^20
 end

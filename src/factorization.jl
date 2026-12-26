@@ -2295,7 +2295,10 @@ unsymmetric systems. No binary dependencies.
 This is the strongest choice for "more structured" sparse systems (2D/3D
 PDE-mesh-like patterns), where it outperforms both `UMFPACKFactorization`
 and `KLUFactorization`. For very sparse circuit-like systems, prefer
-`PureKLUFactorization`/`KLUFactorization`. Solves are allocation-free and
+`PureKLUFactorization`/`KLUFactorization`. Unrefined solves reuse the factor's
+workspaces once they are large enough. Some refined solves allocate a copy of
+the right-hand side when it may share storage with the destination. The
+factorization keeps its widest matrix workspace for its lifetime, and
 numeric refactorization on an unchanged sparsity pattern allocates only a
 fixed ~64 B per cached supernode block (independent of problem size). Loading
 `RecursiveFactorization` (e.g. for `RFLUFactorization`, the default dense

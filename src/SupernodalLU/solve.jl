@@ -343,15 +343,21 @@ function _solve_panels!(Y::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}) where 
     return Y
 end
 
-# x .= A \ b through the factorization (no refinement).  With matching the
-# factorized matrix is M = (Dr·A·Dc)[σ,:], so gather picks up σ and Dr, and
-# the scatter applies Dc.  Safe when x aliases b (b is fully read first).
-function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector) where {Tv}
+@inline function _check_solve_args(x::AbstractVector, F::SupernodalLUFactor, b::AbstractVector)
     require_one_based_indexing(x, b)
     n = F.sym.n
     if length(x) != n || length(b) != n
         throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(n)×$(n)"))
     end
+    return nothing
+end
+
+# x .= A \ b through the factorization (no refinement).  With matching the
+# factorized matrix is M = (Dr·A·Dc)[σ,:], so gather picks up σ and Dr, and
+# the scatter applies Dc.  Safe when x aliases b (b is fully read first).
+function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector) where {Tv}
+    _check_solve_args(x, F, b)
+    n = F.sym.n
     y = F.work
     p = F.p
     qf = F.sym.qf
@@ -371,14 +377,15 @@ function _solve_once!(x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::Abstr
     return x
 end
 
-# Grow-on-demand multi-RHS workspace (reallocates only when nrhs changes).
+# Grow-on-demand multi-RHS workspace (reallocates only when nrhs exceeds every
+# earlier solve).
 function _scratch_mat!(F::SupernodalLUFactor{Tv}, nrhs::Int) where {Tv}
     S = F.solve_scratch
-    if size(S, 2) != nrhs
+    if size(S, 2) < nrhs
         S = Matrix{Tv}(undef, F.sym.n, nrhs)
         F.solve_scratch = S
     end
-    return S
+    return view(S, :, 1:nrhs)
 end
 
 @inline function _check_solve_args(X::AbstractMatrix, F::SupernodalLUFactor, B::AbstractMatrix)
@@ -413,6 +420,65 @@ function _solve_once!(X::AbstractMatrix{Tv}, F::SupernodalLUFactor{Tv}, B::Abstr
     return X
 end
 
+# `Base.mightalias` can report two views of one array as distinct when either selects with
+# `CartesianIndex`es, so those are compared by the memory they come from instead.
+_integer_selectors(x) = true
+function _integer_selectors(x::SubArray)
+    return all(i -> i isa Union{Integer, AbstractArray{<:Integer}}, parentindices(x))
+end
+function _mightalias(x, b)
+    _integer_selectors(x) && _integer_selectors(b) && return Base.mightalias(x, b)
+    return invoke(Base.mightalias, Tuple{AbstractArray, AbstractArray}, x, b)
+end
+
+# `Diagonal` has no `dataids` of its own, so `mightalias` never sees its storage.
+_mightalias(x, b::LinearAlgebra.Diagonal) = _mightalias(x, parent(b))
+
+# `mightalias` cannot tell two column selections of one matrix apart, and gives up on rows
+# selected by vectors. Two views of one matrix are distinct if their rows or columns are. Only
+# selectors that each index one dimension qualify, so that the two views' selectors line up.
+const _LineSelector = Union{AbstractVector{<:Integer}, AbstractVector{CartesianIndex{1}}}
+const _MatrixView = SubArray{<:Any, 2, <:Matrix, <:Tuple{_LineSelector, _LineSelector}}
+
+_disjoint_views(X, B) = false
+function _disjoint_views(X::_MatrixView, B::_MatrixView)
+    # Separate matrices stay distinct even when the views share a selector vector.
+    parent(X) === parent(B) || return !Base.mightalias(parent(X), parent(B))
+    return any(map(_disjoint_selectors, parentindices(X), parentindices(B)))
+end
+
+# A `CartesianIndex{1}` never compares equal to the same integer position.
+_positions(i::AbstractVector{<:Integer}) = i
+_positions(i::AbstractVector{CartesianIndex{1}}) = reinterpret(Int, i)
+
+# Allocation-free: unsorted selectors with interleaved ranges count as overlapping.
+_disjoint_selectors(a, b) = _disjoint_positions(_positions(a), _positions(b))
+function _disjoint_positions(a, b)
+    (isempty(a) || isempty(b)) && return true
+    (lo_a, hi_a), (lo_b, hi_b) = extrema(a), extrema(b)
+    (hi_a < lo_b || hi_b < lo_a) && return true
+    up_a, up_b = issorted(a), issorted(b)
+    (up_a || issorted(a; rev = true)) && (up_b || issorted(b; rev = true)) || return false
+    # Walk both from their smallest element.
+    i, di = up_a ? (firstindex(a), 1) : (lastindex(a), -1)
+    j, dj = up_b ? (firstindex(b), 1) : (lastindex(b), -1)
+    while checkbounds(Bool, a, i) && checkbounds(Bool, b, j)
+        a[i] == b[j] && return false
+        a[i] < b[j] ? (i += di) : (j += dj)
+    end
+    return true
+end
+
+# A function barrier, so that `B` has one type in the loop whether or not it was copied. Writing
+# `X` leaves `B` intact unless they are one array, so the columns need no alias check of their own.
+function _refine_columns!(X, F::SupernodalLUFactor, B, nref::Integer)
+    for r in 1:size(B, 2)
+        x, b = view(X, :, r), view(B, :, r)
+        X === B ? _refine_solve!(x, F, b, nref) : _refine_distinct!(x, F, b, nref)
+    end
+    return X
+end
+
 # Refinement exists to recover the accuracy lost to *perturbed* pivots.  MC64
 # matching improves conditioning rather than degrading it, so a matched factor
 # with no perturbed pivot needs none — refining there measured a 2.0-2.2x cost
@@ -438,8 +504,11 @@ number of iterative-refinement steps; `:auto` refines (up to 3 steps,
 stopping early on stagnation) whenever the factorization was numerically
 delicate — static pivot perturbation occurred or MC64 matching preprocessing
 was applied — and does 0 steps otherwise.  This is the accuracy-recovery
-mechanism the Schenk–Gärtner method prescribes for restricted pivoting.  Allocation-free after
-warmup.
+mechanism the Schenk–Gärtner method prescribes for restricted pivoting.  Unrefined solves reuse
+the factor's workspaces once they are large enough.  Some refined solves allocate a copy of the
+right-hand side when it may share storage with the destination.  A destination with repeated
+storage, such as a view selecting one column twice, is not supported.  Storage shared through a
+view of a `Diagonal` or through a `Bidiagonal` band is not detected.
 """
 function solve!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector;
@@ -449,9 +518,32 @@ function solve!(
     return x
 end
 
+# A copy of `b` in its own eltype: converting a wider one to `Tv` can overflow before the
+# row scaling brings it into range.
+_copy_rhs!(F::SupernodalLUFactor{Tv}, b::AbstractVector{Tv}) where {Tv} = copyto!(F.btmp, b)
+_copy_rhs!(::SupernodalLUFactor, b::AbstractVector) = Vector(b)
+# The column-by-column path leaves the matrix workspace free to hold the copy.
+function _copy_rhs!(F::SupernodalLUFactor{Tv}, B::AbstractMatrix{Tv}) where {Tv}
+    return copyto!(_scratch_mat!(F, size(B, 2)), B)
+end
+_copy_rhs!(::SupernodalLUFactor, B::AbstractMatrix) = copy(B)
+
 # Solve with up to `nref` refinement steps. Returns `true` if a step was rejected
 # because it did not lower the residual.
 function _refine_solve!(
+        x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
+    ) where {Tv}
+    # The residuals need the right-hand side after `x` has been written.
+    if nref > 0 && _mightalias(x, b)
+        _check_solve_args(x, F, b)                   # the copy would hide a bad `b`
+        return _refine_distinct!(x, F, _copy_rhs!(F, b), nref)
+    end
+    return _refine_distinct!(x, F, b, nref)
+end
+
+# The steps of `_refine_solve!` once writing `x` leaves `b` intact; also a function
+# barrier, so that `b` has one type here.
+function _refine_distinct!(
         x::AbstractVector{Tv}, F::SupernodalLUFactor{Tv}, b::AbstractVector, nref::Integer
     ) where {Tv}
     _solve_once!(x, F, b)
@@ -491,10 +583,12 @@ function solve!(
     if nref == 0
         return _solve_once!(X, F, B)
     end
-    for r in 1:size(B, 2)                            # refined: column-by-column
-        solve!(view(X, :, r), F, view(B, :, r); refine = nref)
+    # Writing one column of `X` must not change a later column of `B`. When `X === B`
+    # each column aliases only itself, which the vector solve handles.
+    if X !== B && _mightalias(X, B) && !_disjoint_views(X, B)
+        return _refine_columns!(X, F, _copy_rhs!(F, B), nref)
     end
-    return X
+    return _refine_columns!(X, F, B, nref)           # refined: column-by-column
 end
 
 function solve(F::SupernodalLUFactor{Tv}, b::AbstractVecOrMat; kwargs...) where {Tv}

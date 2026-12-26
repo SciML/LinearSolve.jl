@@ -1,6 +1,6 @@
 using Zygote, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
-using FiniteDiff, RecursiveFactorization
+using FiniteDiff, RecursiveFactorization, Sparspak
 using InteractiveUtils, Random, SparseArrays
 import CliqueTrees
 
@@ -51,6 +51,15 @@ b1 = rand(n);
         end
         @test only(pullback(seed)) ≈ matrix' \ seed
     end
+end
+
+@testset "Sparspak sparse adjoint" begin
+    mat = sparse([4.0 1.0; 2.0 3.0])
+    rhs = [1.0, 2.0]
+    alg = SparspakFactorization()
+    @test solve!(init(LinearProblem(mat, rhs), alg); adjoint = true).u ≈ mat' \ rhs
+    db, = Zygote.gradient(b -> sum(solve(LinearProblem(mat, b), alg).u), rhs)
+    @test db ≈ mat' \ ones(2)
 end
 
 @testset "SupernodalLU sparse adjoint" begin

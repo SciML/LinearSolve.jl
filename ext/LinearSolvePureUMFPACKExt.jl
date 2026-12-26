@@ -8,9 +8,7 @@ using SparseArrays: SparseArrays, AbstractSparseArray, SparseMatrixCSC,
 using SciMLOperators: AbstractSciMLOperator, has_concretization
 using SciMLLogging: @SciMLMessage
 using SciMLBase: SciMLBase, ReturnCode
-using LinearAlgebra: Adjoint, diag
-
-const SparseAdjoint{Tv, Ti} = Adjoint{Tv, <:SparseMatrixCSC{Tv, Ti}}
+using LinearAlgebra: diag
 
 # PureUMFPACK has no preallocatable / in-place-refactorable factorization object
 # (no `lu!`-style API): a fresh `splu` recomputes ordering + symbolic + numerics.
@@ -32,8 +30,7 @@ function LinearSolve.init_cacheval(
 end
 
 function LinearSolve.init_cacheval(
-        alg::PureUMFPACKFactorization,
-        A::Union{AbstractSparseArray{Tv, Ti}, SparseAdjoint{Tv, Ti}}, b, u, Pl, Pr,
+        alg::PureUMFPACKFactorization, A::AbstractSparseArray{Tv, Ti}, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol,
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     ) where {Tv, Ti <: Integer}
@@ -61,12 +58,9 @@ function SciMLBase.solve!(
     A = cache.A
     A = convert(AbstractMatrix, A)
     if cache.isfresh
-        # The adjoint fallback passes a lazy adjoint, but splu needs CSC storage.
-        Asp = if A isa SparseAdjoint
-            copy(A)
-        else
-            SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
-        end
+        Asp = SparseMatrixCSC(
+            size(A)..., getcolptr(A), rowvals(A), nonzeros(A)
+        )
         # No symbolic-reuse / in-place-refactor API in PureUMFPACK: a fresh `splu`
         # recomputes ordering, symbolic analysis, and numerics together, so each
         # fresh solve refactorizes. `reuse_symbolic`/`check_pattern` are accepted

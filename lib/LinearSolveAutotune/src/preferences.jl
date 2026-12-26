@@ -123,23 +123,6 @@ function set_algorithm_preferences(
         end
     end
 
-    # Helper function to get best algorithm for complex types (avoiding RFLU)
-    function get_complex_algorithm(results_df, eltype_str, size_range)
-        # If we have direct benchmark results, use them
-        if haskey(benchmarked, eltype_str) && haskey(benchmarked[eltype_str], size_range)
-            alg = benchmarked[eltype_str][size_range]
-            # Check if it's RFLU and we should avoid it for complex
-            if contains(alg, "RFLU") || contains(alg, "RecursiveFactorization")
-                # Find the second best for this case
-                # We'd need the full results DataFrame to do this properly
-                # For now, we'll just flag it
-                @warn "RFLUFactorization selected for $eltype_str at size $size_range, but it has known issues with complex numbers"
-            end
-            return alg
-        end
-        return nothing
-    end
-
     # Process each target element type and size combination
     for eltype in target_eltypes
         for size_cat in size_categories

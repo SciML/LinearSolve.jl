@@ -216,6 +216,26 @@ end
     end
 end
 
+@testset "SVD adjoint solve from the stored factors" begin
+    rng = Random.MersenneTwister(7)
+    # 5e-15 lies between the rank cutoffs before (eps * S[1]) and after (50 * eps * S[1])
+    # Julia 1.13, so it is kept or dropped as `F' \ b` does on each version.
+    U = Matrix(qr(randn(rng, 50, 50)).Q)
+    V = Matrix(qr(randn(rng, 50, 50)).Q)
+    svds = (
+        svd(rand(rng, 6, 6)), svd(rand(rng, 6, 4)), svd(rand(rng, 4, 6)),
+        svd(rand(rng, ComplexF64, 5, 5)), svd(rand(rng, Float32, 5, 5)), svd(zeros(3, 3)),
+        LinearAlgebra.SVD(U, [ones(49); 5.0e-15], Matrix(V')),
+    )
+    for F in svds, b in (rand(rng, size(F, 2)), rand(rng, ComplexF64, size(F, 2)), rand(rng, size(F, 2), 2))
+        x = LinearSolve._adjoint_ldiv(F, b)
+        # `F' \ b` mishandles a complex `b` when a real `F` is not square
+        ref = size(F, 1) == size(F, 2) ? F' \ b : Matrix(F)' \ b
+        @test isapprox(x, ref; nans = true)
+        @test eltype(x) == eltype(ref)
+    end
+end
+
 @testset "Uncached factorization adjoint fallback" begin
     diagonal = rand(n) .+ 1
     A_diagonal = Diagonal(diagonal)
@@ -540,7 +560,7 @@ end
     @testset "matches a fresh adjoint solve" begin
         for alg in (
                 LUFactorization(), QRFactorization(), RFLUFactorization(),
-                KrylovJL_GMRES(), nothing,
+                SVDFactorization(), KrylovJL_GMRES(), nothing,
             )
             A = rand(m, m) + m * I
             bvec = rand(m)

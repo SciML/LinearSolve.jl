@@ -56,7 +56,8 @@ function LinearSolve.init_cacheval(
     A_mtl = MtlArray{T32}(undef, m, n)
     b_mtl = MtlVector{T32}(undef, size(b, 1))
     u_mtl = MtlVector{T32}(undef, size(u, 1))
-    return (luinst, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl)
+    refine_buffers = LinearSolve._refine_buffers(alg, u)
+    return (luinst, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl, refine_buffers)
 end
 
 function SciMLBase.solve!(
@@ -65,8 +66,11 @@ function SciMLBase.solve!(
     )
     A = cache.A
     A = convert(AbstractMatrix, A)
+    # As for the other LU factorizations, the residual check runs on fresh factorizations
+    check_safety = alg.residualsafety && cache.isfresh
     if cache.isfresh
-        luinst, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl = @get_cacheval(cache, :MetalOffload32MixedLUFactorization)
+        luinst, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl, refine_buffers =
+            @get_cacheval(cache, :MetalOffload32MixedLUFactorization)
         # Compute 32-bit type on demand and convert
         T32 = eltype(A) <: Complex ? ComplexF32 : Float32
         A_f32 .= T32.(A)
@@ -74,11 +78,13 @@ function SciMLBase.solve!(
         res = lu(A_mtl)
         # Store factorization and pre-allocated arrays
         fact = LU(Array(res.factors), Array{Int}(res.ipiv), res.info)
-        cache.cacheval = (fact, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl)
+        cache.cacheval = (fact, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl, refine_buffers)
+        LinearSolve._reset_refine_norm!(refine_buffers)
         cache.isfresh = false
     end
 
-    fact, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl = @get_cacheval(cache, :MetalOffload32MixedLUFactorization)
+    fact, A_f32, b_f32, u_f32, A_mtl, b_mtl, u_mtl, refine_buffers =
+        @get_cacheval(cache, :MetalOffload32MixedLUFactorization)
 
     # Compute types on demand for conversions
     T32 = eltype(cache.A) <: Complex ? ComplexF32 : Float32
@@ -93,7 +99,25 @@ function SciMLBase.solve!(
 
     # Convert back to original precision
     cache.u .= Torig.(u_f32)
-    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing)
+
+    iters = LinearSolve._mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
+    return LinearSolve._mixed_solution(
+        cache, alg, A, iters, check_safety; retcode = LinearSolve.ReturnCode.Default
+    )
+end
+
+# Lower-precision correction solve for iterative refinement. The Float32 LU is stored on
+# the host, so this is a host `ldiv!`. `b_f32` has the shape of `r` and is free once the
+# main solve is done, so it serves as scratch space.
+function LinearSolve._lowprec_solve!(
+        d::AbstractVecOrMat, cache, ::MetalOffload32MixedLUFactorization,
+        r::AbstractVecOrMat
+    )
+    fact, _, b_f32 = @get_cacheval(cache, :MetalOffload32MixedLUFactorization)
+    b_f32 .= r
+    ldiv!(fact, b_f32)
+    d .= b_f32
+    return d
 end
 
 end

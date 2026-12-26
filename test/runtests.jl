@@ -105,6 +105,7 @@ else
             @time @safetestset "BandedMatrices" include("Core/banded.jl")
             @time @safetestset "Butterfly Factorization" include("Core/butterfly.jl")
             @time @safetestset "Mixed Precision" include("Core/test_mixed_precision.jl")
+            @time @safetestset "Iterative Refinement" include("Core/iterative_refinement.jl")
             @time @safetestset "Resize" include("Core/resize.jl")
             @time @safetestset "ILU(0) Preconditioner" include("Core/ilu0.jl")
             @time @safetestset "Default Sparse ILU(0)-GMRES" include("Core/default_sparse_ilu0.jl")

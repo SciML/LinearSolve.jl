@@ -999,7 +999,7 @@ end
 
     # the eager QR and GenericLU slots only type the cache, they do not factorize
     cv = init(LinearProblem(transpose(A), b)).cacheval
-    @test size(cv.QRFactorization) == (1, 1)
+    @test size(cv.QRFactorization.fact) == (1, 1)
     @test cv.GenericLUFactorization.fact.factors == transpose(A)
 
     # a non-square wrapper takes the sparse QR
@@ -1018,6 +1018,23 @@ end
         @test wide_solve(adjoint(Pc), [1.0 + 2im]).u ≈ ComplexF64[-1 + 3im, 4 + 3im] / 7
     end
 
+    # the cache's type doesn't depend on the shape, so one cache can change shape
+    for alg in (QRFactorization(), QRFactorization(ColumnNorm())), wrap in (transpose, adjoint)
+        for W in (wrap(A), wrap(Ac))
+            @inferred init(LinearProblem(W, eltype(W).(b)), alg)
+        end
+        cache = init(LinearProblem(wrap(A), b), alg)
+        @test solve!(cache).u ≈ Matrix(wrap(A)) \ b
+        alg.pivot isa ColumnNorm || continue
+        for (S, rhs) in ((P, [1.0]), (A, b))
+            cache.A = wrap(S)
+            cache.b = rhs
+            cache.u = zeros(size(S, 1))
+            @test solve!(cache).u ≈ Matrix(wrap(S)) \ rhs
+        end
+    end
+    @inferred init(LinearProblem(transpose(A), b))
+
     # element types other than Float64 and ComplexF64 keep their own through a dense QR
     for T in (Float32, ComplexF32, BigFloat), wrap in (transpose, adjoint)
         W = wrap(sparse(T[4 1; 2 3]))
@@ -1031,7 +1048,7 @@ end
 
     # the QR slot of a fixed-pattern matrix is a 1x1 stand-in too
     Af = SparseArrays.fixed(A)
-    @test size(init(LinearProblem(transpose(Af), b), QRFactorization()).cacheval) == (1, 1)
+    @test size(init(LinearProblem(transpose(Af), b), QRFactorization()).cacheval.fact) == (1, 1)
     @test solve(LinearProblem(transpose(Af), b), QRFactorization()).u ≈ Matrix(transpose(A)) \ b
 end
 

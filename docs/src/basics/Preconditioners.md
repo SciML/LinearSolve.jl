@@ -117,6 +117,12 @@ The following preconditioners match the interface of LinearSolve.jl.
 
   - `LinearSolve.InvPreconditioner(prec)`: inverts `mul!` and `ldiv!` in a preconditioner
     definition as a lazy inverse.
+  - `LinearSolve.ILU0Preconditioner` / `LinearSolve.ILU0Precs`: built-in,
+    pure-Julia, zero-fill incomplete LU preconditioner with zero new runtime
+    dependencies. Supports `SparseMatrixCSC` (including unsorted columns),
+    `WOperator` (`UniformScaling` and `Diagonal` mass matrices with zero-allocation
+    warm updates), `Adjoint`/`Transpose` of `SparseMatrixCSC`, and convertible
+    `AbstractSciMLOperator`.
   - `LinearAlgera.Diagonal(s::Union{Number,AbstractVector})`: the lazy Diagonal
     matrix type of Base.LinearAlgebra. Used for efficient construction of a
     diagonal preconditioner.
@@ -211,4 +217,88 @@ AMGX.jl needs a system AMGX installation, and points at it with
 
 ```@docs
 AMGXPreconditioner
+```
+
+## Built-in ILU(0) Preconditioner
+
+LinearSolve.jl includes a pure-Julia, zero-fill incomplete LU preconditioner
+(`ILU0Preconditioner`) with zero additional runtime dependencies. It stores
+strictly lower and strictly upper factors in split CSC arrays together with
+reciprocal diagonals (`inv_diag[j] = inv(U[j, j])`) and uses a precomputed
+flat per-column update schedule (with a dense-accumulator fallback for graphs
+with very dense hub columns) so repeated warm numeric refactorizations
+(`ilu0!`) and triangular solves (`ldiv!`) allocate zero bytes.
+
+### Direct Usage
+
+```julia
+using LinearSolve, LinearAlgebra, SparseArrays
+
+A = spdiagm(-1 => fill(-1.0, 99), 0 => fill(4.0, 100), 1 => fill(-1.0, 99))
+b = randn(100)
+
+P = ilu0(A)
+y = similar(b)
+ldiv!(y, P, b)      # zero-allocation, aliasing-safe for y === b
+
+# Warm numeric refactorization on the same sparsity pattern (zero allocations)
+nonzeros(A) .*= 1.1
+ilu0!(P, A)
+```
+
+### Use with Krylov Solvers
+
+Pass `ILU0Precs()` (or the strictly type-stable `ILU0Precs{Tv, Ti}()`) as the
+`precs` argument to `KrylovJL_GMRES`, `KrylovJL_BICGSTAB`, or
+`KrylovJL_FGMRES`. The factory reuses its internal `ILU0Preconditioner` in
+place when the sparsity pattern, size, and element types are unchanged, and
+rebuilds cleanly when they change:
+
+```julia
+using LinearSolve, SparseArrays
+
+sol = solve(
+    LinearProblem(A, b),
+    KrylovJL_GMRES(precs = ILU0Precs{Float64, Int}());
+    reltol = 1.0e-10
+)
+```
+
+For `SciMLOperators.WOperator` with a `SparseMatrixCSC` Jacobian (directly or
+wrapped in a `MatrixOperator`) and a `UniformScaling` or `Diagonal` mass
+matrix, missing structural diagonals are inserted once at symbolic build time
+when shifted, and warm updates of `gamma` or in-place `J` entries fuse the
+shift directly into the factor buffers with zero allocations.
+
+### Automatic Use in `DefaultLinearSolver`
+
+For large or high-fill-in square CPU `SparseMatrixCSC` systems with `Float32`,
+`Float64`, `ComplexF32`, or `ComplexF64` element types (with a full nonzero
+diagonal, `avg_deg >= 3.5`, density `<= 0.02`, and either `n >= 1_024` with mean
+bandwidth `>= sqrt(n)` or `n >= 15_000` with mean bandwidth `>= 0.4 * sqrt(n)`
+and strict diagonal dominance on at least half the columns, or an all-zero
+prototype),
+`DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
+GMRES (`gmres_restart = 30`, default `maxiters = 200`). Unconfigured direct
+`solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,
+`5e-6` for `Float32`) while explicit tolerances and `update_tolerances!` calls
+are honored directly. Updating `cache.A` refactors the preconditioner in place,
+updating `cache.b` alone never refactorizes, and any ILU(0) breakdown, GMRES
+non-convergence, non-finite entry, or residual-check failure falls back cleanly
+to `SupernodalLUFactorization` (and sparse QR if singular), logging at the
+`:default_lu_fallback` verbosity level (silent under `Standard` and `Minimal`).
+
+### Breakdown Handling
+
+If a matrix lacks a required diagonal entry (unshifted) or ILU(0) encounters a
+zero pivot or non-finite value, `check = false` (the default) marks
+`issuccess(P) == false` and makes `ldiv!` act as the identity operator so
+Krylov iterations are not poisoned with `NaN`/`Inf`. Pass `check = true` to
+throw `ZeroPivotException` or `ArgumentError` instead.
+
+```@docs
+ILU0Preconditioner
+ilu0
+ilu0!
+ILU0Precs
 ```

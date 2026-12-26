@@ -62,6 +62,7 @@ else
         default = "All",
         core = function ()
             @time @safetestset "Basic Tests" include("Core/basictests.jl")
+            @time @safetestset "AlgSpec Metadata" include("Core/alg_spec.jl")
             @time @safetestset "EigenvalueProblem" include("Core/eigenvalue.jl")
             @time @safetestset "Batched RHS" include("Core/batch.jl")
             @time @safetestset "GenericLU naive back-solve" include("Core/genericlu_naive_ldiv.jl")
@@ -77,6 +78,7 @@ else
             @time @safetestset "Re-solve" include("Core/resolve.jl")
             @time @safetestset "SupernodalLU internals" include("Core/supernodal_lu.jl")
             @time @safetestset "Krylov warm start" include("Core/warm_start.jl")
+            @time @safetestset "Krylov workspace reuse" include("Core/krylov_workspace_reuse.jl")
             @time @safetestset "Zero Initialization Tests" include("Core/zeroinittests.jl")
             @time @safetestset "Non-Square Tests" include("Core/nonsquare.jl")
             @time @safetestset "SparseVector b Tests" include("Core/sparse_vector.jl")
@@ -91,7 +93,11 @@ else
             @time @safetestset "ComponentArrays" include("Core/componentarrays.jl")
             @time @safetestset "Adjoint Sensitivity" include("Core/adjoint.jl")
             @time @safetestset "ForwardDiff Overloads" include("Core/forwarddiff_overloads.jl")
-            @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            # JLArrays 0.5 runs on KernelAbstractions 0.10's PoCL backend, whose
+            # pocl_standalone_jll aborts in pthread_scheduler_init on 32-bit x86.
+            if Sys.WORD_SIZE == 64
+                @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            end
             @time @safetestset "Traits" include("Core/traits.jl")
             @time @safetestset "SLATE" include("Core/slate.jl")
             @time @safetestset "Algorithm Interface" include("Core/interface.jl")
@@ -100,13 +106,15 @@ else
             @time @safetestset "Butterfly Factorization" include("Core/butterfly.jl")
             @time @safetestset "Mixed Precision" include("Core/test_mixed_precision.jl")
             @time @safetestset "Resize" include("Core/resize.jl")
+            @time @safetestset "ILU(0) Preconditioner" include("Core/ilu0.jl")
+            @time @safetestset "Default Sparse ILU(0)-GMRES" include("Core/default_sparse_ilu0.jl")
             return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
         end,
         groups = Dict(
             "AppleAccelerate" => function ()
                 @time @safetestset "Apple Accelerate Refactorization Reuse" include("Core/lu_refactorization.jl")
                 @time @safetestset "Apple Accelerate Mixed Precision" include("Core/test_mixed_precision.jl")
-                activate_group_env(joinpath(@__DIR__, "qa"))
+                activate_group_env(joinpath(@__DIR__, "AppleAccelerate"))
                 return @time @safetestset "Apple Accelerate Allocation QA" include("qa/allocations.jl")
             end,
             # STRUMPACK runs in the base env: STRUMPACK_jll is a base test dep (the
@@ -164,7 +172,8 @@ else
             # former bespoke GPU.yml workflow). LinearSolveCUDA kept as an alias.
             "GPU" => (;
                 env = joinpath(@__DIR__, "GPU"), body = function ()
-                    return @time @safetestset "CUDA" include("GPU/cuda.jl")
+                    @time @safetestset "CUDA" include("GPU/cuda.jl")
+                    return @time @safetestset "Reactant CUDA callback" include("GPU/reactant.jl")
                 end
             ),
             "LinearSolvePardiso" => (;

@@ -19,7 +19,7 @@ LinearSolve = {path = "../.."}
 LinearAlgebra = "1.10"
 LinearSolve = "5"
 MPI = "0.20"
-PETSc = "0.4.10"
+PETSc = "0.4.10, 0.6"
 PartitionedArrays = "0.5"
 Random = "1.10"
 SafeTestsets = "0.1, 1"

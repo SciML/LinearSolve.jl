@@ -185,7 +185,7 @@ external_internal_accesses = (
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),
     :checknonsingular, :generic_lufact!, :lupivottype, :lutype, :get_config,
     :get_num_threads, :set_num_threads, :chkfinite, :chklapackerror, :chktrans,
-    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"),
+    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"), Symbol("potrf!"),
     # SparseArrays (+ .SPQR)
     :AbstractSparseMatrixCSC, :CHOLMOD, :SPQR, :UMFPACK, :getcolptr, :QRSparse,
     # AMDGPU (+ .rocBLAS / .rocSOLVER)

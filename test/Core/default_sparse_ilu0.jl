@@ -152,6 +152,26 @@ end
                 A2d_unshifted, zeros(size(A2d_unshifted, 1)), OperatorAssumptions(true)
             ).alg === DAC.SupernodalLUFactorization
 
+            # Weakly shifted 2D 5-pt stencils (ratio 1.0025 / 1.0125) stay on SupernodalLU:
+            # ILU(0)-GMRES takes too many iterations to beat direct LU on refactor / re-solve.
+            for weak_shift in (0.01, 0.05)
+                A2d_weak = _ilu0_test_lap2d_5pt(125; shift = weak_shift)
+                @test LinearSolve.defaultalg(
+                    A2d_weak, zeros(size(A2d_weak, 1)), OperatorAssumptions(true)
+                ).alg === DAC.SupernodalLUFactorization
+            end
+
+            # Neumann-boundary 2D FD at N = 40_000 with δ = 0.01 (ratio 1.0025) stays direct.
+            d_neu = fill(2.0, 200)
+            d_neu[1] = 1.0
+            d_neu[end] = 1.0
+            T_neu = spdiagm(-1 => fill(-1.0, 199), 0 => d_neu, 1 => fill(-1.0, 199))
+            I_neu = sparse(I, 200, 200)
+            A2d_neu_weak = kron(I_neu, T_neu) + kron(T_neu, I_neu) + 0.01 * I
+            @test LinearSolve.defaultalg(
+                A2d_neu_weak, zeros(size(A2d_neu_weak, 1)), OperatorAssumptions(true)
+            ).alg === DAC.SupernodalLUFactorization
+
             A2d_large = _ilu0_test_lap2d_5pt(125; shift = 0.1)
             @test size(A2d_large, 1) >= 15_000
             @test LinearSolve.defaultalg(

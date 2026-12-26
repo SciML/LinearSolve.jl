@@ -1062,6 +1062,18 @@ function _batch_buffer!(cache, src)
 end
 
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
+    if _is_direct_ldiv(cache.alg)
+        # `DirectLdiv!` holds no factorization to reuse, so there is no forward solve to
+        # prepare: solve with `adjoint(A)` directly and report a breakdown.
+        u, status = _direct_adjoint_solve(cache.A, cache.b)
+        copyto!(cache.u, u)
+        status === nothing ||
+            @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+        return SciMLBase.build_linear_solution(
+            cache.alg, cache.u, nothing, nothing;
+            retcode = status === nothing ? ReturnCode.Success : first(status)
+        )
+    end
     alg = cache.alg
     b = cache.b
     if cache.isfresh

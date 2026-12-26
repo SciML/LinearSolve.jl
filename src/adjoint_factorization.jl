@@ -334,6 +334,15 @@ end
 
 function _adjoint_solve_result(cache::LinearCache, b, A = cache.A)
     alg = cache.alg
+    if _is_direct_ldiv(alg)
+        # The reverse-mode rules take a vector, so a breakdown throws here rather than
+        # handing the pullback a meaningless one.
+        x, status = _direct_adjoint_solve(A, b)
+        status === nothing && return x, ReturnCode.Success
+        retcode, info = status
+        retcode === ReturnCode.Singular && throw(LinearAlgebra.SingularException(info))
+        throw(LinearAlgebra.ZeroPivotException(info))
+    end
     cached = _adjoint_factorization_solve(alg, cache.cacheval, A, b)
     cached === nothing || return cached, ReturnCode.Success
 

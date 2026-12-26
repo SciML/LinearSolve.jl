@@ -674,6 +674,301 @@ end
     end
 end
 
+@testset "A direct adjoint solve reports a singular matrix as Singular (#1443)" begin
+    rhs = [1.0, 2.0, 3.0]
+    # In each `adjoint(A)` row 2 is the sum of rows 1 and 3 (or equal to row 1), so
+    # `adjoint(A) * u = rhs` has no solution.
+    singular = Any[
+        Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], :U),
+        Bidiagonal([1.0, 0.0, 1.0], [1.0, 1.0], :L),
+    ]
+    nonsingular = Any[
+        Bidiagonal([2.0, 3.0, 4.0], [1.0, -1.0], :U),
+        Bidiagonal([2.0, 3.0, 4.0], [1.0, -1.0], :L),
+    ]
+    # `DirectLdiv!` handles a `Tridiagonal` from Julia 1.11 on, where it is also the
+    # default for `Tridiagonal` and `Bidiagonal`
+    @static if VERSION >= v"1.11"
+        push!(singular, Tridiagonal([1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0]))
+        push!(nonsingular, Tridiagonal([1.0, -1.0], [4.0, 5.0, 6.0], [2.0, 1.0]))
+        algs = (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+    else
+        algs = (DirectLdiv!(), DirectLdiv!(Val(false)))
+    end
+    for A in singular, alg in algs
+        cache = init(LinearProblem(copy(A), copy(rhs)), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Singular
+        # the vector-returning path the reverse-mode rules use throws instead of
+        # handing a wrong vector to the pullback
+        cache = init(LinearProblem(copy(A), copy(rhs)), alg)
+        @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
+            cache, copy(rhs)
+        )
+    end
+    x = [1.0, -2.0, 3.0]
+    for A in nonsingular, alg in algs
+        cache = init(LinearProblem(copy(A), adjoint(A) * x), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test cache.A == A
+        # the forward solve on the same cache is unaffected
+        cache.b = A * x
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+    end
+
+    # Triangular matrices reach `DirectLdiv!` through the `DefaultLinearSolver` wrapper.
+    U = UpperTriangular([1.0 1.0 1.0; 0.0 0.0 1.0; 0.0 0.0 1.0])
+    @test LinearSolve.defaultalg(U, rhs, LinearSolve.OperatorAssumptions(true)).alg ===
+        LinearSolve.DefaultAlgorithmChoice.DirectLdiv!
+    for alg in (nothing, DirectLdiv!())
+        cache = init(LinearProblem(copy(U), copy(rhs)), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Singular
+        cache = init(LinearProblem(copy(U), copy(rhs)), alg)
+        @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
+            cache, copy(rhs)
+        )
+    end
+    triangular = (
+        UpperTriangular([2.0 1.0 1.0; 0.0 3.0 1.0; 0.0 0.0 4.0]),
+        LowerTriangular([2.0 0.0 0.0; 1.0 3.0 0.0; 1.0 1.0 4.0]),
+    )
+    for M in triangular, alg in (nothing, DirectLdiv!())
+        cache = init(LinearProblem(copy(M), adjoint(M) * x), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+    end
+end
+
+@testset "A direct adjoint solve with overlapping b and u (#1443)" begin
+    x = [2.0, 3.0]
+    mats = Any[Bidiagonal([2.0, 3.0], [1.0], :U), Bidiagonal([2.0, 3.0], [1.0], :L)]
+    @static if VERSION >= v"1.11"
+        push!(mats, Tridiagonal([1.0], [2.0, 3.0], [-1.0]))
+        algs = (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+    else
+        algs = (DirectLdiv!(), DirectLdiv!(Val(false)))
+    end
+    # `u` one entry after `b`, one entry before it, and the same entries
+    for A in mats, alg in algs, (ib, iu) in ((1:2, 2:3), (2:3, 1:2), (1:2, 1:2))
+        rhs = adjoint(A) * x
+        buffer = zeros(3)
+        b = view(buffer, ib)
+        b .= rhs
+        cache = init(
+            LinearProblem(copy(A), b; u0 = view(buffer, iu)), alg;
+            alias = SciMLBase.LinearAliasSpecifier(alias_b = true)
+        )
+        @test Base.mightalias(cache.u, cache.b)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test adjoint(A) * sol.u ≈ rhs
+        @test cache.A == A
+    end
+end
+
+@static if VERSION >= v"1.11"
+    @testset "A direct adjoint solve on a complex Tridiagonal keeps cache.A (#1443)" begin
+        A = Tridiagonal([1.0 + 2im, -1.0im], [4.0 + 1im, 5.0 - 2im, 6.0 + 0im], [2.0 - 1im, 1.0 + 1im])
+        for alg in (nothing, DirectLdiv!(), DirectLdiv!(Val(false)))
+            x = [1.0 + 1im, -2.0, 3.0im]
+            cache = init(LinearProblem(copy(A), adjoint(A) * x), alg)
+            for y in (x, [2.0im, 1.0 - 1im, -1.0])
+                cache.b = adjoint(A) * y
+                sol = solve!(cache; adjoint = true)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ y
+                @test cache.A == A
+            end
+        end
+    end
+end
+
+@testset "A direct adjoint solve reports a zero LDLt pivot as Failure (#1443)" begin
+    # invertible, but the unpivoted LDLt of a `SymTridiagonal` meets a zero pivot
+    A = SymTridiagonal([0.0, 1.0], [1.0])
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        cache = init(LinearProblem(copy(A), [1.0, 2.0]), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        cache = init(LinearProblem(copy(A), [1.0, 2.0]), alg)
+        @test_throws LinearAlgebra.ZeroPivotException LinearSolve._adjoint_solve(
+            cache, [1.0, 2.0]
+        )
+    end
+end
+
+# A user-defined operator whose `ldiv!` goes through a sparse LU, for `A` and its
+# adjoint. UMFPACK reports a singular matrix as `SingularException(0)`, without a pivot
+# index.
+struct SparseLUOperator{M, F} <: AbstractMatrix{Float64}
+    A::M
+    F::F
+end
+SparseLUOperator(A) = SparseLUOperator(A, lu(A; check = false))
+Base.size(A::SparseLUOperator) = size(A.A)
+Base.getindex(A::SparseLUOperator, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::SparseLUOperator) = A
+function LinearAlgebra.ldiv!(u::AbstractVector, A::SparseLUOperator, b::AbstractVector)
+    return ldiv!(u, A.F, b)
+end
+function LinearAlgebra.ldiv!(
+        u::AbstractVector, A::Adjoint{<:Any, <:SparseLUOperator}, b::AbstractVector
+    )
+    return ldiv!(u, adjoint(parent(A).F), b)
+end
+
+@testset "A direct adjoint solve reports SingularException(0) as Singular (#1443)" begin
+    # rows 1 and 2 of `adjoint(S)` are equal, so `adjoint(S) * u = rhs` has no solution
+    S = SparseLUOperator(sparse([1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0]))
+    rhs = [1.0, 2.0, 3.0]
+    @test_throws LinearAlgebra.SingularException(0) ldiv!(zeros(3), adjoint(S), rhs)
+    A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
+    x = [1.0, -2.0, 3.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        cache = init(LinearProblem(S, copy(rhs)), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Singular
+        # the vector-returning path the reverse-mode rules use throws
+        cache = init(LinearProblem(S, copy(rhs)), alg)
+        @test_throws LinearAlgebra.SingularException LinearSolve._adjoint_solve(
+            cache, copy(rhs)
+        )
+        cache = init(LinearProblem(A, adjoint(A.A) * x), alg)
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test LinearSolve._adjoint_solve(cache, adjoint(A.A) * x) ≈ x
+    end
+end
+
+@testset "The DirectLdiv! pullback takes sparse and strided cotangents (#1443)" begin
+    A = SparseLUOperator(sparse([4.0 1.0 0.0; 2.0 4.0 1.0; 0.0 1.0 4.0]))
+    b = [1.0, 2.0, 3.0]
+    # UMFPACK takes neither a sparse nor a strided vector
+    strided = view([0.0, 9.0, 1.0, 9.0, 0.0], 1:2:5)
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false))),
+            ∂u in ([0.0, 1.0, 0.0], sparsevec([2], [1.0], 3), strided)
+
+        sol, pullback = Zygote.ChainRulesCore.rrule(solve, LinearProblem(A, copy(b)), alg)
+        @test sol.u ≈ Matrix(A) \ b
+        ∂prob = pullback((; u = ∂u))[2]
+        λ = adjoint(Matrix(A)) \ Array(∂u)
+        @test ∂prob.b ≈ λ
+        @test ∂prob.A ≈ -λ * adjoint(sol.u)
+    end
+    @test parent(strided) == [0.0, 9.0, 1.0, 9.0, 0.0]
+end
+
+# An operator whose adjoint `ldiv!` takes only a `Vector`.
+struct VectorAdjointSolve{M} <: AbstractMatrix{Float64}
+    A::M
+end
+Base.size(A::VectorAdjointSolve) = size(A.A)
+Base.getindex(A::VectorAdjointSolve, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::VectorAdjointSolve) = A
+function LinearAlgebra.ldiv!(u::AbstractVector, A::VectorAdjointSolve, b::AbstractVector)
+    return copyto!(u, A.A \ b)
+end
+function LinearAlgebra.ldiv!(
+        u::Vector{Float64}, A::Adjoint{<:Any, <:VectorAdjointSolve}, b::Vector{Float64}
+    )
+    return copyto!(u, adjoint(parent(A).A) \ b)
+end
+
+@testset "A direct adjoint solve with an aliased view for b (#1443)" begin
+    A = VectorAdjointSolve([2.0 1.0; 0.0 4.0])
+    x = [1.0, 2.0]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        buffer = [2.0, 7.0, 9.0, 7.0]
+        cache = init(
+            LinearProblem(A, view(buffer, 1:2:3)), alg;
+            alias = SciMLBase.LinearAliasSpecifier(alias_b = true)
+        )
+        @test cache.b isa SubArray
+        sol = solve!(cache; adjoint = true)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test sol.u === cache.u
+        @test buffer == [2.0, 7.0, 9.0, 7.0]
+    end
+end
+
+# An operator whose adjoint `ldiv!` overwrites the matrix it wraps.
+@static if VERSION >= v"1.11"
+    struct TridiagonalOperator{M} <: AbstractMatrix{Float64}
+        A::M
+    end
+    Base.size(A::TridiagonalOperator) = size(A.A)
+    Base.getindex(A::TridiagonalOperator, i::Int, j::Int) = A.A[i, j]
+    Base.copy(A::TridiagonalOperator) = TridiagonalOperator(copy(A.A))
+    function LinearAlgebra.ldiv!(
+            u::AbstractVector, A::TridiagonalOperator, b::AbstractVector
+        )
+        return ldiv!(u, copy(A.A), b)
+    end
+    function LinearAlgebra.ldiv!(
+            u::AbstractVector, A::Adjoint{<:Any, <:TridiagonalOperator}, b::AbstractVector
+        )
+        return ldiv!(u, adjoint(parent(A).A), b)
+    end
+
+    @testset "A direct adjoint solve keeps a wrapped matrix (#1443)" begin
+        T = Tridiagonal([1.0, -1.0], [4.0, 5.0, 6.0], [2.0, 1.0])
+        x = [1.0, -2.0, 3.0]
+        rhs = adjoint(T) * x
+        # the backend does overwrite its matrix
+        W = TridiagonalOperator(copy(T))
+        ldiv!(zeros(3), adjoint(W), rhs)
+        @test W.A != T
+        for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+            cache = init(LinearProblem(TridiagonalOperator(copy(T)), copy(rhs)), alg)
+            for _ in 1:2
+                sol = solve!(cache; adjoint = true)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ x
+                @test adjoint(T) * sol.u ≈ rhs
+                @test LinearSolve._adjoint_solve(cache, rhs) ≈ x
+                @test cache.A.A == T
+            end
+        end
+    end
+end
+
+# A `Float64` operator that solves only for `Float32` vectors, as a mixed-precision
+# backend would.
+struct Float32Solve{M} <: AbstractMatrix{Float64}
+    A::M
+end
+Base.size(A::Float32Solve) = size(A.A)
+Base.getindex(A::Float32Solve, i::Int, j::Int) = A.A[i, j]
+Base.copy(A::Float32Solve) = A
+for M in (:Float32Solve, :(Adjoint{<:Any, <:Float32Solve}))
+    @eval function LinearAlgebra.ldiv!(u::Vector{Float32}, A::$M, b::Vector{Float32})
+        return copyto!(u, Matrix(A) \ b)
+    end
+    @eval function LinearAlgebra.ldiv!(::AbstractVector, ::$M, ::AbstractVector)
+        error("this backend solves only for Float32 vectors")
+    end
+end
+
+@testset "The DirectLdiv! pullback keeps the cotangent's element type (#1443)" begin
+    A = Float32Solve([2.0 1.0; 0.0 4.0])
+    b = Float32[4, 8]
+    ∂u = Float32[2, 9]
+    for alg in (DirectLdiv!(), DirectLdiv!(Val(false)))
+        sol, pullback = Zygote.ChainRulesCore.rrule(solve, LinearProblem(A, copy(b)), alg)
+        @test sol.u ≈ Float32[1, 2]
+        ∂prob = pullback((; u = ∂u))[2]
+        @test ∂prob.b isa Vector{Float32}
+        @test ∂prob.b ≈ Float32[1, 2]
+        @test ∂prob.A ≈ -Float32[1, 2] * adjoint(sol.u)
+    end
+end
+
 @static if VERSION < v"1.11"
     @testset "adjoint after the default's QR fallback on a Tridiagonal" begin
         # On Julia 1.10 the default factors a `Tridiagonal` with LU; on this singular

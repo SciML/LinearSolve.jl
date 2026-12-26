@@ -1,157 +1,225 @@
 # SPDX-FileCopyrightText: 2026 Chris Rackauckas <accounts@chrisrackauckas.com> and contributors
 # SPDX-License-Identifier: MIT
 
-const ChainBlock = SMatrix{6, 6, Float64, 36}
-const ChainNode = SVector{6, Float64}
-const CHAIN_TOP = @SVector [1, 2, 3]
-const CHAIN_BOTTOM = @SVector [4, 5, 6]
-
-mutable struct BlockTridiagonalFactor{Ti}
+# The first p equations of each cell are D*x + B*y = f, with D diagonal.
+# Eliminating x gives a tridiagonal chain of Q-by-Q blocks for y.
+mutable struct BlockTridiagonalFactor{Ti, Q, M}
     colptr::Vector{Ti}
     rowval::Vector{Ti}
     slots::Array{Int, 3}
-    inverse::Vector{ChainBlock}
-    lower::Vector{ChainBlock}
-    inverse_upper::Vector{ChainBlock}
-    forward::Vector{ChainNode}
+    step::Int
+    stride::Int
+    dinv::Matrix{Float64}
+    top::Matrix{SVector{Q, Float64}}
+    coupling::Array{SVector{Q, Float64}, 3}
+    inverse::Vector{M}
+    lower::Vector{M}
+    inverse_upper::Vector{M}
+    forward::Vector{SVector{Q, Float64}}
     trial::Vector{Float64}
     residual::Vector{Float64}
     scale::Vector{Float64}
     norminf::Float64
     active::Bool
+    full::Union{Nothing, BlockTridiagonalFactor{Ti}}
+end
+
+@inline _cell(k, m, w, byfield) = byfield ? reverse(fldmod1(k, m)) : fldmod1(k, w)
+@inline _index(F, i, r) = 1 + (i - 1) * F.step + (r - 1) * F.stride
+
+function _chain_layout(A, m, w, byfield)
+    p = min(w - 1, 8)
+    links = 0
+    directions = zeros(UInt8, m - 1)
+    rows = rowvals(A)
+    for col in axes(A, 2)
+        j, c = _cell(col, m, w, byfield)
+        for k in nzrange(A, col)
+            i, r = _cell(rows[k], m, w, byfield)
+            if i == j
+                # Both indices cannot lie in D for an off-diagonal entry.
+                r == c || (p = min(p, max(r, c) - 1))
+            else
+                abs(i - j) == 1 || return nothing
+                p = min(p, r - 1)
+                directions[min(i, j)] |= i > j ? 0x01 : 0x02
+                links += 1
+            end
+            p > 0 && w - p <= 8 || return nothing
+        end
+    end
+    all(==(0x03), directions) || return nothing
+    return p, links
 end
 
 function chain_plan(A::SparseMatrixCSC{Float64})
     n = size(A, 1)
-    size(A, 2) == n && n >= 12 && n % 6 == 0 || return nothing
-    blocks = n ÷ 6
-    # Each node's first three rows have a diagonal leading block and no coupling
-    # to other nodes. Elimination therefore leaves those three rows unchanged.
-    lower = falses(blocks - 1)
-    upper = falses(blocks - 1)
-    slots = zeros(Int, 36, 3, blocks)
-    rows = rowvals(A)
-    @inbounds for col in 1:n
-        cb = cld(col, 6)
-        c = col - 6 * (cb - 1)
-        for k in nzrange(A, col)
-            row = rows[k]
-            rb = cld(row, 6)
-            r = row - 6 * (rb - 1)
-            offset = cb - rb
-            abs(offset) <= 1 || return nothing
-            r <= 3 && (offset != 0 || (c <= 3 && r != c)) && return nothing
-            slots[r + 6 * (c - 1), offset + 2, rb] = k
-            if offset == -1
-                lower[cb] = true
-            elseif offset == 1
-                upper[rb] = true
-            end
+    size(A, 2) == n || return nothing
+    for w in 2:16
+        m, rem = divrem(n, w)
+        m >= 2 && rem == 0 || continue
+        for byfield in (false, true)
+            layout = _chain_layout(A, m, w, byfield)
+            layout === nothing && continue
+            p, links = layout
+            q = w - p
+            # Wide, weakly linked cells are usually cheaper with sparse LU.
+            q > 3 && links < 2q * (m - 1) && continue
+            return _chain_plan(A, m, w, byfield, Val(q))
         end
     end
-    all(lower) && all(upper) || return nothing
-    return BlockTridiagonalFactor(
-        copy(getcolptr(A)), copy(rows), slots, Vector{ChainBlock}(undef, blocks),
-        Vector{ChainBlock}(undef, blocks - 1), Vector{ChainBlock}(undef, blocks - 1),
-        Vector{ChainNode}(undef, blocks), Vector{Float64}(undef, n),
-        Vector{Float64}(undef, n), Vector{Float64}(undef, n), 0.0, false
-    )
+    return nothing
 end
-
 chain_plan(::SparseMatrixCSC) = nothing
 
-chain_pattern_matches(F::BlockTridiagonalFactor, A) =
-    F.colptr == getcolptr(A) && F.rowval == rowvals(A)
-
-@inline function _chain_block(slots, values, band, node)
-    return ChainBlock(
-        ntuple(Val(36)) do entry
-            k = @inbounds slots[entry, band, node]
-            k == 0 ? 0.0 : @inbounds values[k]
+function _chain_plan(A, m, w, byfield, q)
+    rows = rowvals(A)
+    slots = zeros(Int, w * w, 3, m)
+    for col in axes(A, 2)
+        j, c = _cell(col, m, w, byfield)
+        for k in nzrange(A, col)
+            i, r = _cell(rows[k], m, w, byfield)
+            slots[r + w * (c - 1), j - i + 2, i] = k
         end
+    end
+    return _chain_storage(copy(getcolptr(A)), copy(rows), slots, byfield ? 1 : w, byfield ? m : 1, m, w, q)
+end
+
+function _chain_storage(cols, rows, slots, step, stride, m, w, ::Val{Q}) where {Q}
+    n = m * w
+    p = w - Q
+    M = SMatrix{Q, Q, Float64, Q * Q}
+    V = SVector{Q, Float64}
+    return BlockTridiagonalFactor(
+        cols, rows, slots, step, stride,
+        Matrix{Float64}(undef, p, m), Matrix{V}(undef, p, m), Array{V}(undef, p, 3, m),
+        Vector{M}(undef, m), Vector{M}(undef, m - 1), Vector{M}(undef, m - 1),
+        Vector{V}(undef, m), Vector{Float64}(undef, n), Vector{Float64}(undef, n),
+        Vector{Float64}(undef, n), 0.0, false, nothing
     )
 end
 
-@inline function _chain_inverse(D)
-    # Eliminating a small leading pivot can lose the entire top-left block
-    # to cancellation. Use pivoted LU on the full node in that case.
-    @inbounds for j in 1:3
-        if abs(D[j, j]) < max(abs(D[4, j]), abs(D[5, j]), abs(D[6, j]))
-            return inv(D)
-        end
-    end
-    Pi = SMatrix{3, 3}(LinearAlgebra.Diagonal(SVector(inv(D[1, 1]), inv(D[2, 2]), inv(D[3, 3]))))
-    QR = Pi * D[CHAIN_TOP, CHAIN_BOTTOM]
-    RP = D[CHAIN_BOTTOM, CHAIN_TOP] * Pi
-    Si = inv(D[CHAIN_BOTTOM, CHAIN_BOTTOM] - RP * D[CHAIN_TOP, CHAIN_BOTTOM])
-    U = -QR * Si
-    return vcat(hcat(Pi - U * RP, U), hcat(-Si * RP, Si))
+chain_pattern_matches(F::BlockTridiagonalFactor, cols, rows) =
+    F.colptr == cols && F.rowval == rows
+
+@inline function _entry(F, values, i, band, r, c, w)
+    k = @inbounds F.slots[r + w * (c - 1), band, i]
+    return k == 0 ? 0.0 : @inbounds values[k]
 end
 
-function chain_refactor!(F::BlockTridiagonalFactor, A)
-    values, rows = nonzeros(A), rowvals(A)
-    # Reuse the residual scratch to compute the matrix infinity norm once
-    # per numeric update. A later RHS can reuse the same bound.
+@inline function _chain_band(F::BlockTridiagonalFactor{Ti, Q, M}, values, i, band) where {Ti, Q, M}
+    p = size(F.dinv, 1)
+    w = p + Q
+    j = i + band - 2
+    S = M(
+        ntuple(Val(Q * Q)) do k
+            c, r = fldmod1(k, Q)
+            _entry(F, values, i, band, p + r, p + c, w)
+        end
+    )
+    @inbounds for c in 1:p
+        v = SVector{Q}(ntuple(r -> _entry(F, values, i, band, p + r, c, w), Val(Q)))
+        F.coupling[c, band, i] = v
+        S -= v * transpose(F.top[c, j])
+    end
+    return S
+end
+
+function chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values, allow_full) where {Ti, Q}
+    # Always retry local elimination. A coupled equation can supply a missing
+    # pivot, so retain the full-cell buffers across updates of the same pattern.
+    full = F.full
+    full === nothing || (full.active = false)
+    _chain_refactor!(F, values) && return true
+    p, m = size(F.dinv)
+    w = p + Q
+    allow_full && w <= 8 || return false
+    if full === nothing
+        full = F.full = _chain_storage(F.colptr, F.rowval, F.slots, F.step, F.stride, m, w, Val(w))
+    end
+    full.active = _chain_refactor!(full, values)
+    return full.active
+end
+
+function _chain_refactor!(F::BlockTridiagonalFactor{Ti, Q}, values) where {Ti, Q}
     fill!(F.scale, 0.0)
-    @inbounds for k in 1:nnz(A)
-        F.scale[rows[k]] += abs(values[k])
+    @inbounds for k in 1:(F.colptr[end] - 1)
+        F.scale[F.rowval[k]] += abs(values[k])
     end
     F.norminf = maximum(F.scale)
     isfinite(F.norminf) || return false
-    D = _chain_block(F.slots, values, 2, 1)
-    @inbounds for node in eachindex(F.inverse)
-        # A singular or poorly scaled Schur block needs the general solver's
-        # matching and pivot handling. `inv` of a 3×3 static matrix may return Inf.
-        Di = _chain_inverse(D)
-        maximum(abs, D) * maximum(abs, Di) < inv(sqrt(eps(Float64))) || return false
-        F.inverse[node] = Di
-        if node < length(F.inverse)
-            lower = _chain_block(F.slots, values, 1, node + 1) * Di
-            upper = _chain_block(F.slots, values, 3, node)
-            F.lower[node] = lower
-            F.inverse_upper[node] = Di * upper
-            D = _chain_block(F.slots, values, 2, node + 1) - lower * upper
+    p, m = size(F.dinv)
+    w = p + Q
+    limit = inv(sqrt(eps(Float64)))
+    @inbounds for i in 1:m, r in 1:p
+        # Bound elimination multipliers using only this pivot's row and column.
+        k = _index(F, i, r)
+        scale = F.scale[k]
+        for j in F.colptr[k]:(F.colptr[k + 1] - 1)
+            scale = max(scale, abs(values[j]))
+        end
+        d = inv(_entry(F, values, i, 2, r, r, w))
+        abs(d) * scale < limit || return false
+        F.dinv[r, i] = d
+        F.top[r, i] = d * SVector{Q}(ntuple(c -> _entry(F, values, i, 2, r, p + c, w), Val(Q)))
+    end
+    @inbounds for i in 1:m
+        D = _chain_band(F, values, i, 2)
+        if i > 1
+            L = _chain_band(F, values, i, 1)
+            F.lower[i - 1] = L
+            D -= L * F.inverse_upper[i - 1]
+        end
+        Di = inv(D)
+        maximum(abs, D) * maximum(abs, Di) < limit || return false
+        F.inverse[i] = Di
+        if i < m
+            F.inverse_upper[i] = Di * _chain_band(F, values, i, 3)
         end
     end
     return true
 end
 
-@inline function _chain_product(A, x)
-    first = muladd(A[:, 1], x[1], A[:, 2] * x[2])
-    middle = muladd(A[:, 3], x[3], A[:, 4] * x[4])
-    last = muladd(A[:, 5], x[5], A[:, 6] * x[6])
-    return (first + middle) + last
-end
-
-function _chain_sweep!(out, F, b)
-    forward = F.forward
-    rhs = reinterpret(ChainNode, b)
-    x = reinterpret(ChainNode, out)
-    @inbounds begin
-        forward[1] = rhs[1]
-        for node in 2:length(forward)
-            forward[node] = rhs[node] - _chain_product(F.lower[node - 1], forward[node - 1])
+function _chain_sweep!(out, F::BlockTridiagonalFactor{Ti, Q}, b) where {Ti, Q}
+    p, m = size(F.dinv)
+    # The correction sweep aliases b and out. Finish each local RHS before
+    # consuming it in any neighboring cell.
+    @inbounds for i in 1:m, r in 1:p
+        k = _index(F, i, r)
+        out[k] = F.dinv[r, i] * b[k]
+    end
+    @inbounds for i in 1:m
+        rhs = SVector{Q}(ntuple(r -> b[_index(F, i, p + r)], Val(Q)))
+        for j in max(1, i - 1):min(m, i + 1), c in 1:p
+            rhs -= F.coupling[c, j - i + 2, i] * out[_index(F, j, c)]
         end
-        x[end] = _chain_product(F.inverse[end], forward[end])
-        for node in (length(x) - 1):-1:1
-            x[node] = _chain_product(F.inverse[node], forward[node]) -
-                _chain_product(F.inverse_upper[node], x[node + 1])
+        i > 1 && (rhs -= F.lower[i - 1] * F.forward[i - 1])
+        F.forward[i] = F.inverse[i] * rhs
+    end
+    y = zero(SVector{Q, Float64})
+    @inbounds for i in m:-1:1
+        y = i == m ? F.forward[i] : F.forward[i] - F.inverse_upper[i] * y
+        for r in 1:Q
+            out[_index(F, i, p + r)] = y[r]
+        end
+        for r in 1:p
+            out[_index(F, i, r)] -= LinearAlgebra.dot(F.top[r, i], y)
         end
     end
-    return out
+    return nothing
 end
 
-# For a subnormal x[j], the spacing is eps(0.0) even when multiplication
-# by a large coefficient makes one such step span many residual ulps.
-# Inspect just the failed row. Only subnormal residuals get this allowance.
-function _chain_subnormal_ok(F, values, i, r)
+# Allow for rounding a subnormal solution component by one representable step.
+function _chain_subnormal_ok(F::BlockTridiagonalFactor{Ti, Q}, values, i, r) where {Ti, Q}
     abs(r) < floatmin(Float64) || return false
-    block, row = fldmod1(i, 6)
+    p, m = size(F.dinv)
+    w = p + Q
+    block, row = _cell(i, m, w, F.step == 1)
     weight = 0.0
-    @inbounds for band in 1:3, c in 1:6
-        k = F.slots[row + 6 * (c - 1), band, block]
+    @inbounds for band in 1:3, c in 1:w
+        k = F.slots[row + w * (c - 1), band, block]
         k == 0 && continue
-        j = 6 * (block + band - 3) + c
+        j = _index(F, block + band - 2, c)
         if abs(F.trial[j]) <= floatmin(Float64)
             weight += abs(values[k])
         end
@@ -159,17 +227,17 @@ function _chain_subnormal_ok(F, values, i, r)
     return abs(r) <= eps(0.0) * weight
 end
 
-function _chain_residual_ok!(F, A, b, first_sweep)
+function _chain_residual_ok!(F, values, b, first_sweep)
     residual, scale, x = F.residual, F.scale, F.trial
     copyto!(residual, b)
     scale .= abs.(b)
-    rows, values = rowvals(A), nonzeros(A)
+    rows, cols = F.rowval, F.colptr
     xmax = bmax = 0.0
     @inbounds for j in eachindex(x)
         isfinite(x[j]) || return false
         xmax = max(xmax, abs(x[j]))
         first_sweep && (bmax = max(bmax, abs(b[j])))
-        for k in nzrange(A, j)
+        for k in cols[j]:(cols[j + 1] - 1)
             i = rows[k]
             product = values[k] * x[j]
             residual[i] = muladd(-values[k], x[j], residual[i])
@@ -190,17 +258,17 @@ function _chain_residual_ok!(F, A, b, first_sweep)
     end
 end
 
-function chain_solve!(x, F::BlockTridiagonalFactor, A, b)
+function chain_solve!(x, F::BlockTridiagonalFactor, values, b)
     length(x) == length(b) == length(F.trial) ||
         throw(DimensionMismatch("right-hand side and solution must match the block factorization size"))
     _chain_sweep!(F.trial, F, b)
-    if !_chain_residual_ok!(F, A, b, true)
+    if !_chain_residual_ok!(F, values, b, true)
         # Try one correction with the same factors before discarding them. The
         # forward sweep consumes the residual before the backward sweep writes it.
         all(isfinite, F.trial) && all(isfinite, F.residual) || return false
         _chain_sweep!(F.residual, F, F.residual)
         F.trial .+= F.residual
-        _chain_residual_ok!(F, A, b, false) || return false
+        _chain_residual_ok!(F, values, b, false) || return false
     end
     copyto!(x, F.trial)
     return true

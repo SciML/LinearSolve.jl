@@ -2323,20 +2323,35 @@ RecursiveFactorization/TriangularSolve automatically.
   - `ordering`: fill-reducing ordering, `:amd` (default), `:nd`
     (pure-Julia nested dissection — best for large 3D meshes), `:natural`, or
     `:block_tridiagonal`. The last option tries block elimination on Float64 CSC
-    matrices with consecutive six-variable nodes and diagonal leading 3×3 blocks.
+    matrices ordered by cell or by field. Each cell has one to eight local
+    variables followed by one to eight coupled variables. A local equation
+    involves its own variable and any coupled variables in the same cell.
+    Coupled equations may use all variables in their cell and either neighbor.
+    Adjacent cells must connect both ways. With more than three coupled variables
+    the two off-diagonal blocks per interface must together average at least
+    two stored entries per coupled variable. Eliminating the local variables
+    leaves a block-tridiagonal system in the coupled variables.
     It checks the stored pattern when the matrix is replaced and the backward
     error after each solve, refining once when needed. Unsuitable layouts, rejected
     block pivots, and failed residual checks use ordinary supernodal LU with
-    natural ordering. A numeric failure keeps the pattern plan so the next matrix
-    update can try block elimination again. This mode works with the full stored
-    pattern when using `NonstructuralZeros.None`.
+    AMD ordering for detected field-major chains and natural ordering otherwise.
+    If matching is disabled, cells of up to eight variables can use a full
+    block pivot when local elimination fails. On numeric fallback to ordinary
+    LU, `matching = :auto` requests matching and scaling.
+    If fallback perturbs pivots, each row must also pass a residual check.
+    The next matrix update can retry the same plan. This mode uses the full stored
+    pattern when using `NonstructuralZeros.None`. For a fixed wide cell-major
+    matrix with many right-hand sides, also benchmark `ordering = :natural`.
+    Block elimination checks the residual on every solve.
     For nearly singular systems a small backward error can still leave
     individual solution components with the wrong sign.
     Explicit matching, threading, a custom dense solver, or non-vector right-hand
     sides select the ordinary supernodal path.
   - `matching`: maximum-weight matching + scaling preprocessing, `:auto`
     (default — enabled when the diagonal is structurally weak), `true`, or
-    `false`.
+    `false`. For explicit matching or automatic matching on block fallback,
+    a numerical update that perturbs pivots with reused matching triggers
+    one fresh analysis with the current matrix values.
   - `eps_pivot`: static pivoting perturbation threshold (relative to
     `‖A‖`). Defaults to `1e-8`.
   - `threaded`: opt-in supernodal-elimination-tree parallel factorization

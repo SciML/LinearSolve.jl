@@ -217,6 +217,17 @@ end
                 CUDSS.cudss_get(solver, "matching_alg") != 0
         end
 
+        function unmatched_analysis(A)
+            if pkgversion(CUDSS) < v"1"
+                return LinearSolve.ArrayInterface.lu_instance(A)
+            end
+            solver = CUDSS.CudssSolver(A, "G", 'F')
+            CUDSS.cudss_set(solver, "matching_alg", "none")
+            n = size(A, 1)
+            CUDSS.cudss("analysis", solver, similar(A.nzVal, n), similar(A.nzVal, n))
+            return solver
+        end
+
         @testset "$name" for (name, alg) in (("default", nothing), ("LUFactorization", LUFactorization()))
             cache = init(LinearProblem(dA, db), alg)
             sol = solve!(cache)
@@ -267,7 +278,7 @@ end
                 alias = LinearAliasSpecifier(alias_b = true)
             )
             @test cache.u === cache.b
-            cache.cacheval = LinearSolve.ArrayInterface.lu_instance(dA)
+            cache.cacheval = unmatched_analysis(dA)
             sol = solve!(cache)
             @test SciMLBase.successful_retcode(sol)
             @test relres(sol.u) < 1.0e-10
@@ -294,7 +305,7 @@ end
         # result is asserted here; the next testset forces the retry.
         @testset "an unmatched analysis ends with a finite solution" begin
             cache = init(LinearProblem(dA, db), LUFactorization())
-            cache.cacheval = LinearSolve.ArrayInterface.lu_instance(dA)
+            cache.cacheval = unmatched_analysis(dA)
             sol = solve!(cache)
             @test SciMLBase.successful_retcode(sol)
             @test all(isfinite, Array(sol.u))
@@ -307,7 +318,7 @@ end
             b_nan = copy(b)
             b_nan[1] = NaN
             cache = init(LinearProblem(dA, CuVector(b_nan)), LUFactorization())
-            cache.cacheval = LinearSolve.ArrayInterface.lu_instance(dA)
+            cache.cacheval = unmatched_analysis(dA)
             @test !matched(cache.cacheval)
             sol = solve!(cache)
             @test sol.retcode == ReturnCode.Failure

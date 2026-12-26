@@ -378,16 +378,26 @@ end
         # Missing diagonal (unshifted)
         A_nodiag = sparse([1, 2, 1], [2, 1, 1], [1.0, 1.0, 2.0], 2, 2)
         P_nd = ilu0(A_nodiag)
-        @test !issuccess(P_nd)
-        @test (P_nd \ [3.0, 4.0]) == [3.0, 4.0]
-        @test_throws ZeroPivotException ilu0(A_nodiag; check = true)
+        @test issuccess(P_nd)
+        @test P_nd.match.active
+        @test (P_nd \ [3.0, 4.0]) ≈ [4.0, -5.0] rtol = 1.0e-12
+        @test issuccess(ilu0(A_nodiag; check = true))
+        P_nd_off = ilu0(A_nodiag; matching_fallback = false)
+        @test !issuccess(P_nd_off)
+        @test (P_nd_off \ [3.0, 4.0]) == [3.0, 4.0]
+        @test_throws ZeroPivotException ilu0(A_nodiag; check = true, matching_fallback = false)
 
         # Direct zero pivot and elimination-induced zero pivot
         A_z1 = sparse([1, 2, 1, 2], [1, 1, 2, 2], [0.0, 1.0, 1.0, 2.0], 2, 2)
         P_z1 = ilu0(A_z1)
-        @test !issuccess(P_z1)
-        @test (P_z1 \ [1.0, 2.0]) == [1.0, 2.0]
-        @test_throws ZeroPivotException ilu0(A_z1; check = true)
+        @test issuccess(P_z1)
+        @test P_z1.match.active
+        @test (P_z1 \ [1.0, 2.0]) ≈ [0.0, 1.0] rtol = 1.0e-12
+        @test issuccess(ilu0(A_z1; check = true))
+        P_z1_off = ilu0(A_z1; matching_fallback = false)
+        @test !issuccess(P_z1_off)
+        @test (P_z1_off \ [1.0, 2.0]) == [1.0, 2.0]
+        @test_throws ZeroPivotException ilu0(A_z1; check = true, matching_fallback = false)
 
         A_z2 = sparse([1, 2, 1, 2], [1, 1, 2, 2], [2.0, 2.0, 2.0, 2.0], 2, 2)
         P_z2 = ilu0(A_z2)
@@ -410,8 +420,130 @@ end
         @test_throws ArgumentError ilu0(A_nan_off; check = true)
 
         A_sub = sparse([1, 2], [1, 2], [1.0e-315, 1.0], 2, 2)
-        @test !issuccess(ilu0(A_sub))
-        @test_throws ArgumentError ilu0(A_sub; check = true)
+        P_sub = ilu0(A_sub)
+        @test issuccess(P_sub)
+        @test P_sub.match.active
+        @test issuccess(ilu0(A_sub; check = true))
+        @test !issuccess(ilu0(A_sub; matching_fallback = false))
+        @test_throws ArgumentError ilu0(A_sub; check = true, matching_fallback = false)
+    end
+
+    @testset "Static pivot perturbation" begin
+        # Full rank in exact arithmetic is not required here: ILU(0) without
+        # pivoting breaks down on the elimination-induced zero pivot at column 2.
+        A_zero = sparse([1, 2, 1, 2], [1, 1, 2, 2], [2.0, 2.0, 2.0, 2.0], 2, 2)
+        P_plain = ilu0(A_zero)
+        @test !issuccess(P_plain)
+        P = ilu0(A_zero; pivot_eps = 1.0e-8)
+        @test issuccess(P)
+        @test P.nperturbed == 1
+        L, U = extract_lu(P)
+        @test U[2, 2] == 2.0e-8
+        @test P \ [4.0, 4.0] isa Vector{Float64}
+
+        # Tiny negative real pivots keep their sign; complex pivots keep their phase.
+        A_tiny = sparse([1, 2, 1, 2], [1, 1, 2, 2], [1.0, 1.0, 1.0, 1.0 - 1.0e-12], 2, 2)
+        P_tiny = ilu0(A_tiny; pivot_eps = 1.0e-8)
+        @test issuccess(P_tiny)
+        @test P_tiny.nperturbed == 1
+        _, U_tiny = extract_lu(P_tiny)
+        @test U_tiny[2, 2] == -1.0e-8
+
+        A_complex = sparse(
+            [1, 2, 1, 2], [1, 1, 2, 2],
+            ComplexF64[1.0, 1.0, 1.0, 1.0 - 1.0e-12im], 2, 2
+        )
+        P_complex = ilu0(A_complex; pivot_eps = 1.0e-8)
+        @test issuccess(P_complex)
+        _, U_complex = extract_lu(P_complex)
+        @test abs(abs(U_complex[2, 2]) - 1.0e-8) < 1.0e-15
+
+        # Healthy matrices are bitwise identical and warm paths remain allocation-free.
+        A = test_2d_5pt(12)
+        P0 = ilu0(A)
+        P1 = ilu0(A; pivot_eps = 1.0e-8)
+        @test P1.nperturbed == 0
+        @test P1.l_nzval == P0.l_nzval
+        @test P1.u_nzval == P0.u_nzval
+        @test P1.inv_diag == P0.inv_diag
+        nonzeros(A) .*= 1.01
+        @test alloc_ilu0!(P1, A) == 0
+        b = ones(size(A, 1))
+        y = copy(b)
+        @test alloc_ldiv!(y, P1, b) == 0
+
+        precs = ILU0Precs{Float64, Int}(pivot_eps = 1.0e-8)
+        P_precs, _ = precs(A_zero, nothing)
+        @test issuccess(P_precs)
+        @test P_precs.nperturbed == 1
+        @test_throws ArgumentError ilu0(A; pivot_eps = -1.0)
+        @test_throws ArgumentError ILU0Precs(pivot_eps = -1.0)
+    end
+
+    @testset "MC64 matching/scaling fallback" begin
+        # The scalar factorization cannot pivot around the missing diagonal.  MC64
+        # swaps the rows, making the zero-fill factorization exact on this triangular pattern.
+        A = sparse([1, 2, 1], [2, 1, 1], [1.0, 1.0, 2.0], 2, 2)
+        P = ilu0(A)
+        @test issuccess(P)
+        @test P.match.active
+        b = [3.0, 4.0]
+        x = A \ b
+        y = copy(b)
+        @test ldiv!(y, P, b) ≈ x rtol = 1.0e-12 atol = 1.0e-12
+        @test alloc_ldiv!(y, P, b) == 0
+
+        A2 = copy(A)
+        nonzeros(A2) .*= 3.0
+        @test alloc_ilu0!(P, A2) == 0
+        @test (P \ b) ≈ (A2 \ b) rtol = 1.0e-12 atol = 1.0e-12
+
+        B = repeat(b, 1, 2)
+        Y = copy(B)
+        @test ldiv!(Y, P, B) ≈ A2 \ B rtol = 1.0e-12 atol = 1.0e-12
+
+        # Large value drift keeps the initial matching allocation-free.  Zeroing the
+        # matched first pivot forces a breakdown and a one-time re-match to the
+        # structurally slower but numerically valid identity matching.
+        I3 = [2, 3, 3, 1, 1, 2]
+        J3 = [1, 1, 2, 2, 3, 3]
+        V3 = [100.0, 1.0, 100.0, 1.0, 100.0, 1.0]
+        A_drift = sparse(I3, J3, V3, 3, 3)
+        P_drift = ilu0(A_drift)
+        @test issuccess(P_drift)
+        @test P_drift.match.active
+        initial_perm = copy(P_drift.match.rowperm)
+        A_drift2 = copy(A_drift)
+        nonzeros(A_drift2) .*= 1.01
+        @test alloc_ilu0!(P_drift, A_drift2) == 0
+        @test P_drift.match.rowperm == initial_perm
+
+        A_break = copy(A_drift)
+        A_break[2, 1] = 0.0
+        ilu0!(P_drift, A_break)
+        @test issuccess(P_drift)
+        @test P_drift.match.rowperm != initial_perm
+        P_break_fresh = ilu0(A_break)
+        @test (P_drift \ ones(3)) ≈ (P_break_fresh \ ones(3)) rtol = 1.0e-12 atol = 1.0e-12
+
+        # Matching uses the shifted sparse operator for diagonal mass matrices and
+        # remains valid and allocation-free across WOperator gamma changes.
+        J = sparse([1, 2], [2, 1], [1.0, 1.0], 2, 2)
+        mdiag = [1.0, 0.0]
+        W = WOperator{true}(Diagonal(mdiag), 0.5, J, zeros(2))
+        PW = ilu0(W)
+        @test issuccess(PW)
+        @test PW.match.active
+        @test (PW \ ones(2)) ≈ ((J - Diagonal(mdiag) / 0.5) \ ones(2)) rtol = 1.0e-12
+        W.gamma = 0.25
+        @test alloc_ilu0!(PW, W) == 0
+        @test (PW \ ones(2)) ≈ ((J - Diagonal(mdiag) / 0.25) \ ones(2)) rtol = 1.0e-12
+
+        precs = ILU0Precs{Float64, Int}()
+        Pw, _ = precs(W, nothing)
+        @test issuccess(Pw)
+        @test Pw.match.active
+        @test alloc_precs!(precs, W) == 0
     end
 
     @testset "WOperator support (UniformScaling, Diagonal, MatrixOperator, general)" begin
@@ -468,20 +600,23 @@ end
         mdiag_bad[3] = 0.0
         W_diag_bad = WOperator{true}(Diagonal(mdiag_bad), 0.4, J, zeros(n))
         P_diag_bad = ilu0(W_diag_bad)
-        @test !issuccess(P_diag_bad)
-        @test (P_diag_bad \ b) == b
+        @test issuccess(P_diag_bad)
+        @test P_diag_bad.match.active
+        @test (P_diag_bad \ b) ≈ (ilu0(J - Diagonal(mdiag_bad) / 0.4) \ b) rtol = 1.0e-12 atol = 1.0e-12
+        P_diag_bad_off = ilu0(W_diag_bad; matching_fallback = false)
+        @test !issuccess(P_diag_bad_off)
+        @test (P_diag_bad_off \ b) == b
 
         # ILU0Precs rebuilds cleanly when a missing-diagonal column switches
         # between zero and nonzero Diagonal mass-matrix entries
         precs_diag = ILU0Precs{Float64, Int}()
         P_d1, _ = precs_diag(W_diag_bad, nothing)
-        @test !issuccess(P_d1)
+        @test issuccess(P_d1)
         P_d2, _ = precs_diag(W_diag, nothing)
         @test issuccess(P_d2)
-        @test P_d2.inserted_diag
         @test (P_d2 \ b) ≈ (ilu0(J - Diagonal(mdiag) / 0.8) \ b) rtol = 1.0e-12 atol = 1.0e-12
         P_d3, _ = precs_diag(W_diag_bad, nothing)
-        @test !issuccess(P_d3)
+        @test issuccess(P_d3)
 
         # Complex gamma on real J
         γc = 0.3 + 0.1im
@@ -502,8 +637,11 @@ end
         # Zero shift (UniformScaling(0.0)) on missing-diagonal J does not insert
         W_zero = WOperator{true}(0.0I, 0.5, J, zeros(n))
         P_zero = ilu0(W_zero)
-        @test !issuccess(P_zero)
-        @test !P_zero.inserted_diag
+        @test issuccess(P_zero)
+        @test P_zero.match.active
+        P_zero_off = ilu0(W_zero; matching_fallback = false)
+        @test !issuccess(P_zero_off)
+        @test !P_zero_off.inserted_diag
     end
 
     @testset "Adjoint, Transpose, and convertible AbstractSciMLOperator" begin

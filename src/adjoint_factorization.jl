@@ -319,8 +319,10 @@ function _default_adjoint_uses_forward_factors(alg::DefaultLinearSolver)
 end
 
 _adjoint_operand(alg, A) = adjoint(A)
-function _adjoint_operand(::SupernodalLUFactorization, A)
-    # SupernodalLU accesses CSC storage directly, which a lazy adjoint lacks.
+function _adjoint_operand(
+        ::Union{SupernodalLUFactorization, PureUMFPACKFactorization, SparspakFactorization}, A
+    )
+    # These access CSC storage directly, which a lazy adjoint lacks.
     mat = convert(AbstractMatrix, A)
     return issparsematrixcsc(mat) ? copy(adjoint(mat)) : adjoint(A)
 end

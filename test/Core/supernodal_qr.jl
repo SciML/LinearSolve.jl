@@ -403,4 +403,14 @@ end
             @test sol.u ≈ xref
         end
     end
+
+    A = sparse([1.0e200 1.0e200 0 0; 2.0e199 2.0e199 0 0])
+    B = [0.0 1.0e200; 2.0e199 0.0]
+    cache = init(LinearProblem(A, B), SupernodalQRFactorization(wide = :minnorm))
+    @test solve!(cache).u ≈ pinv(Matrix(A)) * B
+    cache.b = 2B
+    @test solve!(cache).u ≈ pinv(Matrix(A)) * (2B)
+    A2 = sparse([2.0e199 2.0e199 0 0; 1.0e200 1.0e200 0 0])
+    cache.A = A2
+    @test solve!(cache).u ≈ pinv(Matrix(A2)) * (2B)
 end

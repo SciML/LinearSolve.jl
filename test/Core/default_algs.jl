@@ -827,6 +827,34 @@ end
     @test Pr.calls[] > 0
 end
 
+@testset "Sparse Hermitian init does not factorize the wrapper" begin
+    rng = Random.MersenneTwister(1)
+    n = 200
+    for T in (Float64, ComplexF64), uplo in (:U, :L)
+        Q = sprandn(rng, T, n, n, 0.02)
+        A = Hermitian(Q * Q' + n * I, uplo)
+        b = randn(rng, T, n)
+        prob = LinearProblem(A, b)
+        init(prob)
+        @test @allocated(init(prob)) < 5_000_000
+        cacheval(alg) = LinearSolve.init_cacheval(
+            alg, A, b, similar(b), LinearSolve.InvPreconditioner(I), I, n, 1.0e-8, 1.0e-8,
+            false, LinearSolve.OperatorAssumptions(true)
+        )
+        for alg in (
+                LUFactorization(), GenericLUFactorization(),
+                RFLUFactorization(throwerror = false), QRFactorization(),
+                QRFactorization(ColumnNorm()),
+            )
+            cacheval(alg)
+            @test @allocated(cacheval(alg)) < 500_000
+        end
+        sol = solve(prob)
+        @test sol.retcode == ReturnCode.Success
+        @test norm(A * sol.u - b) / norm(b) < 1.0e-12
+    end
+end
+
 @testset "Hermitian routes like Symmetric (#1326)" begin
     rng = Random.MersenneTwister(0)
     n = 6

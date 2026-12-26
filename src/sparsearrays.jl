@@ -1645,6 +1645,20 @@ function LinearSolve.init_cacheval(
     return nothing
 end
 
+# `lu` of a sparse `Hermitian` runs the dense algorithm; reuse the `Symmetric` instances.
+for Alg in (LUFactorization, GenericLUFactorization, RFLUFactorization, QRFactorization)
+    @eval function LinearSolve.init_cacheval(
+            alg::$Alg, A::Hermitian{<:Number, <:SparseMatrixCSC}, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        )
+        return LinearSolve.init_cacheval(
+            alg, Symmetric(parent(A)), b, u, Pl, Pr, maxiters, abstol, reltol, verbose,
+            assumptions
+        )
+    end
+end
+
 const SparseTriangular = Union{
     UpperTriangular{<:Number, <:AbstractSparseArray},
     LowerTriangular{<:Number, <:AbstractSparseArray},

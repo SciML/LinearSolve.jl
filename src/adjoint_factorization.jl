@@ -252,12 +252,33 @@ _custom_can_reuse_adjoint_factorization(::LHLFactorization, c::LHLCache) =
     c.ws isa LHLWorkspace
 _custom_can_reuse_adjoint_factorization(::LHLFactorization, ::Any) = false
 
-# `σI + τJ` assembled — the adjoint the reverse pass forms its residual against. A
-# `WOperator`'s own `adjoint` does not track `update_gamma!` (its forward `mul!` does, but
-# the adjoint keeps the γ it was built with), so refinement must not lean on `A'`; and the
-# generic reverse fallback cannot factorize an `adjoint(WOperator)` at all, so the sparse
-# branch assembles the matrix here too.
+# The reverse pass builds `σI + τJ` from the shift pair. A `WOperator`'s own `adjoint` does
+# not track `update_gamma!` (its forward `mul!` does, but the adjoint keeps the γ it was
+# built with), so refinement must not lean on `A'`; and the generic reverse fallback cannot
+# factorize an `adjoint(WOperator)` at all, so the sparse branch assembles the matrix.
 _lhl_system_matrix(σ, τ, J) = σ * I + τ * J
+
+# `σI + τJ` without forming it, for the refinement residual, which only multiplies by it.
+struct _LHLShifted{TS, TT, TJ}
+    σ::TS
+    τ::TT
+    J::TJ
+end
+Base.adjoint(M::_LHLShifted) = _LHLShifted(conj(M.σ), conj(M.τ), M.J')
+function LinearAlgebra.mul!(y::AbstractVector, M::_LHLShifted, x::AbstractVector)
+    _lhl_mul!(y, M.J, x)
+    @. y = M.τ * y + M.σ * x
+    return y
+end
+_lhl_mul!(y, J, x) = mul!(y, J, x)
+# `J' * x` for a real `J` and complex `x` has no BLAS method and the generic one is slow,
+# so multiply the 2×n real view of `x` by `J` instead.
+function _lhl_mul!(
+        y::StridedVector{Complex{T}}, J::Adjoint{T, Matrix{T}}, x::StridedVector{Complex{T}}
+    ) where {T <: Union{Float32, Float64}}
+    mul!(reinterpret(reshape, T, y), reinterpret(reshape, T, x), parent(J))
+    return y
+end
 
 function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLCache, A, b)
     (A isa AbstractMatrix || A isa WOperator) || return nothing
@@ -268,7 +289,7 @@ function _custom_adjoint_factorization_solve(alg::LHLFactorization, c::LHLCache,
         ws.info == 0 || return nothing                 # singular shift: let the caller report it
         T = promote_type(eltype(b), typeof(ws.σ))      # complex when the shift or b is
         x = copyto!(similar(b, T), b)
-        M = alg.refine > 0 ? _lhl_system_matrix(σ, τ, J) : nothing
+        M = alg.refine > 0 ? _LHLShifted(σ, τ, J) : nothing
         return _lhl_adjoint_reuse_solve!(x, M, b, ws, alg.refine)
     end
     # sparse LHL has no adjoint reduction: solve the adjoint of the assembled system.

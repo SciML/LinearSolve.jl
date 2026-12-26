@@ -74,15 +74,37 @@ function _zero_rhs(A, b)
     return fill!(similar(b, (size(A, 2), Base.tail(size(b))...)), zero(eltype(b)))
 end
 
+function _lu_backward_ok(A, b, u)
+    T = real(eltype(b))
+    tol = T(64) * T(max(size(A)...)) * eps(T)
+    r = A * u - b
+    normA = sqrt(sum(abs2, A))
+    if ndims(b) == 1
+        scale = normA * sqrt(sum(abs2, u)) + sqrt(sum(abs2, b))
+        return all(isfinite, u) & (sum(abs2, r) <= (tol * scale)^2)
+    else
+        norm_u = sqrt.(sum(abs2, u; dims = 1))
+        norm_b = sqrt.(sum(abs2, b; dims = 1))
+        scale = normA .* norm_u .+ norm_b
+        return all(isfinite, u) & all(sum(abs2, r; dims = 1) .<= (tol .* scale) .^ 2)
+    end
+end
+
 function _square_solve(A, b, alg)
     F = LinearAlgebra.lu(A; check = false)
     ok = LinearAlgebra.issuccess(F)
     u_lu = F \ b
+    good_lu = ok & _lu_backward_ok(A, b, u_lu)
     if alg isa LUFactorization
-        return ifelse.(ok, u_lu, _zero_rhs(A, b))
+        u = ifelse.(ok, u_lu, _zero_rhs(A, b))
+        # Guard against XLA triangular_solve losing backward accuracy on tiny pivots when info == 0.
+        Reactant.@trace track_numbers = false if ok & !good_lu
+            u = _svd_solve(A, b)
+        end
+        return u
     end
     u = u_lu
-    Reactant.@trace track_numbers = false if !ok
+    Reactant.@trace track_numbers = false if !good_lu
         u = _svd_solve(A, b)
     end
     return u

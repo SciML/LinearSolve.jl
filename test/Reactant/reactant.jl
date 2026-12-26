@@ -189,3 +189,35 @@ end
         @test Array(@jit deriv(A_reactant, b_reactant, dbr)) ≈ A \ db
     end
 end
+
+
+@testset "tiny-pivot and rank-deficient square solves match backward accuracy" begin
+    A_tiny = Float32[-12 18 -3; 0 0 -9; -8 prevfloat(12.0f0) -5]
+    b_tiny = Float32[18, -18, 6]
+    B_tiny = hcat(b_tiny, 2.0f0 .* b_tiny)
+    A_tiny_r = Reactant.to_rarray(A_tiny)
+    b_tiny_r = Reactant.to_rarray(b_tiny)
+    B_tiny_r = Reactant.to_rarray(B_tiny)
+    for fn in (solve_once, (A, b) -> solve(LinearProblem(A, b), LUFactorization()).u)
+        u = Array(@jit fn(A_tiny_r, b_tiny_r))
+        @test all(isfinite, u)
+        @test norm(A_tiny * u - b_tiny) < 1.0f-4
+        U = Array(@jit fn(A_tiny_r, B_tiny_r))
+        @test all(isfinite, U)
+        @test norm(A_tiny * U - B_tiny) < 1.0f-4
+    end
+
+    A_exact = Float32[-12 18 -3; 0 0 -9; -8 12 -5]
+    A_exact_r = Reactant.to_rarray(A_exact)
+    u_def = Array(@jit solve_once(A_exact_r, b_tiny_r))
+    @test all(isfinite, u_def)
+    @test norm(A_exact * u_def - b_tiny) < 1.0f-4
+    lu_fn(A, b) = solve(LinearProblem(A, b), LUFactorization()).u
+    u_lu = Array(@jit lu_fn(A_exact_r, b_tiny_r))
+    if issuccess(lu(A_exact; check = false))
+        @test all(isfinite, u_lu)
+        @test norm(A_exact * u_lu - b_tiny) < 1.0f-4
+    else
+        @test u_lu == zeros(Float32, 3)
+    end
+end

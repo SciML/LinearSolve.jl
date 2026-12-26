@@ -1050,6 +1050,10 @@ solution is written into `cache.u` as usual.
     return solve!(cache, cache.alg, args...; kwargs...)
 end
 
+# Kept apart from the method above so that compiling a plain `solve!(cache)` does not
+# also infer the default solver for `adjoint(A)`.
+@inline SciMLBase.solve!(cache::LinearCache) = solve!(cache, cache.alg)
+
 function _batch_buffer!(cache, src)
     u = cache.u
     if u isa AbstractMatrix && src isa AbstractMatrix && axes(u) != axes(src)

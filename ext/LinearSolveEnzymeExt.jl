@@ -282,7 +282,7 @@ function _expand_colptr_to_col_indices(
 end
 
 function _sparse_outer_sub!(dA::AbstractArray, z::AbstractVector, y::AbstractVector)
-    dA .-= z * transpose(y)
+    dA .-= z .* transpose(y)
     return dA
 end
 

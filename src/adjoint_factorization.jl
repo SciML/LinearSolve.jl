@@ -170,6 +170,14 @@ function _adjoint_factorization_solve(
 end
 _adjoint_factorization_solve(::SciMLLinearSolveAlgorithm, cacheval, A, b) = nothing
 
+# `StaticArrays.SVD` has no adjoint solve. Taking the adjoint of the pseudo-inverse that
+# its `\` applies keeps the forward solve's singular value cutoff.
+function _adjoint_factorization_solve(
+        ::SVDFactorization, cacheval, A::SMatrix{M}, b
+    ) where {M}
+    return adjoint(cacheval \ one(SMatrix{M, M, eltype(A)})) * b
+end
+
 function _adjoint_factorization_solve(
         ::Union{_DirectAdjointFactorizationReuse, _ExtractedAdjointFactorizationReuse},
         alg, cacheval, A, b

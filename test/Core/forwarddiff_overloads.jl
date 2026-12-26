@@ -9,6 +9,7 @@ using ComponentArrays
 using Sparspak
 using SpecializingFactorizations
 using RecursiveFactorization
+using IterativeSolvers
 
 function h(p)
     return (
@@ -958,6 +959,55 @@ end
     sol3 = solve!(cache)
     @test getfield(cache, :dual_linear_cache) === inner
     @test ≈(sol3, Matrix(A2) \ b2, rtol = 1.0e-9)
+end
+
+@testset "DualLinearCache reinit! refactorizes only when A changes" begin
+    A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
+    new_A, new_b = h([ForwardDiff.Dual(2.0, 1.0, 0.0), ForwardDiff.Dual(2.0, 0.0, 1.0)])
+    # RFLU factorizes its copy of A in place, so a needless refactorization
+    # would factorize the LU factors and give wrong values, not just slow ones.
+    @testset "$label" for (label, A0, A1, alg) in (
+            ("Float64 A", ForwardDiff.value.(A), ForwardDiff.value.(new_A), RFLUFactorization()),
+            ("Dual A, split path", A, new_A, RFLUFactorization()),
+            ("Dual A, direct path", A, new_A, GenericLUFactorization()),
+        )
+        cache = init(LinearProblem(copy(A0), b), alg)
+        solve!(cache)
+
+        reinit!(cache; b = new_b)
+        @test !cache.isfresh
+        @test dual_isapprox(solve!(cache).u, A0 \ new_b; rtol = 1.0e-9)
+
+        reinit!(cache; A = copy(A1), reuse_precs = true)
+        @test cache.isfresh
+        @test !cache.precsisfresh
+        @test dual_isapprox(solve!(cache).u, A1 \ new_b; rtol = 1.0e-9)
+    end
+end
+
+@testset "DualLinearCache direct path after a failed factorization" begin
+    A = ForwardDiff.Dual.([1.0 2 0; 2 4 0; 0 0 1], 0.0)
+    b = ForwardDiff.Dual.([1.0, 2, 3], 1.0)
+    cache = init(LinearProblem(A, b), GenericLUFactorization())
+    @test solve!(cache).retcode == ReturnCode.Singular
+    reinit!(cache; b = 2b)
+    @test solve!(cache).retcode == ReturnCode.Singular
+end
+
+@testset "IterativeSolvers GMRES takes preconditioners refreshed by reinit!" begin
+    A = [1.0 0; 0 10]
+    precs = (A, p) -> (p === :exact ? Diagonal(diag(A)) : Diagonal([1.0, 1.0]), I)
+    alg = IterativeSolversJL_GMRES(; precs)
+    for b in ([1.0, 1.0], ForwardDiff.Dual.([1.0, 1.0], 2.0))
+        cache = init(
+            LinearProblem(A, b, :identity), alg; maxiters = 1, abstol = 1.0e-12, reltol = 1.0e-12
+        )
+        solve!(cache)
+        reinit!(cache; p = :exact)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test ForwardDiff.value.(sol.u) ≈ [1.0, 0.1]
+    end
 end
 
 struct ReinterpretTestTag end

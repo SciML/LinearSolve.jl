@@ -148,7 +148,7 @@ linearsolve_internal_accesses = (
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,
     :_custom_can_reuse_adjoint_factorization, Symbol("_direct_lu_factorize!"),
     Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv, :_gmres_blocksize,
-    :_has_ldiv, :_init_cacheval,
+    :_has_ldiv, :_init_cacheval, :_init_u0,
     :_isidentity_struct, Symbol("_ldiv!"), :_qr_fallback_adjoint_eval, :_select_eigenpairs,
     Symbol("_solve_default!"), :_sym_givens, :_used_sparse_qr_fallback,
     :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,

@@ -32,6 +32,20 @@
 
 const _ILU0_SCHEDULE_CAP_FACTOR = 16
 
+struct ILU0MatchState{Tv, Ti <: Integer}
+    active::Bool
+    rowperm::Vector{Int}
+    rowscale::Vector{Tv}
+    colscale::Vector{Tv}
+    src_map::Vector{Int}
+    B::SparseMatrixCSC{Tv, Ti}
+    work::Vector{Tv}
+    base::SparseMatrixCSC{Tv, Ti}
+    base_map::Vector{Int}
+    base_diag::Vector{Int}
+    use_base::Bool
+end
+
 """
     ILU0Preconditioner{Tv, Ti <: Integer}
 
@@ -57,20 +71,6 @@ a matching sparsity pattern with [`ilu0!`](@ref). For iterative solvers such as
 When `issuccess(P)` is `false`, `ldiv!` acts cleanly as the identity operator
 so Krylov iterations are never poisoned with `NaN` or `Inf`.
 """
-struct ILU0MatchState{Tv, Ti <: Integer}
-    active::Bool
-    rowperm::Vector{Int}
-    rowscale::Vector{Tv}
-    colscale::Vector{Tv}
-    src_map::Vector{Int}
-    B::SparseMatrixCSC{Tv, Ti}
-    work::Vector{Tv}
-    base::SparseMatrixCSC{Tv, Ti}
-    base_map::Vector{Int}
-    base_diag::Vector{Int}
-    use_base::Bool
-end
-
 mutable struct ILU0Preconditioner{Tv, Ti <: Integer}
     n::Int
     l_colptr::Vector{Int}
@@ -109,7 +109,9 @@ mutable struct ILU0Preconditioner{Tv, Ti <: Integer}
     # Fallback accumulator when schedule exceeds cap
     w::Vector{Tv}
     # Static pivot perturbation (disabled when pivot_eps is zero). The
-    # threshold is cached from the first effective matrix as documented.
+    # threshold is cached from the first matrix as documented. Time-dependent
+    # mass shifts are deliberately excluded: otherwise the small first step of
+    # a stiff integrator can fix an enormous threshold for the whole solve.
     pivot_eps::Tv
     pivot_threshold::Tv
     nperturbed::Int
@@ -172,21 +174,11 @@ end
     return ujj, npert
 end
 
-function _ilu0_effective_maxabs(::Type{Tv}, anz, shift_mode::Val, shift) where {Tv}
+function _ilu0_entry_maxabs(::Type{Tv}, anz) where {Tv}
     scale = abs(zero(Tv))
     @inbounds for x in anz
         a = abs(_ilu0_val(Tv, x))
         a > scale && (scale = a)
-    end
-    if shift_mode isa Val{:uniform}
-        a = abs(shift)
-        a > scale && (scale = a)
-    elseif shift_mode isa Val{:diagonal}
-        inv_gamma, mdiag = shift
-        for x in mdiag
-            a = abs(_ilu0_val(Tv, x) * inv_gamma)
-            a > scale && (scale = a)
-        end
     end
     return scale
 end
@@ -676,7 +668,7 @@ function _ilu0_build_and_factor(
     fail_nonfinite = false
     npert = 0
     pivot_eps_tv = convert(Tv, pivot_eps)
-    pivot_scale = iszero(pivot_eps_tv) ? abs(zero(Tv)) : _ilu0_effective_maxabs(Tv, anz, shift_mode, shift)
+    pivot_scale = iszero(pivot_eps_tv) ? abs(zero(Tv)) : _ilu0_entry_maxabs(Tv, anz)
     pivot_threshold = convert(Tv, pivot_eps_tv * pivot_scale)
 
     @inbounds for j in 1:n
@@ -1209,7 +1201,10 @@ function _ilu0_rebuild_matching_fallback!(
 end
 
 
-function _ilu0_factor_or_fallback!(
+# Numeric refactorization hot path. This is the allocation-free path used in
+# warm time-stepping loops. Cold recovery from a breakdown is deliberately kept
+# outside it: building a new matching necessarily allocates symbolic workspace.
+function _ilu0_factor_hot!(
         P::ILU0Preconditioner, source::SparseMatrixCSC, shift_mode::Val, shift, check::Bool
     )
     check_scalar = check && !P.matching_fallback
@@ -1223,6 +1218,13 @@ function _ilu0_factor_or_fallback!(
     else
         _ilu0_factor_core!(P, source, shift_mode, shift, check_scalar)
     end
+    return P
+end
+
+function _ilu0_factor_or_fallback!(
+        P::ILU0Preconditioner, source::SparseMatrixCSC, shift_mode::Val, shift, check::Bool
+    )
+    _ilu0_factor_hot!(P, source, shift_mode, shift, check)
     if !issuccess(P) && P.matching_fallback
         return _ilu0_rebuild_matching_fallback!(P, source, shift_mode, shift, check)
     end
@@ -1255,11 +1257,13 @@ back cleanly to the identity. If `check = true`, `ZeroPivotException` or
 `ArgumentError` is thrown instead.
 
 Set `pivot_eps` to a positive relative tolerance to opt into static pivot
-perturbation: pivots with magnitude at most `pivot_eps * max(abs, A)` are
-replaced by a same-sign (or same-phase complex) pivot of that magnitude. The
-threshold is computed once when the preconditioner is built and reused by
-warm `ilu0!` calls, so healthy factorizations keep bitwise-identical factors
-and bear no norm recomputation cost.
+perturbation: pivots with magnitude at most `pivot_eps` times the maximum
+absolute entry of the matrix being factored are replaced by a same-sign (or
+same-phase complex) pivot of that magnitude. For a `WOperator`, the variable
+mass-matrix shift is excluded from that scale. The threshold is computed once
+when the preconditioner is built and reused by warm `ilu0!` calls, so healthy
+factorizations keep bitwise-identical factors and bear no norm recomputation
+cost.
 """
 function ilu0(
         A::SparseMatrixCSC{Tv0, Ti}; check::Bool = false, pivot_eps::Real = 0.0,
@@ -1559,12 +1563,13 @@ end
 # -----------------------------------------------------------------------------
 
 """
-    ILU0Precs(; check = false)
-    ILU0Precs{Tv, Ti}(; check = false)
+    ILU0Precs(; check = false, pivot_eps = 0.0, matching_fallback = true)
+    ILU0Precs{Tv, Ti}(; check = false, pivot_eps = 0.0, matching_fallback = true)
 
 Callable preconditioner factory `(A, p) -> (Pl, I)` compatible with the `precs`
 keyword of [`KrylovJL_GMRES`](@ref), [`KrylovJL_BICGSTAB`](@ref),
-[`KrylovJL_FGMRES`](@ref), and other iterative solvers.
+[`KrylovJL_FGMRES`](@ref), and other iterative solvers. `pivot_eps` and
+`matching_fallback` have the same meaning as in [`ilu0`](@ref).
 
 The factory owns an internal [`ILU0Preconditioner`](@ref) and updates it in
 place with zero allocations whenever the sparsity pattern, size, and element

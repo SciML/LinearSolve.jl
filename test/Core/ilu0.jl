@@ -478,9 +478,41 @@ end
         @test P_precs.nperturbed == 1
         @test_throws ArgumentError ilu0(A; pivot_eps = -1.0)
         @test_throws ArgumentError ILU0Precs(pivot_eps = -1.0)
+
+        # A tiny initial time step makes the mass shift enormous. That shift
+        # must not inflate the cached pivot threshold for later, larger steps.
+        J = sparse([1, 2], [1, 2], [2.0, 1.0], 2, 2)
+        W_small = WOperator{true}(I, 1.0e-12, J, zeros(2))
+        P_small = ilu0(W_small; pivot_eps = 1.0e-8)
+        @test P_small.pivot_threshold == 2.0e-8
+        W_small.gamma = 0.5
+        @test issuccess(ilu0!(P_small, W_small))
+        @test P_small.pivot_threshold == 2.0e-8
+
+        # The modified factor is only a preconditioner: GMRES still converges
+        # to the solution of the unmodified stable mid-pivot system.
+        A_hard = sparse([0.5 -4.0 0.0; 4.0 -32.0 -4.0; 0.0 -3.0 -4.0])
+        x_hard = A_hard \ [1.0, 2.0, 3.0]
+        b_hard = A_hard * x_hard
+        pivot_precs = ILU0Precs{Float64, Int}(matching_fallback = false, pivot_eps = 1.0e-8)
+        sol_hard = solve(
+            LinearProblem(A_hard, b_hard),
+            KrylovJL_GMRES(gmres_restart = 50, precs = pivot_precs); reltol = 1.0e-10
+        )
+        @test sol_hard.u ≈ x_hard rtol = 1.0e-8
     end
 
     @testset "MC64 matching/scaling fallback" begin
+        # Healthy matrices never pay the lazy fallback path or change factors.
+        A_healthy = test_2d_5pt(8)
+        P_lazy = ilu0(A_healthy)
+        P_strict = ilu0(A_healthy; matching_fallback = false)
+        @test issuccess(P_lazy)
+        @test !P_lazy.match.active
+        @test P_lazy.l_nzval == P_strict.l_nzval
+        @test P_lazy.u_nzval == P_strict.u_nzval
+        @test P_lazy.inv_diag == P_strict.inv_diag
+
         # The scalar factorization cannot pivot around the missing diagonal.  MC64
         # swaps the rows, making the zero-fill factorization exact on this triangular pattern.
         A = sparse([1, 2, 1], [2, 1, 1], [1.0, 1.0, 2.0], 2, 2)

@@ -86,6 +86,16 @@ function LinearSolve.init_cacheval(
     return WorkspaceAndFactors(ws, LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt))
 end
 
+function _prepare_geqp3_workspace!(ws::QRPivotedWs, A::AbstractMatrix)
+    m, n = size(A)
+    if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
+        resize!(ws, A)
+    end
+    # geqp3 treats nonzero jpvt entries as fixed-column input flags.
+    fill!(ws.jpvt, zero(eltype(ws.jpvt)))
+    return ws
+end
+
 function LinearSolve.init_cacheval(
         alg::FastQRFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
@@ -124,15 +134,10 @@ function SciMLBase.solve!(
                 )...
             )
         else
-            ws = ws_and_fact.workspace
-            if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
-                resize!(ws, A)
-            end
+            ws = _prepare_geqp3_workspace!(ws_and_fact.workspace, A)
             if zero_rows
                 ws.jpvt .= 1:n
             else
-                # LAPACK treats nonzero pivot entries as fixed columns on input.
-                fill!(ws.jpvt, 0)
                 LAPACK.geqp3!(ws, A; resize = false)
             end
             @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)

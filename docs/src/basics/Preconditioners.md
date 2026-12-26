@@ -278,7 +278,9 @@ shift directly into the factor buffers with zero allocations.
     down, retry once with MC64 row matching and row/column scaling. This is
     lazy: a matrix that already factors successfully does not pay the matching
     cost. The matching and scaling are reused across warm value-only updates,
-    and are rebuilt if the matched factorization itself breaks down. MC64 is
+    and are rebuilt if the matched factorization itself breaks down. Building
+    or rebuilding that matching is a cold recovery step that may allocate;
+    successful warm updates then reuse it without allocating. MC64 is
     most valuable for structurally nonzero but zero-looking diagonals in
     index-1 DAE and saddle-point-like systems; it cannot repair a structurally
     singular matrix. Set `matching_fallback = false` to recover the strict

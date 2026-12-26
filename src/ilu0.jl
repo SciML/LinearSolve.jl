@@ -54,9 +54,12 @@ lower-triangular ``L`` and upper-triangular ``U``, storing strictly lower and
 strictly upper factors in split CSC arrays alongside reciprocal diagonals
 `inv_diag[j] = inv(U[j, j])`.
 
-Construct with [`ilu0`](@ref) and refactorize in place with zero allocations on
-a matching sparsity pattern with [`ilu0!`](@ref). For iterative solvers such as
-[`KrylovJL_GMRES`](@ref), prefer [`ILU0Precs`](@ref).
+Construct with [`ilu0`](@ref) and refactorize in place with [`ilu0!`](@ref).
+Successful warm refactorizations are zero-allocation on a matching sparsity
+pattern. Cold recovery that constructs a new matching after a breakdown may
+allocate once; subsequent warm updates reuse that workspace without allocating.
+For iterative solvers such as [`KrylovJL_GMRES`](@ref), prefer
+[`ILU0Precs`](@ref).
 
 # Interface
 
@@ -1354,11 +1357,13 @@ end
 Refactorize `P` in place for a matrix or operator `A` with the same sparsity
 pattern as the one used to build `P`.
 
-This path is zero-allocation for `SparseMatrixCSC` and for `WOperator` with a
-`SparseMatrixCSC` Jacobian (directly or via `MatrixOperator`) and a
-`UniformScaling` or `Diagonal` mass matrix. A dimension or sparsity-pattern
-mismatch throws `DimensionMismatch` or `ArgumentError` so stale symbolic
-analysis is never silently reused.
+Successful warm refactorizations are zero-allocation for `SparseMatrixCSC`
+and for `WOperator` with a `SparseMatrixCSC` Jacobian (directly or via
+`MatrixOperator`) and a `UniformScaling` or `Diagonal` mass matrix. Cold
+matching recovery after a breakdown may allocate once and is then reused
+allocation-free. A dimension or sparsity-pattern mismatch throws
+`DimensionMismatch` or `ArgumentError` so stale symbolic analysis is never
+silently reused.
 
 If a previous `ilu0!` call failed (`issuccess(P) == false`), a subsequent call
 with a well-posed matrix on the same pattern recovers cleanly to
@@ -1572,10 +1577,12 @@ keyword of [`KrylovJL_GMRES`](@ref), [`KrylovJL_BICGSTAB`](@ref),
 `matching_fallback` have the same meaning as in [`ilu0`](@ref).
 
 The factory owns an internal [`ILU0Preconditioner`](@ref) and updates it in
-place with zero allocations whenever the sparsity pattern, size, and element
-types match. If the pattern, size, or element type changes, or if a
-`WOperator`'s mass-matrix diagonal presence changes on a column missing from
-`J`, the preconditioner is rebuilt cleanly.
+place with zero allocations on successful warm refactorizations whenever the
+sparsity pattern, size, and element types match. Cold matching recovery after
+a breakdown may allocate once and is then reused allocation-free. If the
+pattern, size, or element type changes, or if a `WOperator`'s mass-matrix
+diagonal presence changes on a column missing from `J`, the preconditioner is
+rebuilt cleanly.
 
 Use `ILU0Precs()` for automatic value/index type selection, or
 `ILU0Precs{Tv, Ti}()` for strictly concrete, type-stable caching (for example

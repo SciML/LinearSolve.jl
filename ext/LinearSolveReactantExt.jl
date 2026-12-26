@@ -1,13 +1,33 @@
 module LinearSolveReactantExt
 
-using LinearAlgebra: UnitLowerTriangular, UnitUpperTriangular, ldiv!
-using LinearSolve: LinearSolve, DirectLdiv!, OperatorAssumptions
+using LinearAlgebra: LinearAlgebra, UnitLowerTriangular, UnitUpperTriangular, ldiv!
+using LinearSolve: LinearSolve, DirectLdiv!, LUFactorization, OperatorAssumptions,
+    SVDFactorization
 using Reactant: Reactant
 using SciMLBase: SciMLBase, LinearProblem, LinearSolution, ReturnCode
 
 Reactant._parent_type(::Type{T}) where {T <: LinearSolution} = T
 
+const NATIVE_LU_SVD_SUPPORTED = Base.pkgversion(Reactant) >= v"0.2.323"
+
 algorithm_name(alg) = isnothing(alg) ? "the default algorithm" : nameof(typeof(alg))
+
+function _supports_native_lu_svd(prob, args, kwargs)
+    NATIVE_LU_SVD_SUPPORTED || return false
+    length(args) <= 1 && isempty(kwargs) && isempty(prob.kwargs) &&
+        prob.u0 === nothing && !isempty(prob.b) || return false
+    prob.A isa Reactant.TracedRArray{<:Any, 2} &&
+        prob.b isa Reactant.TracedRArray && ndims(prob.b) <= 2 || return false
+    T = eltype(prob.A)
+    T === eltype(prob.b) && T === promote_type(real(T), Float32) || return false
+    alg = isempty(args) ? nothing : first(args)
+    return alg === nothing ||
+        (
+        alg isa LUFactorization && size(prob.A, 1) == size(prob.A, 2) &&
+            alg.pivot isa LinearAlgebra.RowMaximum && !alg.residualsafety
+    ) ||
+        (alg isa SVDFactorization && !alg.full && alg.alg === nothing)
+end
 
 function solve_route(prob, inputs, args, kwargs)
     alg = isempty(args) ? nothing : first(args)
@@ -28,6 +48,7 @@ function solve_route(prob, inputs, args, kwargs)
             )
         )
     end
+    _supports_native_lu_svd(prob, args, kwargs) && return :lu_svd
     if !applicable(Reactant.Ops.julia_callback, identity, (), inputs...)
         throw(
             ArgumentError(
@@ -39,9 +60,73 @@ function solve_route(prob, inputs, args, kwargs)
     return :callback
 end
 
+function _svd_solve(A, b)
+    F = LinearAlgebra.svd(A)
+    S = F.S
+    tol = eps(real(eltype(S))) * max(size(A)...) * maximum(S)
+    keep = S .> tol
+    safe_S = ifelse.(keep, S, one(eltype(S)))
+    invS = ifelse.(keep, inv.(safe_S), zero(eltype(S)))
+    return F.Vt' * (invS .* (F.U' * b))
+end
+
+function _zero_rhs(A, b)
+    return fill!(similar(b, (size(A, 2), Base.tail(size(b))...)), zero(eltype(b)))
+end
+
+function _lu_backward_ok(A, b, u)
+    T = real(eltype(b))
+    tol = T(64) * T(max(size(A)...)) * eps(T)
+    r = A * u - b
+    normA = sqrt(sum(abs2, A))
+    if ndims(b) == 1
+        scale = normA * sqrt(sum(abs2, u)) + sqrt(sum(abs2, b))
+        return all(isfinite, u) & (sum(abs2, r) <= (tol * scale)^2)
+    else
+        norm_u = sqrt.(sum(abs2, u; dims = 1))
+        norm_b = sqrt.(sum(abs2, b; dims = 1))
+        scale = normA .* norm_u .+ norm_b
+        return all(isfinite, u) & all(sum(abs2, r; dims = 1) .<= (tol .* scale) .^ 2)
+    end
+end
+
+function _square_solve(A, b, alg)
+    F = LinearAlgebra.lu(A; check = false)
+    ok = LinearAlgebra.issuccess(F)
+    u_lu = F \ b
+    good_lu = ok & _lu_backward_ok(A, b, u_lu)
+    if alg isa LUFactorization
+        u = ifelse.(ok, u_lu, _zero_rhs(A, b))
+        # Guard against XLA triangular_solve losing backward accuracy on tiny pivots when info == 0.
+        Reactant.@trace track_numbers = false if ok & !good_lu
+            u = _svd_solve(A, b)
+        end
+        return u
+    end
+    u = u_lu
+    Reactant.@trace track_numbers = false if !good_lu
+        u = _svd_solve(A, b)
+    end
+    return u
+end
+
+function _native_lu_svd(A, b, alg)
+    finite_A = all(isfinite, A)
+    u = _zero_rhs(A, b)
+    Reactant.@trace track_numbers = false if finite_A
+        if alg isa SVDFactorization || size(A, 1) != size(A, 2)
+            u = _svd_solve(A, b)
+        else
+            u = _square_solve(A, b, alg)
+        end
+    end
+    return u
+end
+
 function reactant_solve(prob::LinearProblem, args...; kwargs...)
     inputs = prob.u0 === nothing ? (prob.A, prob.b) : (prob.A, prob.b, prob.u0)
-    if solve_route(prob, inputs, args, kwargs) === :triangular
+    route = solve_route(prob, inputs, args, kwargs)
+    if route === :triangular
         u = if isempty(prob.b)
             order = size(prob.A, 2)
             rhs_rows = size(prob.b, 1)
@@ -54,6 +139,19 @@ function reactant_solve(prob::LinearProblem, args...; kwargs...)
         end
         return SciMLBase.build_linear_solution(
             only(args), u, nothing, nothing; retcode = ReturnCode.Success
+        )
+    elseif route === :lu_svd
+        alg = isempty(args) ? nothing : first(args)
+        # `LinearAlgebra.lu`/`svd` are Reactant overlays (not `TracedRArray` methods), so
+        # invoking them from inside `@reactant_overlay` requires `call_with_reactant`.
+        u = Reactant.call_with_reactant(_native_lu_svd, prob.A, prob.b, alg)
+        resolved_alg = alg === nothing ?
+            LinearSolve.defaultalg(prob.A, prob.b, OperatorAssumptions(size(prob.A, 1) == size(prob.A, 2))) :
+            alg
+        # `SciMLBase.LinearSolution.retcode` is strictly typed as `ReturnCode.T`, so it
+        # cannot carry a `Reactant.TracedEnum{ReturnCode.T}` yet; matches `:callback`.
+        return SciMLBase.build_linear_solution(
+            resolved_alg, u, nothing, nothing; retcode = ReturnCode.Success
         )
     end
     output_size = prob.u0 === nothing ? (size(prob.A, 2), Base.tail(size(prob.b))...) :

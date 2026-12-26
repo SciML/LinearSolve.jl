@@ -847,7 +847,7 @@ PrecompileTools.@compile_workload begin
 end
 
 export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
-    LowRankUpdatedMatrix,
+    LowRankUpdatedMatrix, update_lowrank!,
     GenericLUFactorization, GESVFactorization, SimpleLUFactorization,
     RFLUFactorization, ButterflyFactorization,
     NormalCholeskyFactorization, NormalBunchKaufmanFactorization,

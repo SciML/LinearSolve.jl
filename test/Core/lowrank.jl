@@ -160,4 +160,93 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test, Random
         @test Matrix(M) == Matrix{Float64}(I, 4, 4)
         @test solve(LinearProblem(M, b), LUFactorization()).retcode == ReturnCode.Failure
     end
+
+    # Assigning a new wrapper marks the cache fresh and refactorizes `A`. A new
+    # update with the same base only needs `A \ U` and the capacitance LU.
+    @testset "update_lowrank! reuses the factorization of A" begin
+        A = rand(n, n) + n * I
+        U = rand(n, k)
+        V = rand(n, k)
+        b = rand(n)
+        cache = init(LinearProblem(LowRankUpdatedMatrix(A, U, V), b), LUFactorization())
+        solve!(cache)
+        fact = cache.cacheval.fact
+
+        U2 = rand(n, k)
+        V2 = rand(n, k)
+        update_lowrank!(cache, U2, V2)
+        @test cache.cacheval.fact === fact
+        @test cache.isfresh == false
+        @test cache.A.U == U2
+        @test cache.A.V == V2
+        @test solve!(cache).u ≈ (A + U2 * V2') \ b rtol = 1.0e-9
+
+        C = rand(k, k) + k * I
+        ccache = init(
+            LinearProblem(LowRankUpdatedMatrix(A, U, V; C = C), b), LUFactorization()
+        )
+        solve!(ccache)
+        cfact = ccache.cacheval.fact
+        C2 = rand(k, k) + k * I
+        update_lowrank!(ccache, U2, V2; C = C2)
+        @test ccache.cacheval.fact === cfact
+        @test solve!(ccache).u ≈ (A + U2 * C2 * V2') \ b rtol = 1.0e-9
+
+        cache.A = LowRankUpdatedMatrix(A, rand(n, k), rand(n, k))
+        @test cache.isfresh == true
+        solve!(cache)
+        @test cache.cacheval.fact !== fact
+
+        m = 80
+        As = spdiagm(-1 => -ones(m - 1), 0 => 4ones(m), 1 => -ones(m - 1))
+        bs = rand(m)
+        us = rand(m)
+        vs = rand(m)
+        scache = init(LinearProblem(LowRankUpdatedMatrix(As, us, vs), bs))
+        solve!(scache)
+        sfact = scache.cacheval.fact
+        us2 = rand(m)
+        vs2 = rand(m)
+        update_lowrank!(scache, us2, vs2)
+        @test scache.cacheval.fact === sfact
+        @test scache.cacheval.fact isa SparseArrays.UMFPACK.UmfpackLU
+        @test solve!(scache).u ≈ (Matrix(As) + us2 * vs2') \ bs rtol = 1.0e-8
+    end
+
+    @testset "update_lowrank! matches a fresh solve" begin
+        A = rand(n, n) + n * I
+        b = rand(n)
+        cache = init(
+            LinearProblem(LowRankUpdatedMatrix(A, rand(n), rand(n)), b),
+            LUFactorization()
+        )
+        solve!(cache)
+        u2 = rand(n)
+        v2 = rand(n)
+        update_lowrank!(cache, u2, v2)
+        @test solve!(cache).u ≈ (A + u2 * v2') \ b rtol = 1.0e-9
+
+        spd = (X = rand(n, n); X'X + n * I)
+        Us = rand(n, k)
+        Vs = rand(n, k)
+        scache = init(
+            LinearProblem(LowRankUpdatedMatrix(spd, Us, Vs), b),
+            CholeskyFactorization()
+        )
+        solve!(scache)
+        sfact = scache.cacheval.fact
+        Us2 = rand(n, k)
+        Vs2 = rand(n, k)
+        update_lowrank!(scache, Us2, Vs2)
+        @test scache.cacheval.fact === sfact
+        @test solve!(scache).u ≈ (spd + Us2 * Vs2') \ b rtol = 1.0e-8
+    end
+
+    @testset "update_lowrank! rejects a non-low-rank cache" begin
+        cache = init(LinearProblem(rand(n, n) + n * I, rand(n)), LUFactorization())
+        @test_throws ArgumentError update_lowrank!(cache, rand(n), rand(n))
+        A = rand(n, n) + n * I
+        lcache = init(LinearProblem(LowRankUpdatedMatrix(A, rand(n), rand(n)), rand(n)))
+        @test_throws DimensionMismatch update_lowrank!(lcache, rand(n + 1), rand(n))
+    end
 end

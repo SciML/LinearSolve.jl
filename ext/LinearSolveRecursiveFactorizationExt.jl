@@ -276,7 +276,7 @@ function LinearSolve._init_u0(::ButterflyFactorization, prob_A, prob_b, A, b, u0
             !Base.mightalias(u0, A) && !Base.mightalias(u0, b)
         return u0
     end
-    return LinearSolve.__init_u0_from_Ab(A, b)
+    return nothing
 end
 
 function LinearSolve.init_cacheval(

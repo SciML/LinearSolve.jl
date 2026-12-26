@@ -1232,6 +1232,23 @@ function QRFactorization(pivot::LinearAlgebra.PivotingStrategy, inplace::Bool = 
     return QRFactorization(pivot, 16, inplace)
 end
 
+# a CPU sparse matrix behind `Adjoint`/`Transpose`, which `issparsematrixcsc` doesn't see;
+# the `true` method is in sparsearrays.jl
+_is_wrapped_sparse(A) = false
+function _wrapped_sparse_qr end
+
+# SPQR for a square or tall `A` and a dense QR for a wide one, in one type so that the
+# cache's type doesn't depend on the shape of `A`
+struct _WrappedSparseQR{S, D}
+    fact::Union{S, D}
+end
+_notsuccessful(F::_WrappedSparseQR) = _notsuccessful(F.fact)
+Base.adjoint(F::_WrappedSparseQR) = adjoint(F.fact)
+Base.:\(F::_WrappedSparseQR, b::AbstractVecOrMat) = F.fact \ (b isa SVector ? Vector(b) : b)
+function LinearAlgebra.ldiv!(x::AbstractVecOrMat, F::_WrappedSparseQR, b::AbstractVecOrMat)
+    return _ldiv!(x, F.fact, b)
+end
+
 # `qr!` stores the Householder reflectors in `A`, which these wrappers have no room
 # for (e.g. outside the band of a `Tridiagonal`), and `qr` copies them into
 # `similar(A)`, a `SparseMatrixCSC` when the bands are sparse vectors. So
@@ -1255,6 +1272,8 @@ function do_factorization(alg::QRFactorization, A, b, u)
             fact = MinNormQR(qr(copy(transpose(A))))
         elseif A isa GPUArraysCore.AnyGPUArray || is_cusparse(A) || issparsematrixcsc(A)
             fact = qr(A)
+        elseif _is_wrapped_sparse(A)
+            fact = _wrapped_sparse_qr(A, alg.pivot)
         elseif A isa _QR_DENSE_COPY_TYPES
             fact = qr(Matrix(A), alg.pivot)
         elseif alg.inplace

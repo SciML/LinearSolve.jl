@@ -689,3 +689,35 @@ end
         @test sol.u ≈ pinv(Matrix(A))' * dy
     end
 end
+
+@testset "damped KrylovJL_LSMR reverse gradient (#1505)" begin
+    # x = (A'A + λ²I)⁻¹ A'b, so the closed form is differentiable by ForwardDiff.
+    damped(A, b, λ) = (A' * A + λ^2 * I) \ (A' * b)
+    krylov_tol = (; atol = 1.0e-13, rtol = 1.0e-13)
+    for (m, n) in ((2, 1), (1, 1), (5, 3), (3, 3), (3, 5)),
+            (alg, λ) in (
+                (KrylovJL_LSMR(; λ = 0.7, krylov_tol...), 0.7),
+                (KrylovJL_LSMR(; sqd = true, krylov_tol...), 1.0),
+            )
+
+        rng = Random.MersenneTwister(1505 + 10m + n)
+        A = randn(rng, m, n)
+        b = randn(rng, m)
+        c = randn(rng, n)
+        loss(A, b) = dot(c, solve(LinearProblem(A, b), alg).u)
+        dA, db = Zygote.gradient(loss, A, b)
+        @test dA ≈ ForwardDiff.gradient(A -> dot(c, damped(A, b, λ)), A) rtol = 1.0e-6
+        @test db ≈ ForwardDiff.gradient(b -> dot(c, damped(A, b, λ)), b) rtol = 1.0e-6
+    end
+
+    # The examples of the issue: x = 2a / (a² + c² + 1) and x = a / (a² + 1).
+    alg = KrylovJL_LSMR(; λ = 1.0, atol = 1.0e-13, rtol = 1.0e-13)
+    dA = Zygote.gradient(
+        A -> solve(LinearProblem(A, [2.0, 0.0]), alg).u[1], reshape([1.0, 1.0], 2, 1)
+    )[1]
+    @test dA ≈ reshape([2 / 9, -4 / 9], 2, 1)
+    dA = Zygote.gradient(
+        A -> solve(LinearProblem(A, [1.0]), alg).u[1], fill(0.5, 1, 1)
+    )[1]
+    @test dA ≈ fill(0.48, 1, 1)
+end

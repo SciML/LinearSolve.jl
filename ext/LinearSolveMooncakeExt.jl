@@ -126,6 +126,13 @@ function Mooncake.rrule!!(
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        if sensealg.linsolve === missing
+            # A damped LSMR solve also leaves a residual term, `(b - A x) w'`.
+            terms = LinearSolve._damped_krylov_terms(
+                alg, A_orig, b_orig, u_fwd, ∂u; cache.abstol, cache.reltol, cache.verbose
+            )
+            terms === nothing || (∂A .+= first(terms) * adjoint(last(terms)))
+        end
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

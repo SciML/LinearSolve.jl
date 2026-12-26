@@ -79,7 +79,25 @@ sol = solve(LinearProblem(A_large, rand(1000)), MKLLUFactorization())
 
 ### Sparse Matrices
 
-For sparse matrices, structure matters:
+For square CPU `SparseMatrixCSC` matrices, `DefaultLinearSolver` selects among
+three pure-Julia solvers based on size, density, and bandwidth fill-in:
+
+- **Small or very sparse matrices** (`n <= 1_000`, or `n <= 10_000` with
+  density `< 2e-4`, or non-BLAS element types such as `BigFloat`):
+  `PureKLUFactorization` (low overhead, circuit-like sparsity).
+- **Medium / moderate-fill structured matrices**:
+  `SupernodalLUFactorization` (BLAS-3 supernodal sparse LU).
+- **Large or high-fill-in matrices** (`Float32`, `Float64`, `ComplexF32`, or
+  `ComplexF64` with full nonzero diagonal, `avg_deg >= 3.5`, density `<= 0.02`,
+  and either `n >= 1_024` with mean off-diagonal bandwidth `>= sqrt(n)` or
+  `n >= 15_000` with mean off-diagonal bandwidth `>= 0.4 * sqrt(n)` and strict
+  diagonal dominance on at least half the columns, or an all-zero prototype):
+  right-preconditioned `ILU(0)`-GMRES (`DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0`)
+  using `ILU0Precs` with automatic fallback to `SupernodalLUFactorization` (and
+  sparse QR if singular) on breakdown, non-convergence, non-finite values, or
+  residual-check failure. Unconfigured direct `solve(prob)` calls tighten the
+  GMRES tolerance automatically; explicit or `update_tolerances!`-updated
+  tolerances are honored as given.
 
 ```julia
 using SparseArrays
@@ -140,7 +158,7 @@ Is A diagonal? → DiagonalFactorization
 Is A tridiagonal/bidiagonal? → DirectLdiv! (Julia 1.11+) or LUFactorization  
 Is A symmetric positive definite? → CholeskyFactorization
 Is A symmetric indefinite? → BunchKaufmanFactorization
-Is A sparse? → UMFPACKFactorization or KLUFactorization
+Is A sparse? → PureKLUFactorization (small/very sparse), SupernodalLUFactorization (structured medium), or ILU(0)-GMRES with SupernodalLU fallback (large/high-fill BLAS CSC)
 Is A small dense? → RFLUFactorization or SimpleLUFactorization
 Is A large dense? → MKLLUFactorization, OpenBLASLUFactorization, or AppleAccelerateLUFactorization
 Is A GPU array? → QRFactorization or LUFactorization

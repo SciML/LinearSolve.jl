@@ -423,6 +423,9 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(SparspakFactorization(), prob1, prob2)
+        @test solve(prob1, SparspakFactorization()).retcode == ReturnCode.Success
+        cache_sp = init(prob1, SparspakFactorization())
+        @test solve!(cache_sp).retcode == ReturnCode.Success
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin
@@ -527,6 +530,11 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(LinearSolve.FastLUFactorization(), prob1, prob2)
+        @test solve(prob1, LinearSolve.FastLUFactorization()).retcode == ReturnCode.Success
+        cache_flu = init(prob1, LinearSolve.FastLUFactorization())
+        @test solve!(cache_flu).retcode == ReturnCode.Success
+        cache_flu.A = zeros(n, n)
+        @test solve!(cache_flu).retcode == ReturnCode.Singular
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
         # Column pivoting has its own workspace type.
         test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
@@ -900,6 +908,62 @@ end
         @test length(cache.cacheval.R) == nR
     end
 
+    # `A` is block diagonal, so both layouts solve the same systems.
+    @testset "Simple GMRES breakdown: restart = $restart, blocksize = $blocksize" for
+        restart in (true, false), blocksize in (0, 4)
+
+        alg = SimpleGMRES(; restart, blocksize)
+        kw = (; abstol = 0.0, reltol = 1.0e-10)
+        blk(d) = [float(i == j ? d + i : 0.3 * (i + 2j)) for i in 1:4, j in 1:4]
+        blocks(Bs...) = Matrix(blockdiag(sparse.(Bs)...))
+        # Its Krylov spaces have dimension 2, up to rounding.
+        rank1 = 3I + [0.1, 0.2, 0.3, 0.4] * [0.7, 0.1, 0.9, 0.3]'
+        b = [0.3i + 1 for i in 1:12]
+        bzero = [zeros(4); b[5:12]]
+        A = blocks(blk(10), blk(12), blk(14))
+
+        # Solve, then re-solve through the cache, which starts from another system.
+        function solve_both(A, b)
+            cache = init(LinearProblem(blocks(blk(9), blk(8), blk(7)), ones(12)), alg; kw...)
+            solve!(cache)
+            cache.A = copy(A)
+            cache.b = copy(b)
+            return solve(LinearProblem(copy(A), copy(b)), alg; kw...), solve!(cache)
+        end
+
+        @testset "$desc" for (desc, As, bs) in (
+                ("zero right-hand side block", A, bzero),
+                ("block converging exactly", blocks(2I(4), blk(12), blk(14)), b),
+                ("block converging up to rounding", blocks(blk(10), rank1, blk(14)), b),
+                ("scaled by 1e-13", 1.0e-13A, 1.0e-13b),
+                ("scaled by 1e-13, zero block", 1.0e-13A, 1.0e-13bzero),
+            )
+            for sol in solve_both(As, bs)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ As \ bs rtol = 1.0e-9
+            end
+        end
+
+        @testset "singular and inconsistent, scale = $scale" for scale in (1.0, 1.0e-13)
+            As = scale * blocks(blk(10), Diagonal([1.0, 2.0, 3.0, 0.0]), blk(14))
+            for sol in solve_both(As, scale * b)
+                @test !SciMLBase.successful_retcode(sol)
+                @test all(isfinite, sol.u)
+            end
+        end
+
+        if blocksize > 0
+            @testset "blocks of different scale" begin
+                As = blocks(1.0e13blk(10), blk(12), blk(14))
+                bs = 1.0e13b
+                for sol in solve_both(As, bs)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ As \ bs rtol = 1.0e-9
+                end
+            end
+        end
+    end
+
     # The Arnoldi loop builds its Krylov space from `Pl \ (b - Ax)`, so the
     # starting residual has to be preconditioned the same way. `_init_cacheval`
     # applied `Pl` instead of `Pl \ `, which seeded the first pass with the wrong
@@ -1057,8 +1121,12 @@ end
                     small = b5 .* 1.0e-6
                     cache.b = small
                     sol = solve!(cache)
-                    @test norm(A5 * sol.u - small) / norm(small) <= 1.0e-9
                     @test sol.retcode == ReturnCode.Success
+                    @test cache.cacheval.tol ≈ 1.0e-10 * norm(small)
+                    # IDR(s) and BiCGStab(l) update their residual recursively, and from
+                    # the previous solution the true residual can drift above `reltol`.
+                    drifts = f in (IterativeSolversJL_IDRS, IterativeSolversJL_BICGSTAB)
+                    @test norm(A5 * sol.u - small) / norm(small) <= (drifts ? 1.0e-6 : 1.0e-9)
                 end
             end
 

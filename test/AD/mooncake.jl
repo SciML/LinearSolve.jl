@@ -532,7 +532,8 @@ end
     @test iszero(db2)
 end
 
-# These factorize into `cache.A`, which the rule replaces after the forward solve.
+# These factorize into `cache.A`, which the rule leaves in place while preserving a
+# pre-factorization copy for subsequent adjoint solves.
 @testset "Second solve! reuses factors held in cache.A ($(nameof(typeof(alg))))" for alg in (
         GenericLUFactorization(), QRFactorization(),
     )
@@ -712,4 +713,92 @@ end
     # makes `sum(cache.b)` depend on `r` and `b[2]`.
     @test db ≈ [λ[1], λ[2] + 1]
     @test dr ≈ 1.0
+end
+
+@testset "Reused cache with custom sensealg.linsolve preserves unfactored A" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b1 = [2.0, -1.0]
+    b2 = [1.0, 3.0]
+    u1 = A \ b1
+    u2 = A \ b2
+    λ = A' \ ones(2)
+    val_ref = sum(u1) + 2.0 * sum(u2)
+    dA_ref = -λ * (u1 + 2.0 .* u2)'
+    db1_ref = λ
+    db2_ref = 2.0 .* λ
+
+    fwd_cases = (
+        (LUFactorization(), LinearAliasSpecifier(alias_A = true), OperatorAssumptions(true)),
+        (GenericLUFactorization(), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (QRFactorization(), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (QRFactorization(ColumnNorm()), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (SVDFactorization(), LinearAliasSpecifier(), OperatorAssumptions(true)),
+        (
+            nothing, LinearAliasSpecifier(),
+            OperatorAssumptions(true; condition = LinearSolve.OperatorCondition.VeryIllConditioned),
+        ),
+        (
+            nothing, LinearAliasSpecifier(),
+            OperatorAssumptions(true; condition = LinearSolve.OperatorCondition.SuperIllConditioned),
+        ),
+    )
+
+    for (fwd_alg, alias, assumptions) in fwd_cases,
+            adj_alg in (KrylovJL_GMRES(), LUFactorization())
+
+        function loss(A, b1, b2)
+            cache = init(
+                LinearProblem(A, b1), fwd_alg;
+                alias, assumptions, sensealg = LinearSolveAdjoint(; linsolve = adj_alg)
+            )
+            s1 = sum(solve!(cache).u)
+            cache.b = b2
+            s2 = sum(solve!(cache).u)
+            return s1 + 2.0 * s2
+        end
+        gc = prepare_gradient_cache(loss, copy(A), copy(b1), copy(b2))
+        val, (_, dA, db1, db2) = Mooncake.value_and_gradient!!(gc, loss, copy(A), copy(b1), copy(b2))
+        @test val ≈ val_ref
+        @test dA ≈ dA_ref
+        @test db1 ≈ db1_ref
+        @test db2 ≈ db2_ref
+    end
+
+    function same_b(A, b)
+        cache = init(
+            LinearProblem(A, b), GenericLUFactorization();
+            sensealg = LinearSolveAdjoint(; linsolve = KrylovJL_GMRES())
+        )
+        s1 = sum(solve!(cache).u)
+        s2 = sum(solve!(cache).u)
+        return s1 + 2.0 * s2
+    end
+    gc = prepare_gradient_cache(same_b, copy(A), copy(b1))
+    val, (_, dA, db) = Mooncake.value_and_gradient!!(gc, same_b, copy(A), copy(b1))
+    @test val ≈ 3.0 * sum(u1)
+    @test dA ≈ -3.0 .* λ * u1'
+    @test db ≈ 3.0 .* λ
+end
+
+@testset "Reading prob.u0 after out-of-place LinearSolveFunction callback" begin
+    callback(A, b, u, p, fresh, Pl, Pr, work; kwargs...) = A \ b
+    function loss(prob)
+        cache = init(
+            prob, LinearSolveFunction(callback);
+            sensealg = LinearSolveAdjoint(; linsolve = LUFactorization())
+        )
+        return sum(solve!(cache).u) + sum(prob.u0)
+    end
+    A = [4.0 1.0; 2.0 3.0]
+    b = [2.0, -1.0]
+    u0 = [3.0, 5.0]
+    prob = LinearProblem(A, b; u0)
+    u = A \ b
+    λ = A' \ ones(2)
+    gc = prepare_gradient_cache(loss, prob)
+    val, (_, dprob) = Mooncake.value_and_gradient!!(gc, loss, prob)
+    @test val ≈ sum(u) + sum(u0)
+    @test dprob.A ≈ -λ * u'
+    @test dprob.b ≈ λ
+    @test dprob.u0 ≈ [1.0, 1.0]
 end

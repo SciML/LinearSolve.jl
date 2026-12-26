@@ -198,7 +198,7 @@ end
 """
     _sparse_outer_sub!(dA, z, y)
 
-Compute `dA .-= z * transpose(y)` in a sparsity-preserving manner.
+Compute `dA .-= z * y'` in a sparsity-preserving manner.
 
 For sparse matrices, only accumulates gradients into existing non-zero positions.
 This is mathematically correct for sparse matrix AD: gradients are only meaningful
@@ -212,7 +212,7 @@ function _sparse_outer_sub!(dA::SparseMatrixCSC, z::AbstractVector, y::AbstractV
     # Non-allocating loop over CSC structure
     # This is efficient and cache-friendly (column-major order)
     @inbounds for col in 1:size(dA, 2)
-        y_col = y[col]
+        y_col = conj(y[col])
         for idx in colptr[col]:(colptr[col + 1] - 1)
             vals[idx] -= z[rows[idx]] * y_col
         end
@@ -234,8 +234,8 @@ function _sparse_outer_sub!(dA::AbstractSparseMatrixCSC, z::AbstractVector, y::A
     col_indices = _expand_colptr_to_col_indices(rows, colptr, n_cols)
 
     # Vectorized update - works on GPU via broadcasting
-    # vals[i] -= z[rows[i]] * y[col_indices[i]]
-    vals .-= z[rows] .* y[col_indices]
+    # vals[i] -= z[rows[i]] * conj(y[col_indices[i]])
+    vals .-= z[rows] .* conj.(y[col_indices])
 
     return dA
 end
@@ -282,7 +282,7 @@ function _expand_colptr_to_col_indices(
 end
 
 function _sparse_outer_sub!(dA::AbstractArray, z::AbstractVector, y::AbstractVector)
-    dA .-= z * transpose(y)
+    dA .-= z * y'
     return dA
 end
 
@@ -299,22 +299,22 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj_c = conj(y[j])
             for i in 1:(j - 1)
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj_c + zj * conj(y[i])
             end
-            A_parent[j, j] -= zj * yj
+            A_parent[j, j] -= zj * yj_c
         end
     else
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
-            A_parent[j, j] -= zj * yj
+            yj_c = conj(y[j])
+            A_parent[j, j] -= zj * yj_c
             for i in (j + 1):n
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj_c + zj * conj(y[i])
             end
         end
     end
@@ -332,7 +332,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
             yj_c = conj(y[j])
@@ -364,9 +364,9 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj_c = conj(y[j])
         for i in 1:j
-            A_parent[i, j] -= z[i] * yj
+            A_parent[i, j] -= z[i] * yj_c
         end
     end
     return dA
@@ -379,9 +379,9 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj_c = conj(y[j])
         for i in j:n
-            A_parent[i, j] -= z[i] * yj
+            A_parent[i, j] -= z[i] * yj_c
         end
     end
     return dA
@@ -395,9 +395,9 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj_c = conj(y[j])
         for i in 1:(j - 1)
-            A_parent[i, j] -= z[i] * yj
+            A_parent[i, j] -= z[i] * yj_c
         end
     end
     return dA
@@ -410,9 +410,9 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj_c = conj(y[j])
         for i in (j + 1):n
-            A_parent[i, j] -= z[i] * yj
+            A_parent[i, j] -= z[i] * yj_c
         end
     end
     return dA
@@ -423,7 +423,7 @@ function _sparse_outer_sub!(
     )
     # Only the diagonal entries are free parameters.
     @inbounds for i in eachindex(dA.diag)
-        dA.diag[i] -= z[i] * y[i]
+        dA.diag[i] -= z[i] * conj(y[i])
     end
     return dA
 end
@@ -432,18 +432,18 @@ function _sparse_outer_sub!(
         dA::LinearAlgebra.Bidiagonal, z::AbstractVector, y::AbstractVector
     )
     # Bidiagonal stores a main diagonal (dv) and one off-diagonal (ev).
-    # uplo == :U → superdiagonal (row i, col i+1); uplo == :L → subdiagonal (row i+1, col i).
+    # uplo == 'U' → superdiagonal (row i, col i+1); uplo == 'L' → subdiagonal (row i+1, col i).
     n = length(dA.dv)
     @inbounds for i in 1:n
-        dA.dv[i] -= z[i] * y[i]
+        dA.dv[i] -= z[i] * conj(y[i])
     end
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for i in 1:(n - 1)
-            dA.ev[i] -= z[i] * y[i + 1]
+            dA.ev[i] -= z[i] * conj(y[i + 1])
         end
     else
         @inbounds for i in 1:(n - 1)
-            dA.ev[i] -= z[i + 1] * y[i]
+            dA.ev[i] -= z[i + 1] * conj(y[i])
         end
     end
     return dA
@@ -455,11 +455,11 @@ function _sparse_outer_sub!(
     # Tridiagonal stores dl (subdiagonal), d (diagonal), du (superdiagonal).
     n = length(dA.d)
     @inbounds for i in 1:n
-        dA.d[i] -= z[i] * y[i]
+        dA.d[i] -= z[i] * conj(y[i])
     end
     @inbounds for i in 1:(n - 1)
-        dA.du[i] -= z[i] * y[i + 1]   # superdiagonal: row i, col i+1
-        dA.dl[i] -= z[i + 1] * y[i]   # subdiagonal:   row i+1, col i
+        dA.du[i] -= z[i] * conj(y[i + 1])   # superdiagonal: row i, col i+1
+        dA.dl[i] -= z[i + 1] * conj(y[i])   # subdiagonal:   row i+1, col i
     end
     return dA
 end
@@ -471,13 +471,23 @@ function _sparse_outer_sub!(
     # by symmetry). Fold both (i, i+1) and (i+1, i) gradient contributions into ev[i].
     n = length(dA.dv)
     @inbounds for i in 1:n
-        dA.dv[i] -= z[i] * y[i]
+        dA.dv[i] -= z[i] * conj(y[i])
     end
     @inbounds for i in 1:(n - 1)
-        dA.ev[i] -= z[i] * y[i + 1] + z[i + 1] * y[i]
+        dA.ev[i] -= z[i] * conj(y[i + 1]) + z[i + 1] * conj(y[i])
     end
     return dA
 end
+# A real `A` holds the real part of the cotangent. For `z` and `y` that is
+# `real(z) * real(y)' + imag(z) * imag(y)'`, which every method above is bilinear in.
+function _outer_sub!(dA, z::AbstractVector, y::AbstractVector)
+    if eltype(dA) <: Real && !(eltype(z) <: Real && eltype(y) <: Real)
+        _sparse_outer_sub!(dA, real(z), real(y))
+        return _sparse_outer_sub!(dA, imag(z), imag(y))
+    end
+    return _sparse_outer_sub!(dA, z, y)
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},
@@ -752,8 +762,8 @@ function EnzymeRules.reverse(
 end
 
 # y=inv(A) B
-#   dA −= z y^T
-#   dB += z, where  z = inv(A^T) dy
+#   dA −= z y^H
+#   dB += z, where  z = inv(A^H) dy
 function EnzymeRules.augmented_primal(
         config, func::Const{<:UnarySolve},
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
@@ -848,7 +858,7 @@ function EnzymeRules.reverse(
         z = LinearSolve._adjoint_solve(_linsolve, dy)
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
-        _sparse_outer_sub!(dA, z, y)
+        _outer_sub!(dA, z, y)
         db .+= z
         dy .= eltype(dy)(0)
     end

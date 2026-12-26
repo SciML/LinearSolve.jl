@@ -61,6 +61,13 @@ prob5 = LinearProblem(A5, b5)
 
 cache_kwargs = (; abstol = 1.0e-8, reltol = 1.0e-8, maxiter = 30)
 
+# callable as `A(x)`, but without a `*` method
+struct CallableOperator{T, M <: AbstractMatrix{T}} <: SciMLOperators.AbstractSciMLOperator{T}
+    A::M
+end
+Base.size(L::CallableOperator) = size(L.A)
+(L::CallableOperator)(x::AbstractVector) = L.A * x
+
 function test_interface(alg, prob1, prob2)
     A1, b1 = prob1.A, prob1.b
     A2, b2 = prob2.A, prob2.b
@@ -1184,6 +1191,21 @@ end
 
             @testset "converged solves report Success (#1318)" begin
                 @test solve(prob5, KrylovKitJL_GMRES()).retcode == ReturnCode.Success
+            end
+
+            @testset "SciMLOperators" begin
+                A = Matrix(Tridiagonal(fill(-1.0, 9), fill(4.0, 10), fill(-1.0, 9)))
+                b = collect(1.0:10)
+                fop = FunctionOperator(
+                    (v, u, p, t) -> A * v, zeros(10), zeros(10); isinplace = false
+                )
+                for op in (MatrixOperator(A), fop, CallableOperator(A)),
+                        alg in (KrylovKitJL_CG(), KrylovKitJL_GMRES())
+
+                    sol = solve(LinearProblem(op, b), alg)
+                    @test sol.retcode == ReturnCode.Success
+                    @test A * sol.u ≈ b
+                end
             end
 
             @testset "no preconditioner warning without Pl/Pr (#1318)" begin

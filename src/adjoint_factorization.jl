@@ -905,24 +905,22 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
         end
     elseif _default_adjoint_uses_forward_factors(alg)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
-    elseif alg isa DefaultLinearSolver && alg.alg in (
-            DefaultAlgorithmChoice.KrylovJL_GMRES, DefaultAlgorithmChoice.KrylovJL_LSMR,
-            DefaultAlgorithmChoice.KrylovJL_CRAIGMR,
-        )
+    elseif alg isa DefaultLinearSolver && alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES &&
+            A isa Union{Transpose{<:Any, <:AbstractMatrix}, Adjoint{<:Any, <:AbstractMatrix}}
         # The adjoint operand's default cache may not have the selected Krylov workspace.
-        krylov = if alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES
-            KrylovJL_GMRES()
-        elseif alg.alg === DefaultAlgorithmChoice.KrylovJL_LSMR ||
-                A isa AbstractMatrix && !issquare(A)
-            KrylovJL_LSMR()
-        else
-            KrylovJL_CRAIGMR()
-        end
+        krylov = KrylovJL_GMRES()
         Pl, Pr = _adjoint_precs(krylov, cache.sensealg, cache.Pl, cache.Pr)
         _adjoint_krylov_solution(
             krylov, A, b; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
             maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr,
             alias = LinearAliasSpecifier(alias_A = false, alias_b = false)
+        )
+    elseif alg isa DefaultLinearSolver &&
+            alg.alg == DefaultAlgorithmChoice.KrylovJL_CRAIGMR &&
+            A isa AbstractMatrix && !issquare(A)
+        _adjoint_krylov_solution(
+            KrylovJL_LSMR(), A, b; abstol = rhs_scale * cache.abstol, cache.reltol,
+            cache.verbose, maxiters = _adjoint_maxiters(cache, A, b)
         )
     else
         # A may be the copy preserved by the reverse rules before an in-place factorization.

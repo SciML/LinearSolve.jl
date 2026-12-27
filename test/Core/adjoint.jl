@@ -1331,7 +1331,12 @@ end
     @test dM ≈ -x * λ' rtol = 1.0e-6
 end
 
-@testset "Default Krylov adjoint preserves operator state" begin
+struct LdivOnlyIdentityPreconditioner end
+Base.eltype(::LdivOnlyIdentityPreconditioner) = Float64
+LinearAlgebra.ldiv!(y, ::LdivOnlyIdentityPreconditioner, x) = copyto!(y, x)
+LinearAlgebra.ldiv!(::LdivOnlyIdentityPreconditioner, x) = x
+
+@testset "Default Krylov adjoint preserves operator state with $(typeof(Pl))" for Pl in (I, LdivOnlyIdentityPreconditioner())
     A = [4.0 1.0; 2.0 3.0]
     b = [1.0, 2.0]
     dy = [2.0, -1.0]
@@ -1345,12 +1350,14 @@ end
         return mul!(w, A', v)
     end
     op = FunctionOperator(forward!, zeros(2); op_adjoint = adjoint!, p = [0], islinear = true)
-    cache = init(LinearProblem(op, b))
+    cache = init(LinearProblem(op, b); Pl, sensealg = LinearSolveAdjoint(Pr = I))
     @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
     @test solve!(cache).u ≈ A \ b
 
     cache.b = dy
-    @test solve!(cache; adjoint = true).u ≈ A' \ dy
+    adjoint_sol = solve!(cache; adjoint = true)
+    @test SciMLBase.successful_retcode(adjoint_sol.retcode)
+    @test adjoint_sol.u ≈ A' \ dy
 
     @test solve!(cache).u ≈ A \ dy
     @test forward_state[] == 0

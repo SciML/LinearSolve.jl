@@ -384,6 +384,9 @@ end
 const _SNAPSHOT_DEEPCOPY_ALGS = Union{
     SparseColumnPivotedQRFactorization,
     NormalCholeskyFactorization, NormalBunchKaufmanFactorization,
+    LUFactorization, GenericLUFactorization, RFLUFactorization, MKLLUFactorization,
+    AppleAccelerateLUFactorization, OpenBLASLUFactorization, BLISLUFactorization,
+    FastLUFactorization,
 }
 
 const _SNAPSHOT_KEEP_ALGS = Union{QRFactorization, SVDFactorization}

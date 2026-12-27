@@ -3,6 +3,7 @@ using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using Mooncake
 using StableRNGs
+using SparseArrays: sparse
 using SciMLLogging: None
 import ChainRulesCore as CRC
 
@@ -725,4 +726,26 @@ end
         @test ∂[2].A == ones(2, 2) && ∂[2].b == [1.0, 2.0]
         @test all(==(CRC.NoTangent()), ∂[4:end])
     end
+end
+
+@testset "Replace cache.A ($alg)" for alg in (nothing, LUFactorization(), QRFactorization())
+    A1 = [4.0 1; 1 3]
+    A2 = [2.0 0; 1 5]
+    b = [1.0, 2.0]
+    function loss(A1, A2, b)
+        cache = init(LinearProblem(A1, b), alg)
+        s1 = sum(solve!(cache).u)
+        cache.A = A2
+        return s1 + sum(solve!(cache).u)
+    end
+    grad_cache = prepare_gradient_cache(loss, copy(A1), copy(A2), copy(b))
+    value, (_, dA1, dA2, db) = Mooncake.value_and_gradient!!(
+        grad_cache, loss, copy(A1), copy(A2), copy(b)
+    )
+    x1, x2 = A1 \ b, A2 \ b
+    λ1, λ2 = A1' \ ones(2), A2' \ ones(2)
+    @test value ≈ sum(x1 + x2)
+    @test dA1 ≈ -λ1 * x1'
+    @test dA2 ≈ -λ2 * x2'
+    @test db ≈ λ1 + λ2
 end

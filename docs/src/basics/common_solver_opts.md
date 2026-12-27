@@ -24,6 +24,15 @@ The following are the options these algorithms take, along with their defaults.
   - `assumptions`: Sets the assumptions of the operator in order to effect the default
     choice algorithm. See the [Operator Assumptions page for more details](@ref assumptions).
 
+## Updating a ForwardDiff cache
+
+When a solver uses a split ForwardDiff cache (`DualLinearCache`), assign the updated
+matrix with `cache.A = A2` before calling `solve!(cache)`. This assignment refreshes
+the stored primal matrix and derivative data. If you fill `cache.A` in place, assign
+it back with `cache.A = cache.A` before solving. Setting `cache.isfresh = true` alone
+requests refactorization with the stored primal matrix and can leave both the solution
+values and derivatives stale.
+
 ## Iterative Solver Controls
 
 Error controls are not used by all algorithms. Specifically, direct solves always

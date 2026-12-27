@@ -321,6 +321,7 @@ end
 
 
 @testset "LS family preconditioning" begin
+    Random.seed!(1234)
     m, n = 30, 10
     A = randn(m, n)
     b = randn(m)

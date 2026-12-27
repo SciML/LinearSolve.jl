@@ -5,7 +5,7 @@ using LinearSolve: LinearSolve, FastLUFactorization, FastQRFactorization,
 using SciMLBase: SciMLBase, ReturnCode
 using LinearAlgebra: LinearAlgebra, ColumnNorm, LAPACK, NoPivot, ldiv!
 using ArrayInterface: ArrayInterface
-using Setfield: @set!
+using Accessors: @set
 using FastLapackInterface: FastLapackInterface, LUWs, QRPivotedWs, QRWYWs
 
 struct WorkspaceAndFactors{W, F}
@@ -37,7 +37,7 @@ function SciMLBase.solve!(
     if cache.isfresh
         # we will fail here if A is a different *size* than in a previous version of the same cache.
         # it may instead be desirable to resize the workspace.
-        @set! ws_and_fact.factors = LinearAlgebra.LU(
+        ws_and_fact = @set ws_and_fact.factors = LinearAlgebra.LU(
             LAPACK.getrf!(
                 ws_and_fact.workspace,
                 A
@@ -117,7 +117,7 @@ function SciMLBase.solve!(
     if cache.isfresh
         _check_fastqr_layout(A)
         if P === NoPivot
-            @set! ws_and_fact.factors = LinearAlgebra.QRCompactWY(
+            ws_and_fact = @set ws_and_fact.factors = LinearAlgebra.QRCompactWY(
                 LAPACK.geqrt!(
                     ws_and_fact.workspace,
                     A
@@ -135,7 +135,7 @@ function SciMLBase.solve!(
                 fill!(ws.jpvt, 0)
                 LAPACK.geqp3!(ws, A; resize = false)
             end
-            @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)
+            ws_and_fact = @set ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)
         end
         cache.cacheval = ws_and_fact
         cache.isfresh = false

@@ -36,7 +36,7 @@ versions = ["lts", "1", "pre"]
 os = ["macos-latest"]
 num_threads = 2
 
-[BaseExtras]
+[CoreII]
 versions = ["lts", "1", "pre"]
 runner = "self-hosted"
 num_threads = 2

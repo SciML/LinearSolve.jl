@@ -323,7 +323,7 @@ else
         umbrellas = Dict(
             "LinearSolveCUDA" => ["GPU"],
             # Preferences runs last so any preference mutations stay at the end.
-            "BaseExtras" => [
+            "CoreII" => [
                 "LinearSolveSTRUMPACK",
                 "LinearSolvePureUMFPACK",
                 "DefaultsLoading",

@@ -23,10 +23,10 @@ end
 # other structured matrices. The entries still are the cotangent of `A`.
 _wrap_cotangent(A, ∂A) = ∂A
 function _wrap_cotangent(::LinearAlgebra.Transpose{<:Real, <:Matrix}, ∂A)
-    return LinearAlgebra.transpose(copy(LinearAlgebra.transpose(∂A)))
+    return transpose(copy(transpose(∂A)))
 end
 function _wrap_cotangent(::LinearAlgebra.Adjoint{<:Real, <:Matrix}, ∂A)
-    return LinearAlgebra.adjoint(copy(LinearAlgebra.adjoint(∂A)))
+    return adjoint(copy(adjoint(∂A)))
 end
 
 function CRC.rrule(

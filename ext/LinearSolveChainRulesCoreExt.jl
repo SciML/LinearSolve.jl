@@ -48,9 +48,14 @@ function CRC.rrule(
         A_ = deepcopy(A)
     end
 
-    nonsquare = !LinearSolve.issquare(A) && A isa AbstractMatrix
-    A_ns = nonsquare ? LinearSolve._original_A(cache, prob.A, A_) : A
-    b_ = nonsquare ? copy(cache.b) : nothing
+    needs_original = A isa AbstractMatrix && (
+        !issquare(A) || alg isa Union{
+            DefaultLinearSolver, LinearSolve.QRFactorization, LinearSolve.SVDFactorization,
+            LinearSolve.SparseColumnPivotedQRFactorization,
+        }
+    )
+    A_orig = needs_original ? LinearSolve._original_A(cache, prob.A, A_) : A
+    b_orig = needs_original ? copy(cache.b) : nothing
 
     sol = solve!(cache)
 
@@ -63,9 +68,11 @@ function CRC.rrule(
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
-        ∂A = LinearSolve._add_nonsquare_pullback!(
-            ∂A, cache, A_ns, b_, sol.u, λ, ∂u; A_adj, use_override = true
-        )
+        if needs_original
+            ∂A = LinearSolve._add_nonsquare_pullback!(
+                ∂A, cache, A_orig, b_orig, sol.u, λ, ∂u; A_adj, use_override = true
+            )
+        end
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

@@ -508,15 +508,59 @@ a trust-region bound, or a nonidentity weight. See SciML/LinearSolve.jl#1309.
 """
 _nonsquare_pullback_factors(cache, A, b, x, lambda, dx; kwargs...) = nothing
 
+# With fixed rank and pivots, the truncated QR solves with Q₁R₁. Changes
+# to the range of Q₁ come only from the leading pivot columns.
+function _truncated_qr_pullback_factors(F, r, A, b, x, lambda, dx)
+    iszero(r) && return nothing
+    R = F.R
+    leading = 1:r
+    p = F.p
+    pivots = p[leading]
+    R11 = UpperTriangular(view(R, leading, leading))
+    function pivot_solve(rhs, _)
+        qrhs = F.Q' * rhs
+        v = zero(x)
+        selectdim(v, 1, pivots) .= R11 \ selectdim(qrhs, 1, leading)
+        return v
+    end
+
+    residual = F.Q' * (b - A * x)
+    selectdim(residual, 1, leading) .= 0
+    residual_terms = _scaled_pullback_term(pivot_solve, F.Q * residual, lambda)
+
+    nullspace = dx - A' * lambda
+    nullspace_terms = _scaled_pullback_term(nullspace, x) do rhs, _
+        _cached_factorization_adjoint_solve(F, rhs)
+    end
+    tail = (r + 1):size(R, 1)
+    off_range = zero(b)
+    selectdim(off_range, 1, tail) .= view(R, tail, :) * selectdim(nullspace, 1, p)
+    range_terms = _scaled_pullback_term(F.Q * off_range, x) do rhs, scale
+        pivot_solve(_cached_factorization_adjoint_solve(F, rhs), scale)
+    end
+    return (
+        residual_terms...,
+        map(pair -> pair === nothing ? nothing : reverse(pair), nullspace_terms)...,
+        range_terms...,
+    )
+end
+
 function _nonsquare_pullback_factors(
         cache, A::AbstractMatrix, b, x, lambda, dx;
         A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing, fwd = nothing
     )
-    size(A, 1) == size(A, 2) && return nothing
     alg, cacheval = fwd === nothing ? _effective_alg_and_cacheval(cache, fell_back) : fwd
     _is_unweighted_pinv_krylov(alg, cache) || return nothing
     F = alg isa AbstractFactorization ? _cache_factorization(alg, cacheval) : nothing
     rnk = _factorization_rank(alg, F, size(A))
+    if F isa LinearAlgebra.QRPivoted && rnk < min(size(A)...)
+        return _truncated_qr_pullback_factors(F, rnk, A, b, x, lambda, dx)
+    end
+    active_cols = _basic_qr_active_cols(alg, cacheval)
+    if issquare(A) && !(rnk !== nothing && rnk < size(A, 1)) &&
+            !(active_cols !== nothing && length(active_cols) < size(A, 2))
+        return nothing
+    end
     basic_qr = alg isa SparseColumnPivotedQRFactorization ||
         (F !== nothing && _is_basic_qr(F))
     residual_terms = if rnk == size(A, 1)

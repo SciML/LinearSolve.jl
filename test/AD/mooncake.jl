@@ -749,3 +749,64 @@ end
     @test dA2 ≈ -λ2 * x2'
     @test db ≈ λ1 + λ2
 end
+
+@testset "Rank-deficient pullbacks" begin
+    @testset "Square rank-one minimum-norm solve (cached = $cached)" for cached in (false, true)
+        b = [1.0, 2, 3, 4]
+        w = [2.0, -1, 0, 0]
+        A = b * b'
+        function loss(A)
+            prob = LinearProblem(A, copy(b))
+            sol = cached ? solve!(init(prob; verbose = false)) : solve(prob; verbose = false)
+            return dot(w, sol.u)
+        end
+        grad_cache = prepare_gradient_cache(loss, copy(A))
+        value, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+        @test value ≈ 0 atol = eps(Float64)
+        # x(t) = [t, 2, 3, 4] / (t^2 + 29).
+        @test dot(dA, b * [1.0, 0, 0, 0]') ≈ 1 / 15
+    end
+
+    @testset "Numerically truncated Float32 QR (cached = $cached)" for cached in (false, true)
+        A = Float32[2 1; 0 3.0e-8; 0 0]
+        b = Float32[0, 1, 0]
+        function loss(A)
+            prob = LinearProblem(A, copy(b))
+            sol = cached ? solve!(init(prob; verbose = false)) : solve(prob; verbose = false)
+            return sol.u[2]
+        end
+        grad_cache = prepare_gradient_cache(loss, copy(A))
+        value, (_, dA) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(A))
+        @test iszero(value)
+        @test iszero(dA[2, 2])
+    end
+
+    @testset "Forward QR rank determines db (cached = $cached)" for cached in (false, true)
+        for (A, w, expected) in (
+                ([1.0 0 0; 0 5.5e-16 5.5e-16; 0 0 0], [0.0, 1, 1], zeros(3)),
+                ([1.0 1 1; 0 6eps() 0; 0 0 0], [0.0, 1, 0], [0.0, inv(6eps()), 0]),
+            )
+            b = [0.0, 1, 0]
+            function loss(b)
+                prob = LinearProblem(copy(A), b)
+                sol = cached ? solve!(init(prob; verbose = false)) : solve(prob; verbose = false)
+                return dot(w, sol.u)
+            end
+            grad_cache = prepare_gradient_cache(loss, copy(b))
+            value, (_, db) = Mooncake.value_and_gradient!!(grad_cache, loss, copy(b))
+            @test value ≈ expected[2]
+            @test db ≈ expected
+        end
+    end
+
+    @testset "Square sparse basic QR residual" begin
+        A = sparse([2.0 0; 0 0])
+        b = [1.0, 3.0]
+        sol, pullback = CRC.rrule(solve, LinearProblem(A, b), SparseColumnPivotedQRFactorization())
+        _, dprob, _ = pullback((u = [1.0, 0.0],))
+        @test sol.u == [0.5, 0.0]
+        @test dprob.b == [0.5, 0.0]
+        # The active-column least-squares solution is (2 + 3t) / (4 + t²).
+        @test dprob.A[2, 1] ≈ 3 / 4
+    end
+end

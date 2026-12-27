@@ -295,7 +295,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs..
     elseif info.converged
         ReturnCode.Success
     elseif info.iters >= alg.maxiters
-        @SciMLMessage(
+        alg.maxiters > 0 && @SciMLMessage(
             "IterativeRefinement reached maxiters refinement steps",
             cache.verbose, :max_iters
         )

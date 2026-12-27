@@ -547,6 +547,10 @@ end
     sol = @test_logs (:warn, r"maxiters refinement steps") solve(prob, alg)
     @test sol.retcode == ReturnCode.MaxIters
     @test_logs solve(prob, alg; verbose = false)
+
+    # Explicitly requesting zero refinement steps does not emit a maxiters warning
+    sol0 = @test_logs solve(prob, IterativeRefinement(inner; maxiters = 0))
+    @test sol0.retcode == ReturnCode.MaxIters
 end
 
 # An inner solver given as a function. `solve_correction(r)` returns the correction for

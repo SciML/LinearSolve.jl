@@ -1355,3 +1355,34 @@ end
     @test solve!(cache).u ≈ A \ dy
     @test forward_state[] == 0
 end
+
+@testset "Default Krylov adjoint of a transposed matrix keeps the preconditioner (#1514)" begin
+    # The forward system `transpose(M)` is the badly scaled `T`, which `Pl` equilibrates.
+    Random.seed!(1514)
+    m = 128
+    T = Diagonal(10.0 .^ range(-8, 8, m)) * (rand(m, m) + m * I)
+    M = Matrix(transpose(T))
+    bvec = rand(m)
+    Pl = Diagonal(diag(T))
+    dy = 2 .* ones(m)
+
+    x = T \ bvec
+    λ = M \ dy
+    gM_ex = -(x * adjoint(λ))
+
+    cache = init(LinearProblem(transpose(M), bvec); Pl)
+    @test cache.alg.alg == LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+    solve!(cache)
+    cache.b = copy(dy)
+    sol = solve!(cache; adjoint = true)
+    @test SciMLBase.successful_retcode(sol.retcode)
+    @test norm(sol.u - M \ dy) / norm(M \ dy) < 1.0e-5
+
+    for alg in (nothing, KrylovJL_GMRES())
+        gM, gb = Zygote.gradient(
+            (N, y) -> sum(2 .* solve(LinearProblem(transpose(N), y), alg; Pl).u), M, bvec
+        )
+        @test norm(gb - λ) / norm(λ) < 1.0e-5
+        @test norm(gM - gM_ex) / norm(gM_ex) < 1.0e-5
+    end
+end

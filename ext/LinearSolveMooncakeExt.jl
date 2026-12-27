@@ -19,41 +19,30 @@ const StructuredMatrix = Union{
 const StructuredProblem = LinearProblem{<:Any, <:Any, <:StructuredMatrix}
 const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 
-@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, SolveAlgorithm} true ReverseMode
+@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.__solve), LinearProblem, SolveAlgorithm} true ReverseMode
 
-struct StructuredProblemCotangent{A, DA, DB}
+struct StructuredProblemCotangent{A, D} <: ChainRulesCore.AbstractThunk
     A::A
-    dA::DA
-    db::DB
+    problem::D
 end
 
-# Mooncake needs the primal storage layout alongside the dense cotangent.
-_solve_structured(prob, alg; kwargs...) = solve(prob, alg; kwargs...)
+ChainRulesCore.unthunk(t::StructuredProblemCotangent) = t.problem
 
-function ChainRulesCore.rrule(::typeof(_solve_structured), prob, alg; kwargs...)
-    sol, pullback = ChainRulesCore.rrule(solve, prob, alg; kwargs...)
+function ChainRulesCore.rrule(
+        ::typeof(SciMLBase.__solve), prob::LinearProblem, alg::SolveAlgorithm; kwargs...
+    )
+    return ChainRulesCore.rrule(SciMLBase.solve, prob, alg; kwargs...)
+end
+
+function ChainRulesCore.rrule(
+        ::typeof(SciMLBase.__solve), prob::StructuredProblem, alg::SolveAlgorithm; kwargs...
+    )
+    sol, pullback = ChainRulesCore.rrule(SciMLBase.solve, prob, alg; kwargs...)
     function structured_pullback(dsol)
         df, dprob, dalg = pullback(dsol)
-        return df, StructuredProblemCotangent(prob.A, dprob.A, dprob.b), dalg
+        return df, StructuredProblemCotangent(prob.A, dprob), dalg
     end
     return sol, structured_pullback
-end
-
-@from_chainrules MinimalCtx Tuple{typeof(_solve_structured), StructuredProblem, SolveAlgorithm} true ReverseMode
-
-function Mooncake.rrule!!(
-        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
-        alg::CoDual{<:SolveAlgorithm}
-    )
-    return Mooncake.rrule!!(zero_fcodual(_solve_structured), prob, alg)
-end
-
-function Mooncake.rrule!!(
-        kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
-        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
-        alg::CoDual{<:SolveAlgorithm}
-    )
-    return Mooncake.rrule!!(kwcall, kwargs, zero_fcodual(_solve_structured), prob, alg)
 end
 
 function _add_cotangent!(fA, A::Union{Symmetric, Hermitian}, G)
@@ -103,9 +92,9 @@ function _add_cotangent!(fA, A::SparseMatrixCSC, G)
     return nothing
 end
 
-function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::StructuredProblemCotangent)
-    _add_cotangent!(f.data.A, t.A, t.dA)
-    f.data.b .+= t.db
+function Mooncake.increment_and_get_rdata!(f, r, t::StructuredProblemCotangent)
+    _add_cotangent!(f.data.A, t.A, t.problem.A)
+    f.data.b .+= t.problem.b
     return r
 end
 

@@ -360,6 +360,20 @@ prob = LinearProblem(sparse(plain_A), b)
     @test init(bprob, PureKLUFactorization()) isa LinearSolve.LinearCache
     @test (@inferred init(bprob, PureKLUFactorization())) isa LinearSolve.LinearCache
     @test ≈(solve(bprob, PureKLUFactorization()), Adual \ bdual, rtol = 1.0e-9)
+
+    @testset "Solution storage $(typeof(u0))" for u0 in (
+            nothing, zeros(ForwardDiff.Dual{Nothing, Float64, 2}, 2), zeros(Int, 2), falses(2),
+        )
+        A = sparse([2.0 0.0; 0.0 4.0])
+        b = [ForwardDiff.Dual(2.0, 1.0, 0.0), ForwardDiff.Dual(8.0, 0.0, 1.0)]
+        cache = init(LinearProblem(A, b; u0), PureKLUFactorization())
+        @test eltype(cache.A) === Float64
+        @test eltype(cache.u) === eltype(b)
+        sol = solve!(cache)
+        @test sol.retcode === ReturnCode.Success
+        @test ForwardDiff.value.(sol.u) == [1.0, 2.0]
+        @test Tuple.(ForwardDiff.partials.(sol.u)) == [(0.5, 0.0), (0.0, 0.25)]
+    end
 end
 
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])

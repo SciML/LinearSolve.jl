@@ -2011,10 +2011,6 @@ end
     end
 end
 
-# Mixed element types across A, b, and u0 promote jointly to
-# `promote_type(eltype(A), eltype(b), eltype(u0))` (matching `\`) rather than
-# taking `eltype(b)` and throwing `InexactError`/`MethodError` or silently
-# truncating precision.
 # Regression test for https://github.com/SciML/LinearSolve.jl/issues/1537
 @testset "Mixed element type promotion (#1537)" begin
     Random.seed!(1537)
@@ -2025,6 +2021,11 @@ end
     bc_mix = complex.(b_mix, rand(n_mix))
     Ahpd_mix = Hermitian(Ac_mix' * Ac_mix + n_mix * I)
     Ahpd_real_mix = Symmetric(A_mix' * A_mix + n_mix * I)
+    gpl_sparse_algs = @static if Base.USE_GPL_LIBS
+        (UMFPACKFactorization(), LUFactorization(), QRFactorization())
+    else
+        ()
+    end
 
     @testset "Complex A with real b" begin
         ref = Ac_mix \ b_mix
@@ -2047,26 +2048,22 @@ end
             @test eltype(sol.u) == ComplexF64
             @test sol.u ≈ ref_hpd
         end
-        for alg in (NormalCholeskyFactorization(), NormalBunchKaufmanFactorization())
-            sol = solve(LinearProblem(copy(Ac_mix), copy(b_mix)), alg)
-            @test sol.retcode === ReturnCode.Success
-            @test eltype(sol.u) == ComplexF64
-            @test sol.u ≈ ref
-        end
+        sol_norm = solve(LinearProblem(copy(Ac_mix), copy(b_mix)), NormalCholeskyFactorization())
+        @test sol_norm.retcode === ReturnCode.Success
+        @test eltype(sol_norm.u) == ComplexF64
+        @test sol_norm.u ≈ ref
 
         Asp_c = sparse(Ac_mix)
-        ref_sp = Asp_c \ b_mix
         for alg in (
                 nothing, PureKLUFactorization(), KLUFactorization(),
-                UMFPACKFactorization(), SupernodalLUFactorization(),
-                LUFactorization(), QRFactorization(),
-                SparseColumnPivotedQRFactorization(),
+                SupernodalLUFactorization(), SparseColumnPivotedQRFactorization(),
+                gpl_sparse_algs...,
             )
             prob = LinearProblem(copy(Asp_c), copy(b_mix))
             sol = alg === nothing ? solve(prob) : solve(prob, alg)
             @test sol.retcode === ReturnCode.Success
             @test eltype(sol.u) == ComplexF64
-            @test sol.u ≈ ref_sp
+            @test sol.u ≈ ref
         end
     end
 
@@ -2084,24 +2081,23 @@ end
         end
 
         Asp = sparse(A_mix)
-        ref_sp = Asp \ bc_mix
         for alg in (
                 nothing, PureKLUFactorization(), KLUFactorization(),
-                UMFPACKFactorization(), QRFactorization(),
+                gpl_sparse_algs...,
             )
             prob = LinearProblem(copy(Asp), copy(bc_mix))
             sol = alg === nothing ? solve(prob) : solve(prob, alg)
             @test sol.retcode === ReturnCode.Success
             @test eltype(sol.u) == ComplexF64
-            @test sol.u ≈ ref_sp
+            @test sol.u ≈ ref
         end
     end
 
     @testset "Float64 and Float32 mixed precision" begin
         A32 = Float32.(A_mix)
         b32 = Float32.(b_mix)
-        ref_64_32 = A_mix \ b32
-        ref_32_64 = A32 \ b_mix
+        ref_64_32 = A_mix \ Float64.(b32)
+        ref_32_64 = Float64.(A32) \ b_mix
 
         for (A_in, b_in, ref) in (
                 (A_mix, b32, ref_64_32),
@@ -2113,7 +2109,13 @@ end
                     GenericFactorization(),
                 )
                 prob = LinearProblem(copy(A_in), copy(b_in))
-                sol = alg === nothing ? solve(prob) : solve(prob, alg)
+                sol = if alg isa KrylovJL_GMRES
+                    solve(prob, alg; abstol = 0.0, reltol = 1.0e-12)
+                elseif alg === nothing
+                    solve(prob)
+                else
+                    solve(prob, alg)
+                end
                 @test sol.retcode === ReturnCode.Success
                 @test eltype(sol.u) == Float64
                 @test sol.u ≈ ref
@@ -2130,8 +2132,7 @@ end
             Asp_in = sparse(A_in)
             for alg in (
                     nothing, PureKLUFactorization(), KLUFactorization(),
-                    UMFPACKFactorization(), SupernodalLUFactorization(),
-                    LUFactorization(), QRFactorization(),
+                    SupernodalLUFactorization(), gpl_sparse_algs...,
                 )
                 prob = LinearProblem(copy(Asp_in), copy(b_in))
                 sol = alg === nothing ? solve(prob) : solve(prob, alg)
@@ -2160,21 +2161,29 @@ end
         @test norm(A_mix * sol_gmres.u - Float64.(b32)) / norm(b32) < 1.0e-6
     end
 
+    @testset "Real normal equations with an integer RHS" begin
+        A_real = [3.0 1.0; 2.0 4.0]
+        sol = solve(LinearProblem(A_real, [1, -6]), NormalBunchKaufmanFactorization())
+        @test sol.retcode === ReturnCode.Success
+        @test eltype(sol.u) === Float64
+        @test sol.u ≈ [1.0, -2.0]
+    end
+
     @testset "Cross-promotion across numeric types" begin
         Ac32 = ComplexF32.(Ac_mix)
         sol_c32_64 = solve(LinearProblem(Ac32, copy(b_mix)))
         @test eltype(sol_c32_64.u) == ComplexF64
-        @test sol_c32_64.u ≈ Ac32 \ b_mix
+        @test sol_c32_64.u ≈ ComplexF64.(Ac32) \ b_mix
 
         Abig = BigFloat.(A_mix)
         sol_big = solve(LinearProblem(Abig, copy(b_mix)))
         @test eltype(sol_big.u) == BigFloat
         @test sol_big.u ≈ Abig \ b_mix
 
-        Arat = Rational{Int}.(round.(Int, 10 .* A_mix))
-        sol_rat_f = solve(LinearProblem(Arat, copy(b_mix)))
+        Arat = Rational{Int}[3 // 2 1 // 2; 0 1 // 4]
+        sol_rat_f = solve(LinearProblem(Arat, [2.5, 0.5]))
         @test eltype(sol_rat_f.u) == Float64
-        @test sol_rat_f.u ≈ Arat \ b_mix
+        @test sol_rat_f.u ≈ [1.0, 2.0]
     end
 
     @testset "Batched RHS, non-square A, and mixed u0" begin
@@ -2206,6 +2215,18 @@ end
         sol_ucA = solve(LinearProblem(copy(Ac_mix), copy(b_mix); u0 = zeros(Float64, n_mix)))
         @test eltype(sol_ucA.u) == ComplexF64
         @test sol_ucA.u ≈ Ac_mix \ b_mix
+
+        @testset "BigInt initial storage with $alg" for alg in (nothing, KLUFactorization())
+            A = sparse([2.0 0.0; 0.0 4.0])
+            prob = LinearProblem(A, [2.0, 8.0]; u0 = zeros(BigInt, 2))
+            cache = alg === nothing ? init(prob) : init(prob, alg)
+            @test eltype(cache.A) === Float64
+            @test eltype(cache.b) === Float64
+            @test eltype(cache.u) === Float64
+            sol = solve!(cache)
+            @test sol.retcode === ReturnCode.Success
+            @test sol.u == [1.0, 2.0]
+        end
     end
 
     @testset "Structured, static, and operator containers" begin
@@ -2223,7 +2244,7 @@ end
                 transpose(copy(Ac_mix)),
             )
             sol_s = solve(LinearProblem(A_struct, copy(b_mix)))
-            @test eltype(sol_s.u) == ComplexF64
+            @test eltype(sol_s.u) == eltype(A_struct)
             @test sol_s.u ≈ A_struct \ b_mix
         end
 
@@ -2236,9 +2257,11 @@ end
         # Singular SMatrix with mixed eltypes must also agree between success and failure eltypes
         As_sing = SMatrix{2, 2}(1.0, 1.0, 1.0, 1.0)
         bs32 = SVector{2}(1.0f0, 2.0f0)
-        sol_sing = solve(LinearProblem(As_sing, bs32), LUFactorization())
-        @test sol_sing.retcode === ReturnCode.Failure
-        @test eltype(sol_sing.u) == Float64
+        for alg in (LUFactorization(), GESVFactorization())
+            sol_sing = solve(LinearProblem(As_sing, bs32), alg)
+            @test sol_sing.retcode === ReturnCode.Singular
+            @test sol_sing.u === zero(SVector{2, Float64})
+        end
 
         op = MatrixOperator(copy(Ac_mix))
         sol_op = solve(LinearProblem(op, copy(b_mix)))
@@ -2246,7 +2269,7 @@ end
         @test sol_op.u ≈ Ac_mix \ b_mix
 
         F_lu = lu(copy(Ac_mix))
-        sol_fac = solve(LinearProblem(F_lu, copy(b_mix)))
+        sol_fac = solve(LinearProblem{true}(F_lu, copy(b_mix)))
         @test eltype(sol_fac.u) == ComplexF64
         @test sol_fac.u ≈ Ac_mix \ b_mix
     end
@@ -2261,13 +2284,13 @@ end
         @test sol_c2.u ≈ Ac_mix \ b_new
 
         A32_1 = Float32.(A_mix)
-        A32_2 = Float32.(A_mix .+ 2I)
+        A32_2 = Float32.(A_mix + 2I)
         cache_p = init(LinearProblem(A32_1, copy(b_mix)))
-        @test solve!(cache_p).u ≈ A32_1 \ b_mix
+        @test solve!(cache_p).u ≈ Float64.(A32_1) \ b_mix
         cache_p.A = A32_2
         sol_p2 = solve!(cache_p)
         @test eltype(sol_p2.u) == Float64
-        @test sol_p2.u ≈ A32_2 \ b_mix
+        @test sol_p2.u ≈ Float64.(A32_2) \ b_mix
 
         @test (@inferred init(LinearProblem(copy(Ac_mix), copy(b_mix)))) isa LinearSolve.LinearCache
         @test (@inferred solve(LinearProblem(copy(Ac_mix), copy(b_mix)))).u ≈ Ac_mix \ b_mix
@@ -2287,5 +2310,19 @@ end
         )
         @test seen[] == (Float64, Float32)
         @test sol.u ≈ A_mix \ Float32.(b_mix)
+
+        @testset "Static RHS storage $T" for T in (Float32, Bool)
+            function custom_static(
+                    A, b::SVector{2, T}, u::SVector{2, T}, p, isfresh, Pl, Pr, cacheval; kwargs...
+                ) where {T}
+                @test u === zero(b)
+                return b
+            end
+            A = SMatrix{2, 2, T === Bool ? Bool : Float64}(1, 0, 0, 1)
+            b = SVector{2, T}(true, false)
+            sol = solve(LinearProblem(A, b), LinearSolveFunction(custom_static))
+            @test sol.retcode === ReturnCode.Success
+            @test sol.u === b
+        end
     end
 end

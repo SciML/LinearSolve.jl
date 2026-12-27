@@ -13,6 +13,9 @@ The following are the options these algorithms take, along with their defaults.
     the default behavior is used, which is to default to `true` when the algorithm is known
     not to modify the matrices, and false otherwise.
 
+    Element type promotion can allocate new storage for `A`, `b`, or `u0` even when
+    aliasing is enabled.
+
     `alias_A = true` also extends to caching interface refactorizations: after replacing
     the matrix via `cache.A = A2`, dense factorizations such as `LUFactorization` will
     factorize in place (`lu!(cache.A)`), overwriting `cache.A` with its factors instead

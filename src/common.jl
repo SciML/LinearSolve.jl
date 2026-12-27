@@ -415,44 +415,6 @@ default_tol(::Type{<:Rational}) = 0
 default_tol(::Type{T}) where {T <: Integer} = default_tol(float(T))
 default_tol(::Type{Any}) = 0
 
-"""
-    __promote_arrays(A, b, u0) -> (A, b, u0)
-
-Promote arrays with mixed or integer-like element types to a common numeric
-element type matching `\\`, and return everything else -- identical concrete
-non-integer eltypes, `Rational` (division is closed, solves are exact), duals,
-non-numeric containers -- unchanged, identically (`===`).
-
-Without this promotion:
-- An integer-like `A`, `b`, or `u0` (`Integer` or `Complex{<:Integer}`, including
-  `Bool` and `BigInt`) surfaces as an `InexactError` from `ldiv!` or a
-  `MethodError` from the QR and Krylov wrappers (issue #206).
-- Mixed element types across `A`, `b`, and `u0` (such as a complex `A` with a
-  real `b`, or `Float64` `A` with `Float32` `b`) either throw
-  `InexactError`/`MethodError` when `u` takes `eltype(b)` or silently return
-  `eltype(b)` instead of `promote_type(eltype(A), eltype(b))` (issue #1537).
-
-The target type is the *joint* promotion of `eltype(A)`, `eltype(b)`, and
-`eltype(u0)`, floated only if that joint type is itself still integer-like.
-Mixed problems therefore match `A \\ b`: an integer `b` against a `Rational`
-`A` becomes `Rational` (the solve stays exact), against `BigFloat` becomes
-`BigFloat`, against `Float32` becomes `Float32`, complex `A` with real `b`
-becomes complex, `Float64` with `Float32` becomes `Float64`, and all-integer
-problems become `Float64` (`BigInt` becomes `BigFloat`). Conversion goes
-through `convert(AbstractArray{T}, x)`, which preserves containers (`Symmetric`,
-`Tridiagonal`, `Diagonal`, sparse matrices, static arrays, `ComponentArray`,
-`ArrayPartition`, `FixedSizeArray`, etc.), while `BitArray`s become `Array`s.
-
-Abstractly-typed integer arrays (`Vector{Integer}`, `Union` eltypes) have no
-computable `float` eltype, so they promote to the `Float64`/`ComplexF64` default
-instead of crashing in `float(::AbstractArray)`. Non-integer abstract or
-non-concrete joint eltypes (such as `Unitful.Quantity` with heterogeneous
-dimensions or `Vector{Any}`) are left untouched.
-
-The target computation is pure type-level and constant-folds away when `A`, `b`,
-and `u0` already share a concrete non-integer eltype, keeping the hot path
-allocation-free.
-"""
 @inline _combine_two(::Type{Nothing}, ::Type{T}) where {T} = T
 @inline _combine_two(::Type{T}, ::Type{Nothing}) where {T} = T
 @inline _combine_two(::Type{Nothing}, ::Type{Nothing}) = Nothing
@@ -474,6 +436,9 @@ allocation-free.
     b_int = b_arr && Tb !== Nothing && _integer_like_eltype(Tb)
     u_int = u_arr && Tu !== Nothing && _integer_like_eltype(Tu)
     any_int = a_int || b_int || u_int
+    if u_int && (TA !== Nothing || Tb !== Nothing)
+        Tu = Nothing
+    end
 
     if !any_int &&
             (TA === Nothing || Tb === Nothing || TA === Tb) &&
@@ -494,6 +459,45 @@ allocation-free.
     return _integer_like_eltype(Tj) ? float(Tj) : Tj
 end
 
+"""
+    __promote_arrays(A, b, u0) -> (A, b, u0)
+
+Promote arrays with mixed or integer-like element types to a common numeric
+element type matching `\\`, and return everything else -- identical concrete
+non-integer eltypes, `Rational` (division is closed, solves are exact), duals,
+non-numeric containers -- unchanged, identically (`===`).
+
+Without this promotion:
+- An integer-like `A`, `b`, or `u0` (`Integer` or `Complex{<:Integer}`, including
+  `Bool` and `BigInt`) surfaces as an `InexactError` from `ldiv!` or a
+  `MethodError` from the QR and Krylov wrappers (issue #206).
+- Mixed element types across `A`, `b`, and `u0` (such as a complex `A` with a
+  real `b`, or `Float64` `A` with `Float32` `b`) either throw
+  `InexactError`/`MethodError` when `u` takes `eltype(b)` or silently return
+  `eltype(b)` instead of `promote_type(eltype(A), eltype(b))` (issue #1537).
+
+The target type is the *joint* promotion of `eltype(A)`, `eltype(b)`, and
+non-integer-like `eltype(u0)`, floated if that joint type is still integer-like.
+Integer-like solution buffers convert to the working type of the operands.
+Mixed problems therefore match `A \\ b`: an integer `b` against a `Rational`
+`A` becomes `Rational` (the solve stays exact), against `BigFloat` becomes
+`BigFloat`, against `Float32` becomes `Float32`, complex `A` with real `b`
+becomes complex, `Float64` with `Float32` becomes `Float64`, and all-integer
+problems become `Float64` (`BigInt` becomes `BigFloat`). Conversion goes
+through `convert(AbstractArray{T}, x)`, which preserves containers (`Symmetric`,
+`Tridiagonal`, `Diagonal`, sparse matrices, static arrays, `ComponentArray`,
+`ArrayPartition`, `FixedSizeArray`, etc.), while `BitArray`s become `Array`s.
+
+Abstractly-typed integer arrays (`Vector{Integer}`, `Union` eltypes) have no
+computable `float` eltype, so they promote to the `Float64`/`ComplexF64` default
+instead of crashing in `float(::AbstractArray)`. Non-integer abstract or
+non-concrete joint eltypes (such as `Unitful.Quantity` with heterogeneous
+dimensions or `Vector{Any}`) are left untouched.
+
+The target computation is pure type-level and constant-folds away when `A`, `b`,
+and `u0` already share a concrete non-integer eltype, keeping the hot path
+allocation-free.
+"""
 @inline function __promote_arrays(A, b, u0)
     T = _promotion_target(typeof(A), typeof(b), typeof(u0))
     T === Nothing && return (A, b, u0)
@@ -512,19 +516,9 @@ _integer_like_eltype(::Type{<:Complex{<:Integer}}) = true
 _integer_like_eltype(::Type{Complex{T}}) where {T} = _integer_like_eltype(T)
 _integer_like_eltype(::Type) = false
 
-"""
-    __wants_eltype_promotion(alg, A, b)
-
-Whether mixed or integer-like `A`/`b`/`u0` should be promoted for `alg`; see
-[`__promote_arrays`](@ref). `false` for the `AbstractSolveFunction` family
-(`LinearSolveFunction`, `DirectLdiv!`): those wrap user-supplied solve semantics
--- a `LinearSolveFunction` may implement exact integer or GF(2)/`Bool`
-arithmetic, and `DirectLdiv!` calls `ldiv!` on exactly what it was given -- so
-LinearSolve must hand them the user's arrays untouched.
-"""
-__wants_eltype_promotion(alg, A, b) = __wants_eltype_promotion(alg)
-__wants_eltype_promotion(::Union{SciMLLinearSolveAlgorithm, Nothing}) = true
-__wants_eltype_promotion(::AbstractSolveFunction) = false
+@inline __promote_arrays(alg, A, b, u0) = __promote_arrays(A, b, u0)
+# Custom solve functions can implement exact integer or GF(2) arithmetic.
+@inline __promote_arrays(::AbstractSolveFunction, A, b, u0) = (A, b, u0)
 
 """
     __promote_problem(prob, alg) -> LinearProblem
@@ -539,8 +533,7 @@ RecursiveFactorization, and autotune preferences. Returns `prob` itself (`===`)
 when nothing needs promoting.
 """
 function __promote_problem(prob::LinearProblem, alg)
-    __wants_eltype_promotion(alg, prob.A, prob.b) || return prob
-    A, b, u0 = __promote_arrays(prob.A, prob.b, prob.u0)
+    A, b, u0 = __promote_arrays(alg, prob.A, prob.b, prob.u0)
     (A === prob.A && b === prob.b && u0 === prob.u0) && return prob
     return SciMLBase.remake(prob; A, b, u0)
 end
@@ -635,27 +628,18 @@ function __init_u0_from_Ab(A, b::AbstractMatrix)
     fill!(u0, false)
     return u0
 end
-@inline function _static_u0_eltype(::Type{TA}, ::Type{Tb}) where {TA, Tb}
-    if TA <: Number && Tb <: Number && isconcretetype(TA) && isconcretetype(Tb)
-        Tj = promote_type(TA, Tb)
-        if isconcretetype(Tj)
-            return _integer_like_eltype(Tj) ? float(Tj) : Tj
-        end
-    end
-    return Tb
+function __init_u0_from_Ab(::SMatrix{S1, S2}, b, ::Type{T} = eltype(b)) where {S1, S2, T}
+    return zeros(SVector{S2, T})
 end
-function __init_u0_from_Ab(::SMatrix{S1, S2, TA}, b) where {S1, S2, TA}
-    return zeros(SVector{S2, _static_u0_eltype(TA, eltype(b))})
-end
-function __init_u0_from_Ab(::SMatrix{S1, S2, TA}, b::AbstractMatrix) where {S1, S2, TA}
-    u0 = similar(b, _static_u0_eltype(TA, eltype(b)), S2, size(b, 2))
+function __init_u0_from_Ab(::SMatrix{S1, S2}, b::AbstractMatrix) where {S1, S2}
+    u0 = similar(b, S2, size(b, 2))
     fill!(u0, false)
     return u0
 end
 function __init_u0_from_Ab(
-        ::SMatrix{S1, S2, TA}, ::SMatrix{S1b, S2b, Tb}
-    ) where {S1, S2, TA, S1b, S2b, Tb}
-    return zeros(SMatrix{S2, S2b, _static_u0_eltype(TA, Tb)})
+        ::SMatrix{S1, S2}, b::SMatrix{S1b, S2b}, ::Type{T} = eltype(b)
+    ) where {S1, S2, S1b, S2b, T}
+    return zeros(SMatrix{S2, S2b, T})
 end
 
 """
@@ -836,9 +820,7 @@ function __init(
     # `init(prob)` also promote before `defaultalg` (see `__promote_problem`),
     # making this a no-op there; doing it here as well covers direct
     # `init(prob, alg)` calls.
-    if __wants_eltype_promotion(alg, A, b)
-        A, b, u0 = __promote_arrays(A, b, u0)
-    end
+    A, b, u0 = __promote_arrays(alg, A, b, u0)
     # The promoted counterpart of `prob.A` (identity when nothing promotes): the
     # DefaultLinearSolver cacheval below types its `A_backup` from this rather
     # than from the working `A`, and it must be the promoted type or the backup
@@ -1149,6 +1131,12 @@ const StaticLinearProblem = LinearProblem{
     <:Union{<:SMatrix, <:SVector},
 } where {uType, iip}
 
+function _static_failure_u0(prob::StaticLinearProblem)
+    prob.u0 !== nothing && return prob.u0
+    T = _promotion_target(typeof(prob.A), typeof(prob.b), Nothing)
+    return __init_u0_from_Ab(prob.A, prob.b, T === Nothing ? eltype(prob.b) : T)
+end
+
 function SciMLBase.solve(prob::StaticLinearProblem, args...; kwargs...)
     return SciMLBase.solve(prob, nothing, args...; kwargs...)
 end
@@ -1231,7 +1219,7 @@ function SciMLBase.solve(
         if !LinearAlgebra.issuccess(F)
             # Match dense `LUFactorization` on singular input: report Singular
             # with the (zero-)initialized `u` instead of throwing.
-            u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
+            u = _static_failure_u0(prob)
             return SciMLBase.build_linear_solution(
                 alg, u, nothing, nothing; retcode = ReturnCode.Singular
             )
@@ -1246,7 +1234,7 @@ function SciMLBase.solve(
         # algorithm at small N.
         u, gesv_ok = __static_gesv_ldiv(prob.A, prob.b)
         if !gesv_ok
-            u = prob.u0 !== nothing ? prob.u0 : __init_u0_from_Ab(prob.A, prob.b)
+            u = _static_failure_u0(prob)
             return SciMLBase.build_linear_solution(
                 alg, u, nothing, nothing; retcode = ReturnCode.Singular
             )

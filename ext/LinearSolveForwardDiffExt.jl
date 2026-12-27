@@ -441,16 +441,19 @@ end
 
 # PureKLU has a native mixed-type ldiv! for primal A against a Dual RHS
 # (PureKLUForwardDiffExt): keep A primal instead of promoting it to Dual.
-@inline function LinearSolve.__wants_eltype_promotion(
-        ::PureKLUFactorization, A::AbstractArray{<:Real}, b::AbstractArray{<:Dual}
+@inline function LinearSolve.__promote_arrays(
+        ::PureKLUFactorization, A::AbstractArray{<:Real}, b::AbstractArray{<:Dual}, u0
     )
     TA = eltype(A)
     Tb = eltype(b)
     if isconcretetype(TA) && isconcretetype(Tb) && !(TA <: Dual) &&
             TA === ForwardDiff.valtype(Tb)
-        return false
+        if u0 isa AbstractArray && LinearSolve._integer_like_eltype(eltype(u0))
+            u0 = convert(AbstractArray{Tb}, u0)
+        end
+        return A, b, u0
     end
-    return true
+    return LinearSolve.__promote_arrays(A, b, u0)
 end
 
 # DualBLinearProblem's A slot is `Union{Number, AbstractArray}`, which a Dual-eltype A

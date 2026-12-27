@@ -253,4 +253,9 @@ end
     @test solve!(cache).u ≈ 2 .* expected
     default_cache = init(LinearProblem(copy(A), copy(b)))
     @test default_cache.cacheval.BunchKaufmanFactorization === nothing
+    for T in (Float64, Float32)
+        wrapped = LinearSolve.MatrixOperator(T.(A))
+        wrapped_cache = init(LinearProblem(wrapped, T.(b)))
+        @test wrapped_cache.cacheval.BunchKaufmanFactorization === nothing
+    end
 end

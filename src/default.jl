@@ -686,9 +686,9 @@ end
             end
         elseif alg_sym === :BunchKaufmanFactorization
             # The default picks Bunch-Kaufman only for `Symmetric`/`Hermitian`
-            # wrappers, so a plain `Matrix` would build a factorization it never uses.
+            # wrappers, so skip the cache for plain matrices and operators wrapping them.
             quote
-                if A isa Matrix
+                if A isa Matrix || (A isa MatrixOperator && A.A isa Matrix)
                     nothing
                 else
                     init_cacheval(

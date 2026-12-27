@@ -5,6 +5,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization
     defaultalg, default_alias_A, LinearSolveAdjoint
 using SciMLBase: SciMLBase, LinearProblem, init, solve!
 using SciMLOperators: issquare
+using LinearAlgebra: LinearAlgebra
 using ChainRulesCore: ChainRulesCore, NoTangent
 
 const CRC = ChainRulesCore
@@ -15,6 +16,17 @@ function CRC.rrule(
     assump = OperatorAssumptions(issquare(prob.A))
     alg = defaultalg(prob.A, prob.b, assump)
     return CRC.rrule(T, prob, alg, args...; kwargs...)
+end
+
+# A real dense lazy `transpose` or `adjoint` gets its cotangent wrapped the same way around
+# the cotangent of its parent, so backends that store the parent's tangent can tell it from
+# other structured matrices. The entries still are the cotangent of `A`.
+_wrap_cotangent(A, ∂A) = ∂A
+function _wrap_cotangent(::LinearAlgebra.Transpose{<:Real, <:Matrix}, ∂A)
+    return LinearAlgebra.transpose(copy(LinearAlgebra.transpose(∂A)))
+end
+function _wrap_cotangent(::LinearAlgebra.Adjoint{<:Real, <:Matrix}, ∂A)
+    return LinearAlgebra.adjoint(copy(LinearAlgebra.adjoint(∂A)))
 end
 
 function CRC.rrule(
@@ -67,7 +79,7 @@ function CRC.rrule(
             ∂A, cache, A_ns, b_, sol.u, λ, ∂u; A_adj, use_override = true
         )
         ∂b = λ
-        ∂prob = LinearProblem(∂A, ∂b, ∂∅)
+        ∂prob = LinearProblem(_wrap_cotangent(prob.A, ∂A), ∂b, ∂∅)
 
         return (∂∅, ∂prob, ∂∅, ntuple(_ -> ∂∅, length(args))...)
     end

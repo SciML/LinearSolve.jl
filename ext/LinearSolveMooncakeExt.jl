@@ -28,28 +28,37 @@ const RealLazyTranspose{T} = Union{
     AbstractVector, SciMLBase.NullParameters,
 }
 
+# The problem shares the matrix and right-hand side with the caller, so its tangent shares
+# their tangent storage: a later mutation of `b` then reaches the solve's cotangent.
 function Mooncake.rrule!!(
         T::CoDual{<:Type{<:LinearProblem}},
         A::CoDual{<:RealLazyTranspose{<:MachineReal}},
         b::CoDual{<:AbstractVector}, p::CoDual{SciMLBase.NullParameters}
     )
     prob = zero_fcodual(primal(T)(primal(A), primal(b), primal(p)))
-    function linearproblem_pullback(::NoRData)
-        A.dx.data.parent .+= prob.dx.data.A.data.parent
-        b.dx .+= prob.dx.data.b
-        return NoRData(), NoRData(), NoRData(), NoRData()
-    end
-    return prob, linearproblem_pullback
+    shared = merge(prob.dx.data, (A = A.dx, b = b.dx))
+    return CoDual(prob.x, Mooncake.FData(shared)), _ -> ntuple(_ -> NoRData(), 4)
 end
 
 _increment_A!(dA::AbstractArray, ∂A) = dA .+= ∂A
 _increment_A!(dA, ∂A) = _increment_parent!(dA.data, ∂A)
 
-# A lazy `transpose(P)` or `adjoint(P)` has the tangent of `P` as its only field, and for
-# real eltypes both are the transpose of the cotangent of `A`. Complex eltypes are not
-# covered: the tangent alone cannot tell `transpose` from `adjoint`.
-function _increment_parent!(dA::@NamedTuple{parent::Matrix{T}}, ∂A) where {T <: MachineReal}
-    return dA.parent .+= transpose(∂A)
+# The solve rule hands a lazy `transpose(P)` or `adjoint(P)` its cotangent wrapped the same
+# way, around the cotangent of `P`. The tangent of such a wrapper has the layout of any
+# structured matrix over `P`, so the cotangent is accepted only in that form.
+function _increment_parent!(
+        dA::@NamedTuple{parent::Matrix{T}},
+        ∂A::Union{LinearAlgebra.Transpose{T, Matrix{T}}, LinearAlgebra.Adjoint{T, Matrix{T}}}
+    ) where {T <: MachineReal}
+    return dA.parent .+= parent(∂A)
+end
+
+function _increment_parent!(dA, ∂A)
+    throw(
+        ArgumentError(
+            lazy"Cannot accumulate a cotangent of type $(typeof(∂A)) into the tangent of a structured matrix of type $(typeof(dA))."
+        )
+    )
 end
 
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)

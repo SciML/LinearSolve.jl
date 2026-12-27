@@ -744,3 +744,50 @@ end
         @test gradient[3] ≈ λ rtol = 1.0e-6
     end
 end
+
+@testset "lazy matrix inside a prebuilt LinearProblem (#1514)" begin
+    M = [5.0 1.0; 2.0 4.0]
+    b = [1.0, 3.0]
+    @testset for wrapper in (transpose, adjoint), alg in (nothing, LUFactorization())
+        loss(p) = sum(solve(p, alg).u)
+        prob = LinearProblem(wrapper(copy(M)), copy(b))
+        cache = prepare_gradient_cache(loss, prob)
+        for rhs in (b, 2 .* b)
+            # For `A = wrapper(M)` the cotangents are `-(M \ 1) * (A \ rhs)'` for `A` and
+            # `M \ 1` for `b`, so the parent of `A` receives the transpose of the former.
+            prob.b .= rhs
+            value, (_, dprob) = Mooncake.value_and_gradient!!(cache, loss, prob)
+            y = M' \ rhs
+            @test value ≈ sum(y)
+            @test dprob.fields.A.fields.parent ≈ -y * (M \ ones(2))'
+            @test dprob.fields.b ≈ M \ ones(2)
+        end
+    end
+
+    @testset "RHS mutated after the problem is built" begin
+        function loss_after(N, y)
+            p = LinearProblem(transpose(N), y)
+            y[1] = 2 * y[1]
+            return sum(solve(p, LUFactorization()).u)
+        end
+        function loss_before(N, y)
+            y[1] = 2 * y[1]
+            return sum(solve(LinearProblem(transpose(N), y), LUFactorization()).u)
+        end
+        grads = map((loss_after, loss_before)) do f
+            cache = prepare_gradient_cache(f, copy(M), copy(b))
+            value, (_, dM, db) = Mooncake.value_and_gradient!!(cache, f, copy(M), copy(b))
+            (value, copy(dM), copy(db))
+        end
+        @test grads[1][1] ≈ grads[2][1]
+        @test grads[1][2] ≈ grads[2][2]
+        @test grads[1][3] ≈ grads[2][3]
+        @test grads[1][3][1] ≈ 2 * (M \ ones(2))[1]
+    end
+
+    @testset "an identity-permuted matrix is rejected, not transposed" begin
+        loss(p) = sum(solve(p, LUFactorization()).u)
+        prob = LinearProblem(PermutedDimsArray(copy(M), (1, 2)), copy(b))
+        @test_throws ArgumentError prepare_gradient_cache(loss, prob)
+    end
+end

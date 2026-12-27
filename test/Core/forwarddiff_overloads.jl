@@ -44,6 +44,37 @@ end
     @test dual_isapprox(sol.u, A_dual \ b_dual; rtol = 1.0e-9)
 end
 
+@testset "SimpleLUFactorization writes the solution buffer" begin
+    alg = SimpleLUFactorization()
+    A = [4.0 1.0; 1.0 3.0]
+    b = [1.0, 2.0]
+    u0 = fill(7.0, 2)
+    cache = init(LinearProblem(A, b; u0 = copy(u0)), alg)
+    sol = solve!(cache)
+    @test sol.u === cache.u
+    @test cache.u ≈ A \ b
+
+    dual_A = ForwardDiff.Dual.(A, [1.0 0.0; 0.0 1.0])
+    dual_b = ForwardDiff.Dual.(b, [0.0, 1.0])
+    new_b = ForwardDiff.Dual.([3.0, 1.0], [0.5, -0.5])
+    dual_u0 = ForwardDiff.Dual.(u0, 0.0)
+    for (matrix, rhs, updated_rhs) in (
+            (dual_A, b, ForwardDiff.value.(new_b)),
+            (A, dual_b, new_b),
+            (dual_A, dual_b, new_b),
+        )
+        prob = LinearProblem(matrix, rhs; u0 = copy(dual_u0))
+        expected = matrix \ rhs
+        @test dual_isapprox(solve(prob, alg).u, expected; rtol = sqrt(eps(Float64)))
+        dual_cache = init(prob, alg)
+        @test dual_isapprox(solve!(dual_cache).u, expected; rtol = sqrt(eps(Float64)))
+        dual_cache.b = updated_rhs
+        @test dual_isapprox(
+            solve!(dual_cache).u, matrix \ updated_rhs; rtol = sqrt(eps(Float64))
+        )
+    end
+end
+
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
 prob = LinearProblem(A, b)
 backslash_x_p = A \ b

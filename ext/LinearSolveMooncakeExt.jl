@@ -37,7 +37,7 @@ function Mooncake.rrule!!(
     )
     prob = zero_fcodual(primal(T)(primal(A), primal(b), primal(p)))
     shared = merge(prob.dx.data, (A = A.dx, b = b.dx))
-    return CoDual(prob.x, Mooncake.FData(shared)), _ -> ntuple(_ -> NoRData(), 4)
+    return CoDual(prob.x, typeof(prob.dx)(shared)), _ -> ntuple(_ -> NoRData(), 4)
 end
 
 _increment_A!(dA::AbstractArray, ∂A) = dA .+= ∂A

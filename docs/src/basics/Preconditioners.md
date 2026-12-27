@@ -288,8 +288,9 @@ shift directly into the factor buffers with zero allocations.
   - `pivot_eps` (for example `1.0e-8`): opt into static pivot perturbation.
     Pivots no larger than `pivot_eps` times the maximum absolute entry of
     the first matrix being factored are replaced by a same-sign (real) or
-    same-phase (complex) pivot of that magnitude. For a time-stepping `WOperator`, the variable
-    mass-matrix shift is excluded from that scale so a tiny initial step does
+    same-phase (complex) pivot of that magnitude. For a time-stepping
+    `WOperator`, the variable mass-matrix shift is excluded from that scale so a
+    tiny initial step does
     not fix an enormous threshold for the rest of the solve. The cached
     threshold makes warm updates allocation-free, and a matrix whose pivots
     are all healthy produces bitwise-identical factors.
@@ -309,7 +310,10 @@ bandwidth `>= sqrt(n)` or `n >= 15_000` with mean bandwidth `>= 0.4 * sqrt(n)`
 and strict diagonal dominance on at least half the columns, or an all-zero
 prototype),
 `DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
-GMRES (`gmres_restart = 30`, default `maxiters = 200`). Unconfigured direct
+GMRES (`gmres_restart = 30`, default `maxiters = 200`). It explicitly uses
+`matching_fallback = false` there so its documented ILU(0)-breakdown to direct
+LU safety fallback is unchanged; pass `ILU0Precs()` explicitly to opt into the
+MC64 fallback. Unconfigured direct
 `solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,
 `5e-6` for `Float32`) while explicit tolerances and `update_tolerances!` calls
 are honored directly. Updating `cache.A` refactors the preconditioner in place,

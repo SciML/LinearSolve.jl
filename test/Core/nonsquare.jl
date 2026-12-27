@@ -3,6 +3,7 @@ using SparseArrays, LinearAlgebra
 using Krylov
 using Random
 
+Random.seed!(1234)
 m, n = 13, 3
 
 A = rand(m, n)

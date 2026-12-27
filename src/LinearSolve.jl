@@ -10,15 +10,15 @@ using ArrayInterface: ArrayInterface
 # algorithm object) and `using LHLFactorization` would shadow it.
 module LHLFactorizationBindings
     using LHLFactorization: LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
-        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced
+        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active
     const bindings = (
         LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
-        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced,
+        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,
     )
 end
 const (
     LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!, lhl_ldivH!,
-    lhl_refineH!, lhl, lhl!, lhl_isreduced,
+    lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,
 ) =
     LHLFactorizationBindings.bindings
 using Base: Bool, convert, copyto!, adjoint, transpose, /, \, require_one_based_indexing
@@ -330,6 +330,9 @@ __is_extension_loaded(::Val) = false
 # Check if a sparsity pattern has changed
 pattern_changed(fact, A) = false
 
+# Whether `fact` is a placeholder cacheval shared between caches, which `lu!` must not mutate.
+is_shared_placeholder(fact) = false
+
 function _fast_sym_givens! end
 
 # Code
@@ -367,6 +370,7 @@ EnumX.@enumx DefaultAlgorithmChoice begin
     MetalLUFactorization
     SparseColumnPivotedQRFactorization
     LHLFactorization
+    KrylovJL_GMRES_ILU0
 end
 
 # Autotune preference constants - loaded once at package import time
@@ -398,6 +402,8 @@ function is_algorithm_available(alg::DefaultAlgorithmChoice.T)
         return true  # SparseColumnPivotedQR is a hard dependency, always available
     elseif alg === DefaultAlgorithmChoice.LHLFactorization
         return true  # LHLFactorization.jl is a hard dependency, always available
+    elseif alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
+        return true  # Built-in pure-Julia ILU(0) + Krylov.jl, always available
     else
         # For extension-dependent algorithms not explicitly handled above,
         # we cannot easily check availability without trying to use them.
@@ -634,6 +640,22 @@ end
 @inline _notsuccessful(F) = hasmethod(LinearAlgebra.issuccess, (typeof(F),)) ?
     !LinearAlgebra.issuccess(F) : false
 
+@inline _failure_retcode(alg, F::LinearAlgebra.LU) =
+    F.info > 0 && !_unpivoted_lu(alg) ? ReturnCode.Singular : ReturnCode.Failure
+# A custom factorization can use unpivoted LU without exposing its pivot policy.
+@inline _failure_retcode(::GenericFactorization, ::LinearAlgebra.LU) = ReturnCode.Failure
+@inline _failure_retcode(alg, ::LinearAlgebra.QRCompactWY) = ReturnCode.Singular
+@inline _failure_retcode(alg, ::Any) = _alg_failure_retcode(alg)
+
+# An unpivoted LU can break down on an invertible matrix. Older LU kernels
+# report the zero pivot with a positive info value even without pivoting.
+@inline _unpivoted_lu(::Any) = false
+@inline _unpivoted_lu(alg::Union{LUFactorization, GenericLUFactorization}) =
+    _normalize_pivot(alg.pivot) isa NoPivot
+
+@inline _alg_failure_retcode(::Any) = ReturnCode.Failure
+@inline _alg_failure_retcode(::Union{LUFactorization, QRFactorization}) = ReturnCode.Singular
+
 """
     _qr_rank_deficient(F)
 
@@ -778,10 +800,24 @@ useblis(x) = false
 usecuda(x) = false
 usemetal(x) = false
 
+const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
+error_no_cudss_lu(A) = nothing
+cudss_loaded(A) = false
+cudss_lu_instance(A) = nothing
+is_cusparse(A) = false
+is_cusparse_csr(A) = false
+
+is_cusparse_csc(A) = false
+
 # Formerly ext/LinearSolveSparseArraysExt.jl; kept as one excisable unit, see its
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+include("ilu0.jl")
+include("default_sparse_ilu0.jl")
+if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
+    include("alg_specs.jl")
+end
 
 PrecompileTools.@compile_workload begin
     A = rand(4, 4)
@@ -798,17 +834,16 @@ PrecompileTools.@compile_workload begin
     sol = solve(LinearProblem(Ablocked, bblocked), GenericLUFactorization())
 end
 
-const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
-error_no_cudss_lu(A) = nothing
-cudss_loaded(A) = false
-is_cusparse(A) = false
-is_cusparse_csr(A) = false
-
-is_cusparse_csc(A) = false
-
 PrecompileTools.@compile_workload begin
     Asparse = SparseArrays.sprand(4, 4, 0.3) + I
     solve(LinearProblem(Asparse, rand(4)))
+end
+
+# These fail to precompile if moved into the first workload above.
+PrecompileTools.@compile_workload begin
+    for T in (Float32, ComplexF64)
+        solve(LinearProblem(rand(T, 4, 4), rand(T, 4)))
+    end
 end
 
 export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
@@ -829,9 +864,13 @@ export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
     HSLMA57Factorization, HSLMA97Factorization,
     CKTSOFactorization
 
-export LHLFactorization, update_gamma!
+export LHLFactorization, lhl_for_newton, update_gamma!
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Expr(:public, :supports_diagonal_mass_matrix))
+end
 
 export LinearSolveFunction, DirectLdiv!, show_algorithm_choices, InvPreconditioner
+export ILU0Preconditioner, ilu0, ilu0!, ILU0Precs
 
 export KrylovJL, KrylovJL_CG, KrylovJL_MINRES, KrylovJL_GMRES,
     KrylovJL_BICGSTAB, KrylovJL_LSMR, KrylovJL_CRAIGMR, KrylovJL_FGMRES, WarmStart,

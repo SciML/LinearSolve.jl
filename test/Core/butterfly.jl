@@ -19,6 +19,7 @@ backward_error(A, x, b) = norm(A * x .- b) / (norm(A) * norm(x) + norm(b))
         b = rand(i)
         prob = LinearProblem(A, b)
         x = solve(prob, ButterflyFactorization())
+        @test x.retcode == ReturnCode.Success
         @test backward_error(A, x, b) <= 1.0e-8
     end
 end
@@ -29,7 +30,7 @@ end
     b = rand(n)
     cache = init(LinearProblem(A, b), ButterflyFactorization())
     @test LinearSolve._can_reuse_cache_factorization(cache.alg, cache.cacheval)
-    solve!(cache)
+    @test solve!(cache).retcode == ReturnCode.Success
     adjoint_rhs = rand(n)
     adjoint_solution = LinearSolve._adjoint_factorization_solve(
         cache.alg, cache.cacheval, cache.A, adjoint_rhs

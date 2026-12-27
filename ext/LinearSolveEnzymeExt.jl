@@ -5,6 +5,8 @@ using LinearAlgebra: LinearAlgebra, diag
 using EnzymeCore: EnzymeCore, EnzymeRules, Active, Const, Duplicated
 using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC
 
+const UnarySolve = Union{typeof(LinearSolve.solve!), typeof(LinearSolve._solve_default!)}
+
 @inline EnzymeCore.EnzymeRules.inactive_type(::Type{<:LinearSolve.SciMLLinearSolveAlgorithm}) = true
 
 # Helper functions for sparse-safe gradient accumulation
@@ -196,7 +198,7 @@ end
 """
     _sparse_outer_sub!(dA, z, y)
 
-Compute `dA .-= z * transpose(y)` in a sparsity-preserving manner.
+Compute `dA .-= z * adjoint(y)` in a sparsity-preserving manner.
 
 For sparse matrices, only accumulates gradients into existing non-zero positions.
 This is mathematically correct for sparse matrix AD: gradients are only meaningful
@@ -210,7 +212,7 @@ function _sparse_outer_sub!(dA::SparseMatrixCSC, z::AbstractVector, y::AbstractV
     # Non-allocating loop over CSC structure
     # This is efficient and cache-friendly (column-major order)
     @inbounds for col in 1:size(dA, 2)
-        y_col = y[col]
+        y_col = conj(y[col])
         for idx in colptr[col]:(colptr[col + 1] - 1)
             vals[idx] -= z[rows[idx]] * y_col
         end
@@ -233,7 +235,7 @@ function _sparse_outer_sub!(dA::AbstractSparseMatrixCSC, z::AbstractVector, y::A
 
     # Vectorized update - works on GPU via broadcasting
     # vals[i] -= z[rows[i]] * y[col_indices[i]]
-    vals .-= z[rows] .* y[col_indices]
+    vals .-= z[rows] .* conj.(y[col_indices])
 
     return dA
 end
@@ -280,7 +282,7 @@ function _expand_colptr_to_col_indices(
 end
 
 function _sparse_outer_sub!(dA::AbstractArray, z::AbstractVector, y::AbstractVector)
-    dA .-= z * transpose(y)
+    dA .-= z .* adjoint(y)
     return dA
 end
 
@@ -512,7 +514,7 @@ function EnzymeRules.forward(
 end
 
 function EnzymeRules.forward(
-        config::EnzymeRules.FwdConfigWidth{1}, func::Const{typeof(LinearSolve.solve!)},
+        config::EnzymeRules.FwdConfigWidth{1}, func::Const{<:UnarySolve},
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
@@ -661,7 +663,7 @@ _lp_shadow_kwargs(kwargs) =
     NamedTuple{keys(kwargs)}(map(_shadow_of_constant, values(values(kwargs))))
 
 function EnzymeRules.augmented_primal(
-        config, func::Const{Type{LinearSolve.LinearProblem}}, ::Type{RT},
+        config, func::Const{<:Type{LinearSolve.LinearProblem}}, ::Type{RT},
         A::EnzymeCore.Annotation{<:_LP_RULE_MATRIX}, b::EnzymeCore.Annotation,
         args::EnzymeCore.Annotation...; kwargs...
     ) where {RT}
@@ -688,7 +690,7 @@ function EnzymeRules.augmented_primal(
 end
 
 function EnzymeRules.reverse(
-        config, func::Const{Type{LinearSolve.LinearProblem}}, ::Type{RT}, tape,
+        config, func::Const{<:Type{LinearSolve.LinearProblem}}, ::Type{RT}, tape,
         A::EnzymeCore.Annotation{<:_LP_RULE_MATRIX}, b::EnzymeCore.Annotation,
         args::EnzymeCore.Annotation...; kwargs...
     ) where {RT}
@@ -753,10 +755,15 @@ end
 #   dA −= z y^T
 #   dB += z, where  z = inv(A^T) dy
 function EnzymeRules.augmented_primal(
-        config, func::Const{typeof(LinearSolve.solve!)},
+        config, func::Const{<:UnarySolve},
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
+    # Only strided and CSC matrices get the non-square correction.
+    A = linsolve.val.A
+    nonsquare = !LinearSolve.issquare(A) && A isa Union{StridedMatrix, SparseMatrixCSC}
+    A_ns = nonsquare ? LinearSolve._original_A(linsolve.val) : A
+    b_ns = nonsquare ? copy(linsolve.val.b) : linsolve.val.b
     res = func.val(linsolve.val; kwargs...)
 
     dres = if EnzymeRules.width(config) == 1
@@ -805,20 +812,20 @@ function EnzymeRules.augmented_primal(
 
     # No copy: the `setproperty!` rules above rewind the cache as the tape unwinds, so by
     # the time this solve's reverse runs the live cache is back to what this solve saw.
-    cache = (copy(res.u), resvals, linsolve.val, dAs, dbs)
+    cache = (copy(res.u), resvals, linsolve.val, dAs, dbs, nonsquare, A_ns, b_ns)
 
     _res = EnzymeRules.needs_primal(config) ? res : nothing
     _dres = EnzymeRules.needs_shadow(config) ? dres : nothing
 
-    return EnzymeRules.AugmentedReturn(_res, _dres, cache)
+    return EnzymeRules.augmented_rule_return_type(config, RT)(_res, _dres, cache)
 end
 
 function EnzymeRules.reverse(
-        config, func::Const{typeof(LinearSolve.solve!)},
+        config, func::Const{<:UnarySolve},
         ::Type{RT}, cache, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
-    y, dys, _linsolve, dAs, dbs = cache
+    y, dys, _linsolve, dAs, dbs, nonsquare, A_ns, b_ns = cache
 
     @assert !(linsolve isa Const)
     @assert !(linsolve isa Active)
@@ -847,6 +854,9 @@ function EnzymeRules.reverse(
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
         _sparse_outer_sub!(dA, z, y)
+        if nonsquare
+            LinearSolve._add_nonsquare_pullback!(dA, _linsolve, A_ns, b_ns, y, z, dy)
+        end
         db .+= z
         dy .= eltype(dy)(0)
     end

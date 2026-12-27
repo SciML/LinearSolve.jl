@@ -226,20 +226,20 @@ function update_lowrank!(cache::LinearCache, U, V; C = I)
         Ccopy = Mnew.C === I ? I : copy(Mnew.C)
         Mnew = _lowrank_with_update(M, copy(Mnew.U), copy(Mnew.V), Ccopy)
     end
-    setfield!(cache, :A, Mnew)
-
     cv = cache.cacheval
     if cache.isfresh || !(cv isa LowRankUpdatedCache) || _notsuccessful(cv.fact)
+        setfield!(cache, :A, Mnew)
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
         return cache
     end
 
     AiU = cv.fact \ Matrix(Mnew.U)
-    setfield!(
-        cache, :cacheval,
-        LowRankUpdatedCache(cv.fact, AiU, _lowrank_capacitance(Mnew.C, Mnew.V' * AiU))
-    )
+    cvnew = LowRankUpdatedCache(cv.fact, AiU, _lowrank_capacitance(Mnew.C, Mnew.V' * AiU))
+    FT = fieldtype(typeof(cache), :cacheval)
+    cvnew isa FT || (cvnew = convert(FT, cvnew))
+    setfield!(cache, :A, Mnew)
+    setfield!(cache, :cacheval, cvnew)
     return cache
 end
 

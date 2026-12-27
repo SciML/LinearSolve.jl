@@ -1239,7 +1239,7 @@ end
 # -----------------------------------------------------------------------------
 
 """
-    ilu0(A; check = false, pivot_eps = 0.0) -> ILU0Preconditioner
+    ilu0(A; check = false, pivot_eps = 0.0, matching_fallback = true) -> ILU0Preconditioner
 
 Compute a zero-fill incomplete LU (ILU(0)) preconditioner ``P = L U`` for `A`.
 
@@ -1258,6 +1258,13 @@ If `check = false` (default), a breakdown (missing unshifted diagonal, zero
 pivot, or non-finite value) marks `issuccess(P) == false` and `ldiv!` falls
 back cleanly to the identity. If `check = true`, `ZeroPivotException` or
 `ArgumentError` is thrown instead.
+
+With `matching_fallback = true` (default), scalar breakdown is retried once
+with MC64 row matching and row/column scaling. This recovery is lazy, so a
+matrix that already factors successfully does not pay the matching cost. The
+matching is reused across warm value-only updates and rebuilt if the matched
+factorization itself breaks down. Set `matching_fallback = false` for strict
+unpermuted scalar ILU(0).
 
 Set `pivot_eps` to a positive relative tolerance to opt into static pivot
 perturbation: pivots with magnitude at most `pivot_eps` times the maximum

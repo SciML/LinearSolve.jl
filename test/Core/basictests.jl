@@ -2098,6 +2098,7 @@ end
         b32 = Float32.(b_mix)
         ref_64_32 = A_mix \ Float64.(b32)
         ref_32_64 = Float64.(A32) \ b_mix
+        gmres = KrylovJL_GMRES()
 
         for (A_in, b_in, ref) in (
                 (A_mix, b32, ref_64_32),
@@ -2105,11 +2106,11 @@ end
             )
             for alg in (
                     nothing, LUFactorization(), GenericLUFactorization(),
-                    QRFactorization(), SVDFactorization(), KrylovJL_GMRES(),
+                    QRFactorization(), SVDFactorization(), gmres,
                     GenericFactorization(),
                 )
                 prob = LinearProblem(copy(A_in), copy(b_in))
-                sol = if alg isa KrylovJL_GMRES
+                sol = if alg === gmres
                     solve(prob, alg; abstol = 0.0, reltol = 1.0e-12)
                 elseif alg === nothing
                     solve(prob)
@@ -2268,8 +2269,8 @@ end
         @test eltype(sol_op.u) == ComplexF64
         @test sol_op.u ≈ Ac_mix \ b_mix
 
-        F_lu = lu(copy(Ac_mix))
-        sol_fac = solve(LinearProblem{true}(F_lu, copy(b_mix)))
+        F_op = lu(MatrixOperator(copy(Ac_mix)))
+        sol_fac = solve(LinearProblem(F_op, copy(b_mix)))
         @test eltype(sol_fac.u) == ComplexF64
         @test sol_fac.u ≈ Ac_mix \ b_mix
     end
@@ -2311,18 +2312,21 @@ end
         @test seen[] == (Float64, Float32)
         @test sol.u ≈ A_mix \ Float32.(b_mix)
 
-        @testset "Static RHS storage $T" for T in (Float32, Bool)
-            function custom_static(
-                    A, b::SVector{2, T}, u::SVector{2, T}, p, isfresh, Pl, Pr, cacheval; kwargs...
-                ) where {T}
-                @test u === zero(b)
-                return b
-            end
-            A = SMatrix{2, 2, T === Bool ? Bool : Float64}(1, 0, 0, 1)
-            b = SVector{2, T}(true, false)
+        function custom_static(A, b::B, u::B, p, isfresh, Pl, Pr, cacheval; kwargs...) where {B}
+            @test u == zero(b)
+            return b
+        end
+        A_static = SMatrix{2, 2, Float64}(1, 0, 0, 1)
+        B_static = SMatrix{2, 2, Float32}(1, 2, 3, 4)
+        @testset "Static coefficient with $(typeof(b)) storage" for (A, b) in (
+                (A_static, SVector(1.0f0, 2.0f0)),
+                (SMatrix{2, 2, Bool}(1, 0, 0, 1), SVector(true, false)),
+                (A_static, B_static),
+                (A_static, Matrix(B_static)),
+            )
             sol = solve(LinearProblem(A, b), LinearSolveFunction(custom_static))
             @test sol.retcode === ReturnCode.Success
-            @test sol.u === b
+            @test sol.u == b
         end
     end
 end

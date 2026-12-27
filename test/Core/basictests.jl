@@ -2293,7 +2293,10 @@ end
         @test eltype(sol_p2.u) == Float64
         @test sol_p2.u ≈ Float64.(A32_2) \ b_mix
 
-        @test (@inferred init(LinearProblem(copy(Ac_mix), copy(b_mix)))) isa LinearSolve.LinearCache
+        diag_prob = LinearProblem(Diagonal(diag(Ac_mix)), copy(b_mix))
+        @test eltype((@inferred init(diag_prob)).u) === ComplexF64
+        dense_prob = LinearProblem(copy(Ac_mix), copy(b_mix))
+        @test eltype((@inferred init(dense_prob, LUFactorization())).u) === ComplexF64
         @test (@inferred solve(LinearProblem(copy(Ac_mix), copy(b_mix)))).u ≈ Ac_mix \ b_mix
         @test (@inferred init(LinearProblem(copy(A_mix), Float32.(b_mix)))) isa LinearSolve.LinearCache
         @test (@inferred solve(LinearProblem(copy(A_mix), Float32.(b_mix)))).u ≈ A_mix \ Float32.(b_mix)

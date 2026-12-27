@@ -534,9 +534,9 @@ end
         Y = copy(B)
         @test ldiv!(Y, P, B) ≈ A2 \ B rtol = 1.0e-12 atol = 1.0e-12
 
-        # Large value drift keeps the initial matching allocation-free.  Zeroing the
-        # matched first pivot forces a breakdown and a one-time re-match to the
-        # structurally slower but numerically valid identity matching.
+        # Heterogeneous value drift keeps the initial matching allocation-free.
+        # Zeroing the matched first pivot forces a breakdown and a one-time
+        # re-match to the structurally slower but numerically valid identity matching.
         I3 = [2, 3, 3, 1, 1, 2]
         J3 = [1, 1, 2, 2, 3, 3]
         V3 = [100.0, 1.0, 100.0, 1.0, 100.0, 1.0]
@@ -546,7 +546,7 @@ end
         @test P_drift.match.active
         initial_perm = copy(P_drift.match.rowperm)
         A_drift2 = copy(A_drift)
-        nonzeros(A_drift2) .*= 1.01
+        nonzeros(A_drift2) .*= [1.2, 0.9, 1.1, 0.85, 1.15, 0.95]
         @test alloc_ilu0!(P_drift, A_drift2) == 0
         @test P_drift.match.rowperm == initial_perm
 

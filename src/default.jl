@@ -666,7 +666,9 @@ end
         verbose::Union{LinearVerbosity, Bool}, assump::OperatorAssumptions,
         A_original
     )
-    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg_sym
+    alg_syms = first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
+    plain_dense = A <: Union{Matrix, MatrixOperator{<:Any, <:Matrix}}
+    caches = map(alg_syms) do alg_sym
         if alg_sym === :LHLFactorization
             # Three n×n buffers, wanted only by the split form. Every other `A` — which is
             # nearly every `A` — would pay for them and never use the slot.
@@ -685,17 +687,12 @@ end
                 _init_sparse_ilu0_gmres_cacheval(alg, A, b)
             end
         elseif alg_sym === :BunchKaufmanFactorization
-            # The default picks Bunch-Kaufman only for `Symmetric`/`Hermitian`
-            # wrappers, so skip the cache for plain matrices and operators wrapping them.
+            plain_dense && return :(nothing)
             quote
-                if A isa Matrix || (A isa MatrixOperator && A.A isa Matrix)
-                    nothing
-                else
-                    init_cacheval(
-                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
-                        reltol, verbose, assump
-                    )
-                end
+                init_cacheval(
+                    $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
+                    reltol, verbose, assump
+                )
             end
         elseif alg_sym === :KrylovJL_GMRES || alg_sym === :KrylovJL_CRAIGMR || alg_sym === :KrylovJL_LSMR
             quote
@@ -719,6 +716,23 @@ end
                     assump
                 )
             end
+        end
+    end
+    if plain_dense
+        T = eltype(A)
+        bk_slot = Union{Nothing, BunchKaufman{T, Matrix{T}, Vector{BlasInt}}}
+        slots = map(gensym, alg_syms)
+        slot_types = map(alg_syms, slots) do sym, slot
+            sym === :BunchKaufmanFactorization ? bk_slot : :(typeof($slot))
+        end
+        # Keep one cache type for all choices. The first Bunch-Kaufman solve fills its slot.
+        return quote
+            ($(slots...),) = ($(caches...),)
+            residual = similar(b)
+            reduction = init_sparse_reduction(A, assump)
+            DefaultLinearSolverInit{$(slot_types...), typeof(A_original), typeof(residual), typeof(reduction)}(
+                $(slots...), A_original, residual, false, false, false, reduction
+            )
         end
     end
     return Expr(

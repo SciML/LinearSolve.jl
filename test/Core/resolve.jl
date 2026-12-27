@@ -258,4 +258,14 @@ end
         wrapped_cache = init(LinearProblem(wrapped, T.(b)))
         @test wrapped_cache.cacheval.BunchKaufmanFactorization === nothing
     end
+
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.BunchKaufmanFactorization)
+    @testset "Explicit default Bunch-Kaufman via $wrap" for wrap in (identity, LinearSolve.MatrixOperator)
+        cache = init(LinearProblem(wrap(copy(A)), copy(b)), alg)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expected
+        cache.b = 2 .* b
+        @test solve!(cache).u ≈ 2 .* expected
+    end
 end

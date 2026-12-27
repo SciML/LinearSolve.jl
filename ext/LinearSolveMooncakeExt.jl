@@ -22,11 +22,15 @@ const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.__solve), LinearProblem, SolveAlgorithm} true ReverseMode
 
 struct StructuredProblemCotangent{A, D} <: ChainRulesCore.AbstractThunk
-    A::A
-    problem::D
+    primal_matrix::A
+    problem_tangent::D
 end
 
-ChainRulesCore.unthunk(t::StructuredProblemCotangent) = t.problem
+ChainRulesCore.unthunk(t::StructuredProblemCotangent) = getfield(t, :problem_tangent)
+Base.getproperty(t::StructuredProblemCotangent, name::Symbol) =
+    getproperty(ChainRulesCore.unthunk(t), name)
+Base.propertynames(t::StructuredProblemCotangent, private::Bool = false) =
+    propertynames(ChainRulesCore.unthunk(t), private)
 
 function ChainRulesCore.rrule(
         ::typeof(SciMLBase.__solve), prob::LinearProblem, alg::SolveAlgorithm; kwargs...
@@ -93,8 +97,8 @@ function _add_cotangent!(fA, A::SparseMatrixCSC, G)
 end
 
 function Mooncake.increment_and_get_rdata!(f, r, t::StructuredProblemCotangent)
-    _add_cotangent!(f.data.A, t.A, t.problem.A)
-    f.data.b .+= t.problem.b
+    _add_cotangent!(f.data.A, getfield(t, :primal_matrix), t.A)
+    f.data.b .+= t.b
     return r
 end
 
@@ -102,7 +106,7 @@ function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
     f.data.A .+= t.A
     f.data.b .+= t.b
 
-    return r
+    return NoRData()
 end
 
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearCache)
@@ -110,7 +114,7 @@ function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearCache)
     f.fields.b .+= t.b
     f.fields.u .+= t.u
 
-    return r
+    return NoRData()
 end
 
 # rrules for LinearCache

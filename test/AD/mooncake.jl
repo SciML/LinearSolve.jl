@@ -778,6 +778,19 @@ end
     end
 end
 
+@testset "ChainRules low-level solve pullback" begin
+    A = sparse([3.0 0.0; 1.0 2.0])
+    b = [2.0, 1.0]
+    prob, constructor_pullback = CRC.rrule(LinearProblem, A, b, SciMLBase.NullParameters())
+    _, solve_pullback = CRC.rrule(SciMLBase.__solve, prob, LUFactorization())
+    du = [1.0, 2.0]
+    _, dprob, _ = solve_pullback(du)
+    _, dA, db, _ = constructor_pullback(dprob)
+    λ = Matrix(A)' \ du
+    @test dA ≈ -λ * (Matrix(A) \ b)'
+    @test db ≈ λ
+end
+
 @testset "LinearProblem with immutable storage" begin
     b = [1.0, 2.0]
     diagonal_loss(d) = sum(LinearProblem(Diagonal(SVector{2}(d)), b).A.diag)

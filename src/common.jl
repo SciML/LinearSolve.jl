@@ -988,9 +988,11 @@ function SciMLBase.solve(prob::LinearProblem, args...; kwargs...)
     return solve(prob, nothing, args...; kwargs...)
 end
 
-function SciMLBase.solve(
-        prob::LinearProblem, alg::Union{Nothing, SciMLLinearSolveAlgorithm}, args...; kwargs...
-    )
+function SciMLBase.solve(prob::LinearProblem, ::Nothing, args...; kwargs...)
+    return SciMLBase.__solve(prob, nothing, args...; kwargs...)
+end
+
+function SciMLBase.solve(prob::LinearProblem, alg::SciMLLinearSolveAlgorithm, args...; kwargs...)
     return SciMLBase.__solve(prob, alg, args...; kwargs...)
 end
 

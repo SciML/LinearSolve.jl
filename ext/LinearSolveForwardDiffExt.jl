@@ -706,23 +706,28 @@ function _solve_direct_dual!(
 end
 
 @noinline function _throw_dual_assignment_size(name::Symbol, expected, actual)
-    throw(DimensionMismatch("`cache.$name` must have size $expected, got $actual."))
+    throw(DimensionMismatch(lazy"`cache.$name` must have size $expected, got $actual."))
 end
 
 @inline function _dual_u_sizes_compatible(u, target)
-    actual = size(u)
-    expected = size(target)
-    actual == expected && return true
-    if u isa AbstractVector && target isa AbstractMatrix
-        return size(target, 2) == 1 && length(u) == size(target, 1)
-    elseif u isa AbstractMatrix && target isa AbstractVector
-        return size(u, 2) == 1 && size(u, 1) == length(target)
+    size(u) == size(target) && return true
+    if u isa AbstractArray && target isa AbstractArray
+        for dim in 1:max(ndims(u), ndims(target))
+            size(u, dim) == size(target, dim) || return false
+        end
+        return true
     end
     return false
 end
 
-@inline _canonicalize_u_shape(u::AbstractVector, target::AbstractMatrix) = reshape(u, size(target))
-@inline _canonicalize_u_shape(u::AbstractMatrix, target::AbstractVector) = reshape(u, size(target))
+@inline _canonicalize_u_shape(
+    u::AbstractArray{<:Any, N}, target::AbstractArray{<:Any, N}
+) where {N} = u
+@inline function _canonicalize_u_shape(
+        u::AbstractArray{<:Any, N}, target::AbstractArray{<:Any, M}
+    ) where {N, M}
+    return reshape(u, size(target))
+end
 @inline _canonicalize_u_shape(u, target) = u
 
 @inline function _check_dual_target_size(::Val{name}, target, x) where {name}

@@ -1270,6 +1270,15 @@ end
             bad_row_u = zeros(D, 1, 3)
             bad_mat_u = zeros(D, 3, 2)
 
+            size_error = try
+                cache.u = bad_short_u
+            catch err
+                err
+            end
+            @test size_error isa DimensionMismatch
+            @test sprint(showerror, size_error) ==
+                "DimensionMismatch: `cache.u` must have size (3,), got (2,)."
+
             invalid_ops = (
                 () -> (cache.b = bad_short_b),
                 () -> (cache.b = bad_long_b),
@@ -1315,7 +1324,6 @@ end
 
 @testset "DualLinearCache accepts shape-compatible vector and one-column matrix u updates" begin
     d2(v, p1, p2) = ForwardDiff.Dual{Nothing}(v, p1, p2)
-    D = typeof(d2(0.0, 0.0, 0.0))
     A = [
         d2(2.0, 1.0, 0.2) d2(0.5, 0.1, -0.3)
         d2(-0.25, 0.0, 0.4) d2(3.0, -0.2, 1.0)
@@ -1330,6 +1338,29 @@ end
             @test ForwardDiff.partials.(u_vec, k) ≈ ForwardDiff.partials.(expected, k) rtol = 1.0e-10
         end
     end
+
+    function assert_installed_guess(cache, u)
+        lc = getfield(cache, :linear_cache)
+        input_values = eltype(u) <: ForwardDiff.Dual ? ForwardDiff.value.(u) : u
+        @test lc.u == reshape(input_values, size(lc.u))
+        dual_values = ForwardDiff.value.(cache.u)
+        @test dual_values == reshape(input_values, size(dual_values))
+        partials_u = getfield(cache, :partials_u)
+        input_partials = eltype(u) <: ForwardDiff.Dual ? ForwardDiff.npartials(eltype(u)) : 0
+        for k in 1:ForwardDiff.npartials(eltype(cache.u))
+            expected = k <= input_partials ? ForwardDiff.partials.(u, k) : zero(input_values)
+            @test ForwardDiff.partials.(cache.u, k) == reshape(expected, size(cache.u))
+            if partials_u !== nothing
+                @test getindex.(partials_u, k) == reshape(expected, size(partials_u))
+            end
+        end
+        return nothing
+    end
+
+    plain_vec_u = [1.25, -2.5]
+    plain_col_u = reshape([3.5, 4.75], 2, 1)
+    dual_vec_u = [d2(5.5, 0.25, -1.0), d2(-6.25, 1.5, 2.0)]
+    dual_col_u = reshape([d2(7.5, -0.5, 0.75), d2(8.25, 2.5, -3.0)], 2, 1)
 
     function assert_rejects_bad_u(cache, b_valid)
         lc = getfield(cache, :linear_cache)
@@ -1363,20 +1394,24 @@ end
             b_mat = reshape(copy(b), 2, 1)
             cache_mat = init(LinearProblem(copy(A), copy(b_mat); u0 = zeros(2, 1)), alg; alias)
             assert_matches_ref(solve!(cache_mat).u, ref)
-            for u_new in (zeros(2), zeros(2, 1), zeros(D, 2), zeros(D, 2, 1))
+            for u_new in (plain_vec_u, plain_col_u, dual_vec_u, dual_col_u)
                 cache_mat.u = copy(u_new)
+                assert_installed_guess(cache_mat, u_new)
                 assert_matches_ref(solve!(cache_mat).u, ref)
                 reinit!(cache_mat; u = copy(u_new))
+                assert_installed_guess(cache_mat, u_new)
                 assert_matches_ref(solve!(cache_mat).u, ref)
             end
             assert_rejects_bad_u(cache_mat, b_mat)
 
             cache_vec = init(LinearProblem(copy(A), copy(b); u0 = zeros(2)), alg; alias)
             assert_matches_ref(solve!(cache_vec).u, ref)
-            for u_new in (zeros(2, 1), zeros(D, 2, 1), zeros(2), zeros(D, 2))
+            for u_new in (plain_col_u, dual_col_u, plain_vec_u, dual_vec_u)
                 cache_vec.u = copy(u_new)
+                assert_installed_guess(cache_vec, u_new)
                 assert_matches_ref(solve!(cache_vec).u, ref)
                 reinit!(cache_vec; u = copy(u_new))
+                assert_installed_guess(cache_vec, u_new)
                 assert_matches_ref(solve!(cache_vec).u, ref)
             end
         end
@@ -1387,10 +1422,12 @@ end
             b_vec = copy(b)
             cache_m = init(LinearProblem(copy(A), copy(b_vec); u0 = zeros(2, 1)), GenericLUFactorization(); alias)
             assert_matches_ref(solve!(cache_m).u, ref)
-            for u_new in (zeros(2), zeros(2, 1), zeros(D, 2), zeros(D, 2, 1))
+            for u_new in (plain_vec_u, plain_col_u, dual_vec_u, dual_col_u)
                 cache_m.u = copy(u_new)
+                assert_installed_guess(cache_m, u_new)
                 assert_matches_ref(solve!(cache_m).u, ref)
                 reinit!(cache_m; u = copy(u_new))
+                assert_installed_guess(cache_m, u_new)
                 assert_matches_ref(solve!(cache_m).u, ref)
             end
             assert_rejects_bad_u(cache_m, b_vec)
@@ -1398,10 +1435,12 @@ end
             b_mat = reshape(copy(b), 2, 1)
             cache_v = init(LinearProblem(copy(A), copy(b_mat); u0 = zeros(2)), GenericLUFactorization(); alias)
             assert_matches_ref(solve!(cache_v).u, ref)
-            for u_new in (zeros(2, 1), zeros(2), zeros(D, 2, 1), zeros(D, 2))
+            for u_new in (plain_col_u, plain_vec_u, dual_col_u, dual_vec_u)
                 cache_v.u = copy(u_new)
+                assert_installed_guess(cache_v, u_new)
                 assert_matches_ref(solve!(cache_v).u, ref)
                 reinit!(cache_v; u = copy(u_new))
+                assert_installed_guess(cache_v, u_new)
                 assert_matches_ref(solve!(cache_v).u, ref)
             end
         end
@@ -1422,6 +1461,47 @@ end
             @test cache_batch.u === old_u && cache_batch.u == old_u_vals
             @test lc.u == old_primal_u
             @test lc.isfresh == old_isfresh
+        end
+    end
+
+    @testset "batched warm guesses with trailing singleton axes" begin
+        d1(v, p) = ForwardDiff.Dual{Nothing}(v, p)
+        A1 = [
+            d1(2.0, 0.5) d1(0.0, 0.0)
+            d1(0.0, 0.0) d1(3.0, 1.0)
+        ]
+        B1 = [
+            d1(4.0, 1.0) d1(8.0, 0.0)
+            d1(9.0, 1.0) d1(6.0, 0.0)
+        ]
+        plain_guesses = reshape(collect(11.0:18.0), 2, 2, 2)
+        dual_guesses = reshape([d1(20.0 + i, 0.1 * i) for i in 1:8], 2, 2, 2)
+        B_new = 2 .* B1
+        A_values = ForwardDiff.value.(A1)
+        A_partials = ForwardDiff.partials.(A1, 1)
+        B_values = ForwardDiff.value.(B_new)
+        B_partials = ForwardDiff.partials.(B_new, 1)
+        expected_values = A_values \ B_values
+        expected_partials = A_values \ (B_partials - A_partials * expected_values)
+
+        for alg in (LUFactorization(), GenericLUFactorization()),
+                use_reinit in (false, true),
+                u_new in (
+                    view(plain_guesses, :, :, 2:2),
+                    view(dual_guesses, :, :, 2:2),
+                )
+            cache_batch = init(LinearProblem(copy(A1), copy(B1)), alg)
+            solve!(cache_batch)
+            if use_reinit
+                reinit!(cache_batch; b = copy(B_new), u = u_new)
+            else
+                cache_batch.b = copy(B_new)
+                cache_batch.u = u_new
+            end
+            assert_installed_guess(cache_batch, u_new)
+            sol_u = solve!(cache_batch).u
+            @test ForwardDiff.value.(sol_u) ≈ expected_values rtol = 1.0e-10
+            @test ForwardDiff.partials.(sol_u, 1) ≈ expected_partials rtol = 1.0e-10
         end
     end
 

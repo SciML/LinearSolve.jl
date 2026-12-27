@@ -4,6 +4,7 @@ using FiniteDiff, RecursiveFactorization
 using Mooncake
 using SparseArrays
 using StableRNGs
+using StaticArrays: SMatrix, SVector
 using SciMLLogging: None
 import ChainRulesCore as CRC
 
@@ -653,11 +654,27 @@ end
             "SparseMatrixCSC",
         )
         ctor, x0, stored = Dict(cases)[name]
-        f(A, b) = sum(abs2, solve(LinearProblem(A, copy(b))).u)
+        f(A, b) = sum(abs2, solve(LinearProblem(A, copy(b)); reltol = 1.0e-10).u)
         A = ctor(copy(x0))
         cache = Mooncake.prepare_gradient_cache(f, A, copy(b))
         _, grad = Mooncake.value_and_gradient!!(cache, f, A, copy(b))
         @test stored(grad[2].fields) ≈
             FiniteDiff.finite_difference_gradient(x -> f(ctor(x), b), copy(x0)) rtol = 1.0e-5
+    end
+end
+
+@testset "LinearProblem with immutable storage" begin
+    b = [1.0, 2.0]
+    diagonal_loss(d) = sum(LinearProblem(Diagonal(SVector{2}(d)), b).A.diag)
+    triangular_loss(A) = LinearProblem(UpperTriangular(SMatrix{2, 2}(A)), b).A[1, 2]
+    rhs_loss(b) = sum(LinearProblem(Diagonal([2.0, 3.0]), SVector{2}(b)).b)
+    for (loss, x, expected) in (
+            (diagonal_loss, [2.0, 3.0], [1.0, 1.0]),
+            (triangular_loss, [2.0 1.0; 0.0 3.0], [0.0 1.0; 0.0 0.0]),
+            (rhs_loss, b, [1.0, 1.0]),
+        )
+        cache = Mooncake.prepare_gradient_cache(loss, x)
+        _, grad = Mooncake.value_and_gradient!!(cache, loss, x)
+        @test grad[2] == expected
     end
 end

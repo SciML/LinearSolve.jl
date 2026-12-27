@@ -6,6 +6,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg, solve
 using SciMLBase: SciMLBase
+using ChainRulesCore: ChainRulesCore
 using LinearAlgebra: Diagonal, Hermitian, LowerTriangular, Symmetric, Tridiagonal,
     UpperTriangular
 using SparseArrays: SparseMatrixCSC, nzrange, rowvals
@@ -15,35 +16,45 @@ const StructuredMatrix = Union{
     SparseMatrixCSC,
 }
 
-@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
-@from_chainrules MinimalCtx Tuple{
-    typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
-} true ReverseMode
-@from_chainrules MinimalCtx Tuple{
-    Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
-} true ReverseMode
+const StructuredProblem = LinearProblem{<:Any, <:Any, <:StructuredMatrix}
+const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 
-# The ChainRules rule above hands Mooncake the cotangent of a structured `A` as a
-# ChainRulesCore `Tangent`, which has no `increment_and_get_rdata!` method. The problem
-# stores `A` itself, so its tangent holds the cotangent of `A`, which the pullback adds to
-# the tangent of `A`.
-function Mooncake.rrule!!(
-        T::CoDual{<:Type{<:LinearProblem}}, A::CoDual{<:StructuredMatrix},
-        b::CoDual{<:AbstractVector}, p::CoDual{SciMLBase.NullParameters}
-    )
-    prob = zero_fcodual(primal(T)(primal(A), primal(b), primal(p)))
-    function LinearProblem_pullback(_)
-        Mooncake.increment!!(A.dx, prob.dx.data.A)
-        Mooncake.increment!!(b.dx, prob.dx.data.b)
-        return NoRData(), Mooncake.zero_rdata(primal(A)), NoRData(), NoRData()
-    end
-    return prob, LinearProblem_pullback
+@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, SolveAlgorithm} true ReverseMode
+
+struct StructuredProblemCotangent{A, DA, DB}
+    A::A
+    dA::DA
+    db::DB
 end
 
-# Mooncake stores the tangent of a wrapper such as `Symmetric` field by field, so a dense
-# cotangent `G` of `A` is added to the stored entries only. `A` gives the structure (`uplo`,
-# sparsity pattern): the primal, or a cotangent already projected onto the structure of `A`.
-_add_cotangent!(fA, A::AbstractArray, G) = (fA .+= G; nothing)
+# Mooncake needs the primal storage layout alongside the dense cotangent.
+_solve_structured(prob, alg; kwargs...) = solve(prob, alg; kwargs...)
+
+function ChainRulesCore.rrule(::typeof(_solve_structured), prob, alg; kwargs...)
+    sol, pullback = ChainRulesCore.rrule(solve, prob, alg; kwargs...)
+    function structured_pullback(dsol)
+        df, dprob, dalg = pullback(dsol)
+        return df, StructuredProblemCotangent(prob.A, dprob.A, dprob.b), dalg
+    end
+    return sol, structured_pullback
+end
+
+@from_chainrules MinimalCtx Tuple{typeof(_solve_structured), StructuredProblem, SolveAlgorithm} true ReverseMode
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SolveAlgorithm}
+    )
+    return Mooncake.rrule!!(zero_fcodual(_solve_structured), prob, alg)
+end
+
+function Mooncake.rrule!!(
+        kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SolveAlgorithm}
+    )
+    return Mooncake.rrule!!(kwcall, kwargs, zero_fcodual(_solve_structured), prob, alg)
+end
 
 function _add_cotangent!(fA, A::Union{Symmetric, Hermitian}, G)
     D = fA.data.data
@@ -92,17 +103,21 @@ function _add_cotangent!(fA, A::SparseMatrixCSC, G)
     return nothing
 end
 
-# `t.A` is the cotangent projected onto the structure of the primal `A`
-# (see `_project_cotangent` in the ChainRulesCore extension).
-function Mooncake.increment_and_get_rdata!(f, r, t::LinearProblem)
-    _add_cotangent!(f.data.A, t.A, t.A)
+function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::StructuredProblemCotangent)
+    _add_cotangent!(f.data.A, t.A, t.dA)
+    f.data.b .+= t.db
+    return r
+end
+
+function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
+    f.data.A .+= t.A
     f.data.b .+= t.b
 
     return r
 end
 
-function Mooncake.increment_and_get_rdata!(f, r, t::LinearCache)
-    _add_cotangent!(f.fields.A, t.A, t.A)
+function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearCache)
+    f.fields.A .+= t.A
     f.fields.b .+= t.b
     f.fields.u .+= t.u
 
@@ -207,7 +222,7 @@ function Mooncake.rrule!!(
         ∂A = .-(λ .* tu)
         ∂b = λ
 
-        _add_cotangent!(fdata(_cache.dx).fields.A, cache.A, ∂A)
+        fdata(_cache.dx).fields.A .+= ∂A
         fdata(_cache.dx).fields.b .+= ∂b
 
         # rdata for cache is a struct with NoRdata field values

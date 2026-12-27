@@ -5,21 +5,9 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization
     defaultalg, default_alias_A, LinearSolveAdjoint
 using SciMLBase: SciMLBase, LinearProblem, init, solve, solve!
 using SciMLOperators: issquare
-using ChainRulesCore: ChainRulesCore, NoTangent, ProjectTo
-using LinearAlgebra: Diagonal, Hermitian, LowerTriangular, Symmetric, Tridiagonal,
-    UpperTriangular
-using SparseArrays: SparseMatrixCSC
+using ChainRulesCore: ChainRulesCore, NoTangent
 
 const CRC = ChainRulesCore
-
-# Reverse-mode packages that store the tangent of `A` field by field (Mooncake) need the
-# cotangent in the structure of `A` to know which entries are stored, so these are projected.
-const StructuredMatrix = Union{
-    Diagonal, Symmetric, Hermitian, UpperTriangular, LowerTriangular, Tridiagonal,
-    SparseMatrixCSC,
-}
-_project_cotangent(A, ∂A) = ∂A
-_project_cotangent(A::StructuredMatrix, ∂A) = ProjectTo(A)(∂A)
 
 function CRC.rrule(
         T::typeof(SciMLBase.solve), prob::LinearProblem, alg::Nothing, args...; kwargs...
@@ -82,7 +70,7 @@ function CRC.rrule(
         end
 
         tu = adjoint(sol.u)
-        ∂A = _project_cotangent(prob.A, .-(λ .* tu))
+        ∂A = .-(λ .* tu)
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 

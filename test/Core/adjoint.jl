@@ -72,6 +72,21 @@ b1 = rand(n);
     end
 end
 
+@testset "Zygote through dense-to-sparse conversion" begin
+    A = [3.0 0.0; 1.0 2.0]
+    b = [2.0, 1.0]
+    for alg in (nothing, LUFactorization())
+        loss(M) = sum(abs2, solve(LinearProblem(sparse(M), b), alg).u)
+        g = only(Zygote.gradient(loss, A))
+        @test g ≈ FiniteDiff.finite_difference_gradient(loss, A)
+    end
+
+    diagonal_loss(v) = sum(abs2, solve(LinearProblem(spdiagm(0 => v), b)).u)
+    g = only(Zygote.gradient(diagonal_loss, diag(A)))
+    @test g isa Vector{Float64}
+    @test g ≈ FiniteDiff.finite_difference_gradient(diagonal_loss, diag(A))
+end
+
 @testset "Adjoint setup failure and recovery" begin
     for (alg, bad) in (
             (GenericFactorization(lu), ones(2, 2)),

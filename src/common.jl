@@ -97,9 +97,9 @@ EnumX.@enumx NonstructuralZeros begin
     until the first matrix with other values. Enable the reduction when a
     sufficient fraction of the stored entries are numerically zero (see
     `LinearSolve.PERSISTENT_ZERO_FRACTION_THRESHOLD`), starting in cached-union
-    mode and switching to per-solve `dropzeros` if the zeros prove non-persistent
-    (more than `LinearSolve.NONPERSISTENT_ZERO_FRACTION` of the starting zeros
-    activate).
+    mode and deactivating (using the full stored pattern to preserve symbolic
+    reuse) if the zeros prove non-persistent (more than
+    `LinearSolve.NONPERSISTENT_ZERO_FRACTION` of the starting zeros activate).
     """
     Auto
     """
@@ -170,7 +170,8 @@ sol = solve!(cache)
     Defaults to `NonstructuralZeros.Auto`.
 
       + `NonstructuralZeros.Auto` (default): skip all-zero and all-one prototypes
-        when detecting zeros, then adapt using a cached union or per-solve `dropzeros`.
+        when detecting zeros, use a cached union, and deactivate if the zeros prove
+        non-persistent.
       + `NonstructuralZeros.None`: none worth dropping; never reduce (bit-identical).
       + `NonstructuralZeros.Persistent`: present at stable positions; cached-union
         reduction.
@@ -210,13 +211,12 @@ const PERSISTENT_ZERO_FRACTION_THRESHOLD = 0.1
 # In auto mode, if more than this fraction of the entries that were numerically
 # zero on the *starting* matrix have since become nonzero, the nonstructural zeros
 # are deemed non-persistent (they wobble too much for a stable reduced pattern).
-# The reduction then stops maintaining the union and instead drops each matrix's
-# own zeros per solve (no cross-solve symbolic caching) — better than carrying a
-# union that has lost most of what it could drop. `NonstructuralZeros.Persistent`
-# pins union caching and never switches; `NonstructuralZeros.Present` starts in
-# per-solve mode. (This is "fraction of the starting zeros that turned nonzero",
-# independent of how dense the matrix is — not a fraction of the whole stored
-# pattern.)
+# The reduction then deactivates and returns the full stored pattern so symbolic
+# factorization reuse is preserved instead of re-analyzing per solve.
+# `NonstructuralZeros.Persistent` pins union caching and never switches;
+# `NonstructuralZeros.Present` starts in per-solve mode. (This is "fraction of
+# the starting zeros that turned nonzero", independent of how dense the matrix is
+# — not a fraction of the whole stored pattern.)
 const NONPERSISTENT_ZERO_FRACTION = 0.5
 
 # Shared persistent-nonstructural-zero reduction helpers. The reduction drops
@@ -341,6 +341,7 @@ end
             # No `A_backup` refresh here: every algorithm the default can fall back from
             # snapshots `A` at solve time instead.
             cache.cacheval.fell_back_to_qr = false
+            _reset_sparse_ilu0_gmres!(getfield(cache.cacheval, :KrylovJL_GMRES_ILU0))
         end
         update_cacheval!(cache, :A, x)
     elseif name === :p

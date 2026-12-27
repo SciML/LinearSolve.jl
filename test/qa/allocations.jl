@@ -248,4 +248,19 @@ end
     @test ilu0_precs_warm_allocations(precs_t, A) == 0
     @test ilu0_precs_warm_allocations(precs_t, W_u) == 0
     @test ilu0_precs_warm_allocations(precs_t, W_d) == 0
+
+    alg_def = LinearSolve.DefaultLinearSolver(
+        LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
+    )
+    cache_def = init(LinearProblem(copy(A), ones(n)), alg_def)
+    solve!(cache_def)
+    copyto!(nonzeros(cache_def.A), nonzeros(A))
+    cache_def.A = cache_def.A
+    solve!(cache_def)
+    function _default_ilu0_warm_alloc(cache, A)
+        copyto!(nonzeros(cache.A), nonzeros(A))
+        cache.A = cache.A
+        return @allocated solve!(cache)
+    end
+    @test _default_ilu0_warm_alloc(cache_def, A) <= 256
 end

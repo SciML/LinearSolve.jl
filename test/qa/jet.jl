@@ -345,4 +345,10 @@ end
     JET.@test_opt target_modules = (LinearSolve,) precs_t(A_ilu, nothing)
     JET.@test_opt target_modules = (LinearSolve,) precs_t(W_ilu, nothing)
     JET.@test_opt target_modules = (LinearSolve,) precs_u(A_ilu, nothing)
+    JET.@test_opt target_modules = (LinearSolve,) LinearSolve._use_sparse_ilu0_gmres(A_ilu, b_ilu)
+    rt_sp = Core.Compiler.return_type(
+        _solve_default, Tuple{SparseMatrixCSC{Float64, Int}, Vector{Float64}}
+    )
+    @test isconcretetype(rt_sp)
+    @test rt_sp <: LinearSolve.SciMLBase.LinearSolution{Float64, 1, Vector{Float64}}
 end

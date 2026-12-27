@@ -2541,12 +2541,11 @@ function init_cacheval(
 end
 
 function init_cacheval(
-        alg::NormalCholeskyFactorization,
-        A::Union{Diagonal, AbstractSciMLOperator}, b, u, Pl, Pr,
+        alg::NormalCholeskyFactorization, A::Diagonal, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return nothing
+    return _normalchol_factorize!(nothing, Diagonal(similar(A.diag, 0)), alg)
 end
 
 const NormalCholeskyDenseFact{T} = Union{LinearAlgebra.Cholesky{T}, LinearAlgebra.CholeskyPivoted{T}}

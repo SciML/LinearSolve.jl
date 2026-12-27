@@ -434,3 +434,26 @@ end
     cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
     @test solve!(cache).retcode == ReturnCode.Singular
 end
+
+@testset "NormalCholeskyFactorization on Diagonal" begin
+    # Generic pivoted Cholesky on a diagonal Gram matrix is available from Julia 1.12.
+    pivots = VERSION >= v"1.12" ? (NoPivot(), RowMaximum()) : (NoPivot(),)
+    for T in (Float64, Float32, ComplexF64, BigFloat), pivot in pivots
+        @testset "$T with $pivot" begin
+            A = Diagonal(T[2, -3, 4])
+            b = T[6, 12, -8]
+            cache = init(LinearProblem(A, b), NormalCholeskyFactorization(; pivot))
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ T[3, -4, -2]
+
+            fact = cache.cacheval
+            cache.b = T[2, -9, 16]
+            @test solve!(cache).u ≈ T[1, 3, 4]
+            @test cache.cacheval === fact
+
+            cache.A = Diagonal(T[1, 3, -2])
+            @test solve!(cache).u ≈ T[2, -3, -8]
+        end
+    end
+end

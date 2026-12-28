@@ -242,6 +242,27 @@ using LinearSolve, LinearAlgebra, SparseArrays, Test, Random
         @test solve!(scache).u ≈ (spd + Us2 * Vs2') \ b rtol = 1.0e-8
     end
 
+    @testset "update_lowrank! keeps view-backed factors" begin
+        A = [4.0 1.0; 1.0 3.0]
+        u = [1.0, 0.0]
+        v = [1.0, 1.0]
+        b = [1.0, 2.0]
+        Cp = [2.0;;]
+        Cp2 = [3.0;;]
+        cache = init(
+            LinearProblem(LowRankUpdatedMatrix(A, u, v; C = view(Cp, 1:1, 1:1)), b),
+            LUFactorization()
+        )
+        solve!(cache)
+        fact = cache.cacheval.fact
+        parent2 = copy(Cp2)
+        update_lowrank!(cache, u, v; C = view(parent2, 1:1, 1:1))
+        parent2 .= 100.0
+        @test cache.cacheval.fact === fact
+        @test typeof(cache.A.C) === typeof(view(Cp, 1:1, 1:1))
+        @test solve!(cache).u ≈ (A + u * 3.0 * v') \ b rtol = 1.0e-9
+    end
+
     @testset "update_lowrank! rejects a non-low-rank cache" begin
         cache = init(LinearProblem(rand(n, n) + n * I, rand(n)), LUFactorization())
         @test_throws ArgumentError update_lowrank!(cache, rand(n), rand(n))

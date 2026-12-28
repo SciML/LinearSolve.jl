@@ -192,6 +192,12 @@ function _lowrank_with_update(
     end
 end
 
+# `copy` of a view is a dense array, which the cached wrapper type cannot hold.
+function _owned_copy(X)
+    Y = copy(X)
+    return typeof(Y) === typeof(X) ? Y : deepcopy(X)
+end
+
 """
     update_lowrank!(cache::LinearCache, U, V; C = I) -> cache
 
@@ -223,8 +229,8 @@ function update_lowrank!(cache::LinearCache, U, V; C = I)
     )
     Mnew = _lowrank_with_update(M, U, V, C)
     if !cache.alias_A
-        Ccopy = Mnew.C === I ? I : copy(Mnew.C)
-        Mnew = _lowrank_with_update(M, copy(Mnew.U), copy(Mnew.V), Ccopy)
+        Ccopy = Mnew.C === I ? I : _owned_copy(Mnew.C)
+        Mnew = _lowrank_with_update(M, _owned_copy(Mnew.U), _owned_copy(Mnew.V), Ccopy)
     end
     cv = cache.cacheval
     if cache.isfresh || !(cv isa LowRankUpdatedCache) || _notsuccessful(cv.fact)

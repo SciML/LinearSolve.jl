@@ -6,6 +6,7 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg
 using SciMLBase: SciMLBase
+using LinearAlgebra: LinearAlgebra
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
@@ -15,8 +16,53 @@ using SciMLBase: SciMLBase
     Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
 
+# The ChainRules pullback of the constructor hands a lazy wrapper's tangent back as a
+# `Tangent`, which `@from_chainrules` cannot accumulate, so copy the fdata back directly.
+const MachineReal = Union{Float32, Float64}
+const RealLazyTranspose{T} = Union{
+    LinearAlgebra.Transpose{T, Matrix{T}}, LinearAlgebra.Adjoint{T, Matrix{T}},
+}
+
+@is_primitive MinimalCtx ReverseMode Tuple{
+    Type{<:LinearProblem}, RealLazyTranspose{<:MachineReal},
+    AbstractVector, SciMLBase.NullParameters,
+}
+
+# The problem shares the matrix and right-hand side with the caller, so its tangent shares
+# their tangent storage: a later mutation of `b` then reaches the solve's cotangent.
+function Mooncake.rrule!!(
+        T::CoDual{<:Type{<:LinearProblem}},
+        A::CoDual{<:RealLazyTranspose{<:MachineReal}},
+        b::CoDual{<:AbstractVector}, p::CoDual{SciMLBase.NullParameters}
+    )
+    prob = zero_fcodual(primal(T)(primal(A), primal(b), primal(p)))
+    shared = merge(prob.dx.data, (A = A.dx, b = b.dx))
+    return CoDual(prob.x, typeof(prob.dx)(shared)), _ -> ntuple(_ -> NoRData(), 4)
+end
+
+_increment_A!(dA::AbstractArray, ∂A) = dA .+= ∂A
+_increment_A!(dA, ∂A) = _increment_parent!(dA.data, ∂A)
+
+# The solve rule hands a lazy `transpose(P)` or `adjoint(P)` its cotangent wrapped the same
+# way, around the cotangent of `P`. The tangent of such a wrapper has the layout of any
+# structured matrix over `P`, so the cotangent is accepted only in that form.
+function _increment_parent!(
+        dA::@NamedTuple{parent::Matrix{T}},
+        ∂A::Union{LinearAlgebra.Transpose{T, Matrix{T}}, LinearAlgebra.Adjoint{T, Matrix{T}}}
+    ) where {T <: MachineReal}
+    return dA.parent .+= parent(∂A)
+end
+
+function _increment_parent!(dA, ∂A)
+    throw(
+        ArgumentError(
+            lazy"Cannot accumulate a cotangent of type $(typeof(∂A)) into the tangent of a structured matrix of type $(typeof(dA))."
+        )
+    )
+end
+
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
-    f.data.A .+= t.A
+    _increment_A!(f.data.A, t.A)
     f.data.b .+= t.b
 
     return NoRData()

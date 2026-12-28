@@ -85,17 +85,25 @@ function _adjoint_precs(alg, sensealg, Pl, Pr)
     # A sensealg other than `LinearSolveAdjoint` carries no overrides to honour.
     userPl = sensealg isa LinearSolveAdjoint ? sensealg.Pl : missing
     userPr = sensealg isa LinearSolveAdjoint ? sensealg.Pr : missing
-    _side(user, derived) = user === missing ? _drop_identity(derived) : user
     # An algorithm carrying its own `precs` rebuilds the pair against `A'` when the adjoint
     # problem is initialized, so deriving one here would apply two preconditioners.
     if _has_own_precs(alg)
-        return _side(userPl, nothing), _side(userPr, nothing)
+        return (
+            userPl === missing ? nothing : userPl,
+            userPr === missing ? nothing : userPr,
+        )
     end
     if _supports_right_preconditioning(alg)
-        return _side(userPl, adjoint(Pr)), _side(userPr, adjoint(Pl))
+        return (
+            userPl === missing ? _drop_identity(adjoint(Pr)) : userPl,
+            userPr === missing ? _drop_identity(adjoint(Pl)) : userPr,
+        )
     end
     # No right slot to swap into: the forward left preconditioner stays on the left.
-    return _side(userPl, adjoint(Pl)), _side(userPr, nothing)
+    return (
+        userPl === missing ? _drop_identity(adjoint(Pl)) : userPl,
+        userPr === missing ? nothing : userPr,
+    )
 end
 
 _drop_identity(P) = (P === nothing || _isidentity_struct(P)) ? nothing : P

@@ -2,6 +2,7 @@ using Zygote, ForwardDiff
 using LinearSolve, LinearAlgebra, Test
 using FiniteDiff, RecursiveFactorization
 using InteractiveUtils, Random, SparseArrays, StaticArrays
+using SciMLOperators: FunctionOperator
 import CliqueTrees
 
 struct UnregisteredFactorization <: LinearSolve.AbstractFactorization end
@@ -1300,5 +1301,135 @@ end
         sol = solve!(cache; adjoint = true)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ pinv(Matrix(A))' * dy
+    end
+end
+
+@testset "adjoint when the default picks Krylov for a transposed matrix (#1514)" begin
+    # `adjoint(transpose(M)) === M` for real `M`, so the adjoint problem is a plain matrix
+    # whose default cache has no Krylov slots.
+    rng = Random.MersenneTwister(1514)
+    n = 50
+    M = rand(rng, n, n) + n * I
+    b = rand(rng, n)
+    dy = rand(rng, n)
+
+    matrices = Any[transpose(M), adjoint(M), transpose(M + im * rand(rng, n, n))]
+    # Julia 1.11+ cannot yet `init` a default cache for a transposed sparse matrix.
+    VERSION < v"1.11" && push!(matrices, transpose(sparse(M)))
+    for A in matrices
+        cache = init(LinearProblem(A, convert(Vector{eltype(A)}, b)))
+        @test cache.alg.alg == LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+        solve!(cache)
+        cache.b = convert(Vector{eltype(A)}, dy)
+        @test solve!(cache; adjoint = true).u ≈ Matrix(A)' \ dy rtol = 1.0e-6
+    end
+
+    x = transpose(M) \ b
+    λ = M \ ones(n)
+    dM, db = Zygote.gradient((N, y) -> sum(solve(LinearProblem(transpose(N), y)).u), M, b)
+    @test db ≈ λ rtol = 1.0e-6
+    @test dM ≈ -x * λ' rtol = 1.0e-6
+end
+
+struct LdivOnlyIdentityPreconditioner end
+Base.eltype(::LdivOnlyIdentityPreconditioner) = Float64
+LinearAlgebra.ldiv!(y, ::LdivOnlyIdentityPreconditioner, x) = copyto!(y, x)
+LinearAlgebra.ldiv!(::LdivOnlyIdentityPreconditioner, x) = x
+
+@testset "Default Krylov adjoint preserves operator state with $(typeof(Pl))" for Pl in (I, LdivOnlyIdentityPreconditioner())
+    A = [4.0 1.0; 2.0 3.0]
+    b = [1.0, 2.0]
+    dy = [2.0, -1.0]
+    forward_state = Ref(-1)
+    function forward!(w, v, u, p, t)
+        forward_state[] = p[1]
+        return mul!(w, A, v, 1 + p[1], 0)
+    end
+    function adjoint!(w, v, u, p, t)
+        p[1] += 1
+        return mul!(w, A', v)
+    end
+    op = FunctionOperator(forward!, zeros(2); op_adjoint = adjoint!, p = [0], islinear = true)
+    cache = init(LinearProblem(op, b); Pl, sensealg = LinearSolveAdjoint(Pr = I))
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+    @test solve!(cache).u ≈ A \ b
+
+    cache.b = dy
+    adjoint_sol = solve!(cache; adjoint = true)
+    @test SciMLBase.successful_retcode(adjoint_sol.retcode)
+    @test adjoint_sol.u ≈ A' \ dy
+
+    @test solve!(cache).u ≈ A \ dy
+    @test forward_state[] == 0
+end
+
+struct ComplexLdivOnlyPreconditioner end
+Base.eltype(::ComplexLdivOnlyPreconditioner) = ComplexF64
+LinearAlgebra.ldiv!(y, ::ComplexLdivOnlyPreconditioner, x) = (y .= x ./ ComplexF64[2, 3])
+LinearAlgebra.ldiv!(::ComplexLdivOnlyPreconditioner, x) = x ./ ComplexF64[2, 3]
+
+@testset "Complex transpose with ldiv!-only preconditioner and overrides (#1514)" begin
+    A = transpose(ComplexF64[4 + 0.2im 1 - 0.4im; 2 + 0.7im 3 + 0.1im])
+    b = ComplexF64[1 + 0.1im, 2 - 0.2im]
+    dy = ComplexF64[2 - 0.3im, -1 + 0.4im]
+    P = ComplexLdivOnlyPreconditioner()
+    sensealg = LinearSolveAdjoint(Pl = I, Pr = I)
+
+    # Overrides must skip calling `adjoint` on the replaced forward preconditioner.
+    @test LinearSolve._adjoint_precs(KrylovJL_GMRES(), sensealg, P, P) === (I, I)
+    @test LinearSolve._adjoint_precs(KrylovJL_GMRES(), LinearSolveAdjoint(Pr = I), P, I) ===
+        (nothing, I)
+    @test LinearSolve._adjoint_precs(KrylovJL_GMRES(), LinearSolveAdjoint(Pl = I), I, P) ===
+        (I, nothing)
+    @test LinearSolve._adjoint_precs(KrylovJL_CG(), LinearSolveAdjoint(Pl = I), P, I) ===
+        (I, nothing)
+
+    cache = init(LinearProblem(A, copy(b)); Pl = P, sensealg)
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+    @test solve!(cache).u ≈ Matrix(A) \ b
+
+    cache.b = copy(dy)
+    adj_sol = solve!(cache; adjoint = true)
+    @test SciMLBase.successful_retcode(adj_sol.retcode)
+    @test adj_sol.u ≈ Matrix(A)' \ dy
+
+    cache.b = copy(b)
+    @test solve!(cache).u ≈ Matrix(A) \ b
+
+    # Ensure reverse-mode Zygote also respects the explicit overrides.
+    gb = Zygote.gradient(
+        y -> real(sum(solve(LinearProblem(A, y); Pl = P, sensealg).u)), copy(b)
+    )[1]
+    @test gb ≈ Matrix(A)' \ ones(ComplexF64, 2)
+end
+
+@testset "Default Krylov adjoint of a transposed matrix keeps the preconditioner (#1514)" begin
+    # The forward system `transpose(M)` is the badly scaled `T`, which `Pl` equilibrates.
+    Random.seed!(1514)
+    m = 128
+    T = Diagonal(10.0 .^ range(-8, 8, m)) * (rand(m, m) + m * I)
+    M = Matrix(transpose(T))
+    bvec = rand(m)
+    Pl = Diagonal(diag(T))
+    dy = 2 .* ones(m)
+
+    x = T \ bvec
+    λ = M \ dy
+    gM_ex = -(x * adjoint(λ))
+
+    cache = init(LinearProblem(transpose(M), bvec); Pl)
+    @test cache.alg.alg == LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+    solve!(cache)
+    cache.b = copy(dy)
+    sol = solve!(cache; adjoint = true)
+    @test SciMLBase.successful_retcode(sol.retcode)
+    @test norm(sol.u - M \ dy) / norm(M \ dy) < 1.0e-5
+
+    for alg in (nothing, KrylovJL_GMRES())
+        gM, gb = Zygote.gradient(
+            (N, y) -> sum(2 .* solve(LinearProblem(transpose(N), y), alg; Pl).u), M, bvec
+        )
+        @test norm(gb - λ) / norm(λ) < 1.0e-5
+        @test norm(gM - gM_ex) / norm(gM_ex) < 1.0e-5
     end
 end

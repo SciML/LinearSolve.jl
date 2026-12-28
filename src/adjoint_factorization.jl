@@ -258,10 +258,10 @@ _adjoint_factorization_solve(::_AdjointFactorizationReuse, alg, cacheval, A, b) 
 
 function _adjoint_krylov_solution(
         alg::AbstractKrylovSubspaceMethod, A, b; abstol, reltol, verbose,
-        maxiters = length(b), Pl = nothing, Pr = nothing
+        maxiters = length(b), Pl = nothing, Pr = nothing, alias = LinearAliasSpecifier()
     )
     invprob = LinearProblem(adjoint(A), b)
-    invcache = init(invprob, alg; abstol, reltol, verbose, maxiters, Pl, Pr)
+    invcache = init(invprob, alg; abstol, reltol, verbose, maxiters, Pl, Pr, alias)
     return invcache isa LinearCache ? solve!(invcache, invcache.alg) : solve!(invcache)
 end
 
@@ -905,6 +905,16 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
         end
     elseif _default_adjoint_uses_forward_factors(alg)
         return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
+    elseif alg isa DefaultLinearSolver && alg.alg === DefaultAlgorithmChoice.KrylovJL_GMRES &&
+            A isa Union{Transpose{<:Any, <:AbstractMatrix}, Adjoint{<:Any, <:AbstractMatrix}}
+        # The adjoint operand's default cache may not have the selected Krylov workspace.
+        krylov = KrylovJL_GMRES()
+        Pl, Pr = _adjoint_precs(krylov, cache.sensealg, cache.Pl, cache.Pr)
+        _adjoint_krylov_solution(
+            krylov, A, b; abstol = rhs_scale * cache.abstol, cache.reltol, cache.verbose,
+            maxiters = _adjoint_maxiters(cache, A, b), Pl, Pr,
+            alias = LinearAliasSpecifier(alias_A = false, alias_b = false)
+        )
     elseif alg isa DefaultLinearSolver &&
             alg.alg == DefaultAlgorithmChoice.KrylovJL_CRAIGMR &&
             A isa AbstractMatrix && !issquare(A)

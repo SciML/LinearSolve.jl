@@ -114,6 +114,12 @@ type implementing it can be canonicalized to a flat buffer and repacked afterwar
 which works for containers that are not arrays. Tracked in
 [#1208](https://github.com/SciML/LinearSolve.jl/issues/1208).
 
+## Which lazy transposes and adjoints can Mooncake differentiate through?
+
+For solves with `transpose(A)` or `adjoint(A)`, the Mooncake rule supports a dense
+`Matrix{Float32}` or `Matrix{Float64}` parent and a mutable `Vector` right-hand side
+with the same element type.
+
 ## Why does LinearSolve.jl depend on MKL_jll, and how do I stop it from loading?
 
 MKL is the fastest BLAS on most x86 hardware, often by a wide margin, so LinearSolve.jl

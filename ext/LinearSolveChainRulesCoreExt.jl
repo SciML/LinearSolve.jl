@@ -50,7 +50,7 @@ function CRC.rrule(
 
     nonsquare = !LinearSolve.issquare(A) && A isa AbstractMatrix
     A_ns = nonsquare ? LinearSolve._original_A(cache, prob.A, A_) : A
-    b_ = nonsquare ? copy(cache.b) : nothing
+    b_ = nonsquare ? copy(cache.b) : cache.b
 
     sol = solve!(cache)
 
@@ -63,13 +63,6 @@ function CRC.rrule(
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
-        if sensealg.linsolve === missing
-            # A damped LSMR solve also leaves a residual term, `(b - A x) w'`.
-            terms = LinearSolve._damped_krylov_terms(
-                alg, cache.A, cache.b, sol.u, ∂u; cache.abstol, cache.reltol, cache.verbose
-            )
-            terms === nothing || (∂A .+= first(terms) * adjoint(last(terms)))
-        end
         ∂A = LinearSolve._add_nonsquare_pullback!(
             ∂A, cache, A_ns, b_, sol.u, λ, ∂u; A_adj, use_override = true
         )

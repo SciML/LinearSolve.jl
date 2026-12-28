@@ -732,13 +732,18 @@ _outer_add!(dA, u, v) = ArrayInterface.can_setindex(dA) ?
 """
     _add_nonsquare_pullback!(dA, cache, A, b, x, lambda, dx; A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing)
 
-Accumulate [`_nonsquare_pullback_factors`](@ref) into `dA` in place, returning a new array
+Accumulate the damped LSMR residual term or [`_nonsquare_pullback_factors`](@ref) into
+`dA` in place, returning a new array
 when `dA` is immutable (e.g. `SMatrix`).
 """
 function _add_nonsquare_pullback!(
         dA, cache, A, b, x, lambda, dx;
         A_adj = A, use_override = false, fell_back = nothing, A_fwd = nothing, fwd = nothing
     )
+    if use_override && cache.sensealg.linsolve === missing
+        terms = _damped_krylov_terms(cache, A, b, x, dx)
+        terms === nothing || return _outer_add!(dA, terms...)
+    end
     factors = _nonsquare_pullback_factors(
         cache, A, b, x, lambda, dx; A_adj, use_override, fell_back, A_fwd, fwd
     )

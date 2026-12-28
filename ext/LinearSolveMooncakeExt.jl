@@ -12,58 +12,6 @@ using SciMLBase: SciMLBase
     typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
 } true ReverseMode
 
-# `LinearProblem` stores `A` and `b` by reference, so the result must share those
-# tangents. `@from_chainrules` allocates a fresh tangent and is only valid when the
-# result does not alias its inputs.
-@is_primitive MinimalCtx ReverseMode Tuple{
-    Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
-}
-@is_primitive MinimalCtx ReverseMode Tuple{
-    typeof(Core.kwcall), NamedTuple, Type{<:LinearProblem}, AbstractMatrix, AbstractVector,
-    SciMLBase.NullParameters,
-}
-
-function _linearproblem_codual(prob, A_fdata, b_fdata, u0_fdata)
-    y = zero_fcodual(prob)
-    data = merge(y.dx.data, (; A = A_fdata, b = b_fdata, u0 = u0_fdata))
-    return CoDual(prob, typeof(y.dx)(data))
-end
-
-function Mooncake.rrule!!(
-        ::CoDual{<:Type{<:LinearProblem}}, _A::CoDual, _b::CoDual, _p::CoDual
-    )
-    A, b, p = primal(_A), primal(_b), primal(_p)
-    prob = LinearProblem(A, b, p)
-    u0_fdata = zero_fcodual(prob).dx.data.u0
-    y = _linearproblem_codual(prob, _A.dx, _b.dx, u0_fdata)
-    linearproblem_adjoint(::NoRData) = (NoRData(), NoRData(), NoRData(), NoRData())
-    return y, linearproblem_adjoint
-end
-
-function Mooncake.rrule!!(
-        ::CoDual{typeof(Core.kwcall)}, _kwargs::CoDual{<:NamedTuple},
-        _T::CoDual{<:Type{<:LinearProblem}}, _A::CoDual, _b::CoDual, _p::CoDual
-    )
-    kwargs = primal(_kwargs)
-    A, b, p = primal(_A), primal(_b), primal(_p)
-    prob = LinearProblem(A, b, p; kwargs...)
-    kw_fdata = _kwargs.dx
-    u0_fdata = if haskey(kwargs, :u0) && prob.u0 === kwargs.u0 &&
-            kw_fdata isa NamedTuple && haskey(kw_fdata, :u0)
-        kw_fdata.u0
-    else
-        zero_fcodual(prob).dx.data.u0
-    end
-    y = _linearproblem_codual(prob, _A.dx, _b.dx, u0_fdata)
-    function linearproblem_kw_adjoint(::NoRData)
-        return (
-            NoRData(), rdata(Mooncake.zero_tangent(kwargs)), NoRData(), NoRData(),
-            NoRData(), NoRData(),
-        )
-    end
-    return y, linearproblem_kw_adjoint
-end
-
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
     f.data.A .+= t.A
     f.data.b .+= t.b
@@ -81,44 +29,35 @@ end
 
 # `init` keeps `prob.A` / `prob.b` when the corresponding alias flag is true.
 @is_primitive MinimalCtx ReverseMode Tuple{
-    typeof(init), LinearProblem, SciMLLinearSolveAlgorithm,
-}
-@is_primitive MinimalCtx ReverseMode Tuple{typeof(init), LinearProblem, Nothing}
-@is_primitive MinimalCtx ReverseMode Tuple{
-    typeof(Core.kwcall), NamedTuple, typeof(init), LinearProblem, SciMLLinearSolveAlgorithm,
+    typeof(init), LinearProblem, Union{SciMLLinearSolveAlgorithm, Nothing},
 }
 @is_primitive MinimalCtx ReverseMode Tuple{
-    typeof(Core.kwcall), NamedTuple, typeof(init), LinearProblem, Nothing,
+    typeof(Core.kwcall), NamedTuple, typeof(init), LinearProblem,
+    Union{SciMLLinearSolveAlgorithm, Nothing},
 }
-
-function _init_codual(cache, prob, prob_fdata)
-    y = zero_fcodual(cache)
-    A_tan = cache.A === prob.A ? prob_fdata.data.A : y.dx.fields.A
-    b_tan = cache.b === prob.b ? prob_fdata.data.b : y.dx.fields.b
-    fields = merge(y.dx.fields, (; A = A_tan, b = b_tan))
-    return CoDual(cache, typeof(y.dx)(fields))
-end
-
-function _init_pullback!!(_prob, cache_cd, cache, prob)
-    cache_fdata = cache_cd.dx
-    if cache.A !== prob.A
-        _prob.dx.data.A .+= cache_fdata.fields.A
-    end
-    if cache.b !== prob.b
-        _prob.dx.data.b .+= cache_fdata.fields.b
-    end
-    return (NoRData(), NoRData(), NoRData())
-end
 
 function _init_rrule!!(_prob, _alg, args, kwargs)
     prob = primal(_prob)
     cache = init(prob, primal(_alg), map(primal, args)...; kwargs...)
-    cache_cd = _init_codual(cache, prob, _prob.dx)
+    y = zero_fcodual(cache)
+    A_alias = cache.A === prob.A
+    b_alias = cache.b === prob.b
+    fields = merge(
+        y.dx.fields, (;
+            A = A_alias ? _prob.dx.data.A : y.dx.fields.A,
+            b = b_alias ? _prob.dx.data.b : y.dx.fields.b,
+        )
+    )
     function init_adjoint(::NoRData)
-        pb = _init_pullback!!(_prob, cache_cd, cache, prob)
-        return (pb[1], pb[2], pb[3], ntuple(_ -> NoRData(), length(args))...)
+        if !A_alias
+            _prob.dx.data.A .+= fields.A
+        end
+        if !b_alias
+            _prob.dx.data.b .+= fields.b
+        end
+        return ntuple(_ -> NoRData(), 3 + length(args))
     end
-    return cache_cd, init_adjoint
+    return CoDual(cache, typeof(y.dx)(fields)), init_adjoint
 end
 
 function Mooncake.rrule!!(

@@ -928,11 +928,11 @@ end
         return Mooncake.value_and_pullback!!(rule, 1.0, refactor_loss, cache, rhs)
     end
 
-    for inplace in (false, true)
+    for initial in ([4.0 1.0; 2.0 3.0], [2.0 1.0; 0.0 3.0]), inplace in (false, true)
         b = [2.0, -1.0]
-        B = [2.0 1.0; 0.0 3.0]
+        B = [2.0 1.0; 4.0 3.0]
         cache = init(
-            LinearProblem([4.0 1.0; 2.0 3.0], copy(b)), GenericLUFactorization();
+            LinearProblem(copy(initial), copy(b)), GenericLUFactorization();
             sensealg = LinearSolveAdjoint(; linsolve = LUFactorization())
         )
         differentiate_refactor_cache(cache, copy(b))

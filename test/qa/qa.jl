@@ -151,7 +151,7 @@ linearsolve_internal_accesses = (
     :_has_ldiv, :_init_cacheval,
     :_isidentity_struct, Symbol("_ldiv!"), :_original_A, :_qr_fallback_adjoint_eval, :_select_eigenpairs,
     Symbol("_solve_default!"), :_snapshot_forward_solver, :_sym_givens, :_used_sparse_qr_fallback,
-    :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
+    Symbol("_cache_A_updated!"), :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
     :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
     :handle_sparsematrixcsc_lu, :init_cacheval, :init_sparse_reduction, :is_cusparse,

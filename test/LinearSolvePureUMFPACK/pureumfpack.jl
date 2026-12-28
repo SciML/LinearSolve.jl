@@ -3,6 +3,7 @@ using PureUMFPACK  # plain `using` must not shadow `solve` (PureUMFPACK >= 1.0)
 using SparseArrays
 using LinearAlgebra
 using Test
+using Zygote: Zygote
 
 @test Base.get_extension(LinearSolve, :LinearSolvePureUMFPACKExt) !== nothing
 
@@ -42,6 +43,23 @@ end
     sol = solve(prob, PureUMFPACKFactorization(reuse_symbolic = false))
     @test sol.retcode == ReturnCode.Success
     @test norm(A * sol.u - b) < 1.0e-9
+end
+
+@testset "PureUMFPACKFactorization: adjoint pullback" begin
+    alg = PureUMFPACKFactorization()
+    for matrix in (
+            sparse([4.0 1.0; 2.0 3.0]),
+            SparseMatrixCSC{ComplexF64, Int32}(sparse(ComplexF64[4 (1 + 2im); (2 - im) 3])),
+        )
+        rhs = eltype(matrix)[1, 2]
+        seed = ones(eltype(matrix), 2)
+        for sensealg in (LinearSolveAdjoint(), LinearSolveAdjoint(linsolve = alg))
+            _, pullback = Zygote.pullback(rhs) do b
+                return solve(LinearProblem(matrix, b), alg; sensealg).u
+            end
+            @test only(pullback(seed)) ≈ matrix' \ seed
+        end
+    end
 end
 
 @testset "PureUMFPACKFactorization: errors when PureUMFPACK is not loaded" begin

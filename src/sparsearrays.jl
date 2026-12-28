@@ -1313,6 +1313,59 @@ end
         }
         cholesky(sparse(reshape([one(T)], 1, 1)))
     end
+
+    # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these
+    # are built on first use and `__init__` discards any built during precompilation.
+    const PREALLOCATED_CHOLMOD_SLOT_F64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}}(nothing)
+    const PREALLOCATED_CHOLMOD_SLOT_C64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{ComplexF64, Int}}}(nothing)
+
+    function _cholmod_placeholder(slot, ::Type{T}) where {T}
+        F = slot[]
+        F === nothing || return F
+        return slot[] = cholesky(sparse(reshape([one(T)], 1, 1)))
+    end
+
+    const PREALLOCATED_SPQR_F64 = qr(sparse(reshape([1.0], 1, 1)))
+    const PREALLOCATED_SPQR_C64 = qr(sparse(reshape([1.0 + 0im], 1, 1)))
+
+    for (T, cholmod, spqr) in (
+            (:Float64, :PREALLOCATED_CHOLMOD_SLOT_F64, :PREALLOCATED_SPQR_F64),
+            (:ComplexF64, :PREALLOCATED_CHOLMOD_SLOT_C64, :PREALLOCATED_SPQR_C64),
+        )
+        @eval begin
+            function LinearSolve.init_cacheval(
+                    alg::CholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::NormalCholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::QRFactorization, A::SparseMatrixCSC{$T, Int}, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return $spqr
+            end
+        end
+    end
 end # @static if Base.USE_GPL_LIBS
 
 function LinearSolve.init_cacheval(

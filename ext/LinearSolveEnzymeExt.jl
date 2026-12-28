@@ -37,12 +37,11 @@ function _safe_add!(dst::AbstractArray, src::AbstractArray)
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= dst.uplo == 'U' ? LinearAlgebra.triu(src) : LinearAlgebra.tril(src)
     return dst
 end
 
@@ -57,42 +56,38 @@ function _safe_add!(dst::LinearAlgebra.Hermitian, src::AbstractArray)
 end
 
 function _safe_add!(dst::LinearAlgebra.UpperTriangular, src::LinearAlgebra.UpperTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.UpperTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.triu(src)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.LowerTriangular, src::LinearAlgebra.LowerTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.LowerTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.tril(src)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitUpperTriangular, src::LinearAlgebra.UnitUpperTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitUpperTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.triu(src, 1)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitLowerTriangular, src::LinearAlgebra.UnitLowerTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitLowerTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.tril(src, -1)
     return dst
 end
 
@@ -299,22 +294,22 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj = conj(y[j])
             for i in 1:(j - 1)
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj + zj * conj(y[i])
             end
             A_parent[j, j] -= zj * yj
         end
     else
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj = conj(y[j])
             A_parent[j, j] -= zj * yj
             for i in (j + 1):n
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj + zj * conj(y[i])
             end
         end
     end
@@ -364,7 +359,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in 1:j
             A_parent[i, j] -= z[i] * yj
         end
@@ -379,7 +374,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in j:n
             A_parent[i, j] -= z[i] * yj
         end
@@ -395,7 +390,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in 1:(j - 1)
             A_parent[i, j] -= z[i] * yj
         end
@@ -410,7 +405,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in (j + 1):n
             A_parent[i, j] -= z[i] * yj
         end
@@ -423,7 +418,7 @@ function _sparse_outer_sub!(
     )
     # Only the diagonal entries are free parameters.
     @inbounds for i in eachindex(dA.diag)
-        dA.diag[i] -= z[i] * y[i]
+        dA.diag[i] -= z[i] * conj(y[i])
     end
     return dA
 end

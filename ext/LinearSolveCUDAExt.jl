@@ -11,7 +11,7 @@ using LinearSolve: LinearSolve, OperatorAssumptions,
     CUDAOffload32MixedLUFactorization,
     SparspakFactorization, KLUFactorization, UMFPACKFactorization, LinearVerbosity
 using LinearAlgebra: LinearAlgebra, LU, ldiv!, lu, qr
-using SciMLBase: SciMLBase
+using SciMLBase: SciMLBase, ReturnCode
 
 LinearSolve.usecuda(x::Nothing) = CUDACore.functional()
 
@@ -96,15 +96,18 @@ function SciMLBase.solve!(
         kwargs...
     )
     if cache.isfresh
-        cacheval = LinearSolve.@get_cacheval(cache, :CudaOffloadLUFactorization)
-        fact = lu(CUDACore.CuArray(cache.A))
-        cache.cacheval = fact
+        cache.cacheval = lu(CUDACore.CuArray(cache.A); check = false)
         cache.isfresh = false
     end
     fact = LinearSolve.@get_cacheval(cache, :CudaOffloadLUFactorization)
+    if !LinearAlgebra.issuccess(fact)
+        retcode = fact.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
+        return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode)
+    end
     y = Array(ldiv!(CUDACore.CuArray(cache.u), fact, CUDACore.CuArray(cache.b)))
     cache.u .= y
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
+    retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 
 function LinearSolve.init_cacheval(
@@ -126,7 +129,7 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(
-        cache::LinearSolve.LinearCache, alg::CudaOffloadQRFactorization;
+        cache::LinearSolve.LinearCache, alg::Union{CudaOffloadQRFactorization, CudaOffloadFactorization};
         kwargs...
     )
     if cache.isfresh
@@ -136,7 +139,8 @@ function SciMLBase.solve!(
     end
     y = Array(ldiv!(CUDACore.CuArray(cache.u), cache.cacheval, CUDACore.CuArray(cache.b)))
     cache.u .= y
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
+    retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 
 function LinearSolve.init_cacheval(
@@ -150,21 +154,6 @@ function LinearSolve.init_cacheval(
     end
 
     return qr(CUDACore.CuArray(A))
-end
-
-# Keep the deprecated CudaOffloadFactorization working by forwarding to QR
-function SciMLBase.solve!(
-        cache::LinearSolve.LinearCache, alg::CudaOffloadFactorization;
-        kwargs...
-    )
-    if cache.isfresh
-        fact = qr(CUDACore.CuArray(cache.A))
-        cache.cacheval = fact
-        cache.isfresh = false
-    end
-    y = Array(ldiv!(CUDACore.CuArray(cache.u), cache.cacheval, CUDACore.CuArray(cache.b)))
-    cache.u .= y
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing)
 end
 
 function LinearSolve.init_cacheval(
@@ -190,7 +179,7 @@ function SciMLBase.solve!(
     cuSOLVER.csrlsvqr!(A, cache.b, cache.u, T(cache.reltol), Cint(1), 'O')
     cache.isfresh = false
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, cache; retcode = LinearSolve.ReturnCode.Success
+        alg, cache.u, nothing, cache; retcode = ReturnCode.Success
     )
 end
 
@@ -241,11 +230,15 @@ function SciMLBase.solve!(
         end
         A_f32 = T32.(cache.A)
         copyto!(A_gpu_f32, A_f32)
-        fact = lu(A_gpu_f32)
+        fact = lu(A_gpu_f32; check = false)
         cache.cacheval = (fact, A_gpu_f32, b_gpu_f32, u_gpu_f32)
         cache.isfresh = false
     end
     fact, A_gpu_f32, b_gpu_f32, u_gpu_f32 = LinearSolve.@get_cacheval(cache, :CUDAOffload32MixedLUFactorization)
+    if !LinearAlgebra.issuccess(fact)
+        retcode = fact.info > 0 ? ReturnCode.Singular : ReturnCode.Failure
+        return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode)
+    end
 
     Torig = eltype(cache.u)
 
@@ -256,7 +249,8 @@ function SciMLBase.solve!(
     # Convert back to original precision
     y = Array(u_gpu_f32)
     cache.u .= Torig.(y)
-    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing)
+    retcode = all(isfinite, cache.u) ? ReturnCode.Success : ReturnCode.Failure
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode)
 end
 
 function LinearSolve.init_cacheval(

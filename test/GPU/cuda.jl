@@ -111,6 +111,74 @@ end
     test_interface(alg, prob1, prob2)
 end
 
+@testset "CUDA offload status: $alg" for (alg, T) in (
+        (CudaOffloadLUFactorization(), Float64),
+        (CUDAOffload32MixedLUFactorization(), Float32),
+        (CudaOffloadQRFactorization(), Float64),
+    )
+    A = [4.0 1.0; 2.0 3.0]
+    x = [2.0, -1.0]
+    x2 = [-1.0, 3.0]
+    rtol = 32 * eps(T)
+    cache = init(LinearProblem(A, A * x), alg)
+    sol = solve!(cache)
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ x rtol = rtol
+    @test !cache.isfresh
+
+    factor = cache.cacheval
+    cache.b = A * x2
+    sol = solve!(cache)
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ x2 rtol = rtol
+    @test cache.cacheval === factor
+
+    if alg isa Union{CudaOffloadLUFactorization, CUDAOffload32MixedLUFactorization}
+        cache.A = [2.0 0.0; 4.0 0.0]
+        cache.b = cache.A * x
+        @test solve!(cache).retcode === ReturnCode.Singular
+        @test !cache.isfresh
+        cache.b = cache.A * x2
+        @test solve!(cache).retcode === ReturnCode.Singular
+    end
+
+    A2 = [1.0 4.0; 3.0 2.0]
+    cache.A = A2
+    @test cache.isfresh
+    cache.b = A2 * x
+    sol = solve!(cache)
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ x rtol = rtol
+
+    # The exact solution for this nonsingular matrix overflows the solve precision.
+    cache.A = Matrix(0.25I, 2, 2)
+    cache.b = fill(Float64(floatmax(T)), 2)
+    @test solve!(cache).retcode === ReturnCode.Failure
+end
+
+@testset "Default CUDA offload LU falls back to pivoted QR" begin
+    A = [2.0 0.0; 4.0 0.0]
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.CudaOffloadLUFactorization)
+    cache = init(LinearProblem(A, [4.0, 8.0]), alg)
+    sol = solve!(cache)
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ [2.0, 0.0]
+    @test cache.cacheval.fell_back_to_qr
+
+    cache.b = [-2.0, -4.0]
+    sol = solve!(cache)
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ [-1.0, 0.0]
+    @test cache.cacheval.fell_back_to_qr
+
+    cache.A = [4.0 1.0; 2.0 3.0]
+    cache.b = [5.0, 5.0]
+    sol = solve!(cache)
+    @test sol.retcode === ReturnCode.Success
+    @test sol.u ≈ [1.0, 1.0]
+    @test !cache.cacheval.fell_back_to_qr
+end
+
 @testset "Simple GMRES: restart = $restart" for restart in (true, false)
     test_interface(SimpleGMRES(; restart), prob1, prob2)
 end

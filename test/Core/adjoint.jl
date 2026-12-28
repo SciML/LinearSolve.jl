@@ -1363,6 +1363,46 @@ LinearAlgebra.ldiv!(::LdivOnlyIdentityPreconditioner, x) = x
     @test forward_state[] == 0
 end
 
+struct ComplexLdivOnlyPreconditioner end
+Base.eltype(::ComplexLdivOnlyPreconditioner) = ComplexF64
+LinearAlgebra.ldiv!(y, ::ComplexLdivOnlyPreconditioner, x) = (y .= x ./ ComplexF64[2, 3])
+LinearAlgebra.ldiv!(::ComplexLdivOnlyPreconditioner, x) = x ./ ComplexF64[2, 3]
+
+@testset "Complex transpose with ldiv!-only preconditioner and overrides (#1514)" begin
+    A = transpose(ComplexF64[4 + 0.2im 1 - 0.4im; 2 + 0.7im 3 + 0.1im])
+    b = ComplexF64[1 + 0.1im, 2 - 0.2im]
+    dy = ComplexF64[2 - 0.3im, -1 + 0.4im]
+    P = ComplexLdivOnlyPreconditioner()
+    sensealg = LinearSolveAdjoint(Pl = I, Pr = I)
+
+    # Overrides must skip calling `adjoint` on the replaced forward preconditioner.
+    @test LinearSolve._adjoint_precs(KrylovJL_GMRES(), sensealg, P, P) === (I, I)
+    @test LinearSolve._adjoint_precs(KrylovJL_GMRES(), LinearSolveAdjoint(Pr = I), P, I) ===
+        (nothing, I)
+    @test LinearSolve._adjoint_precs(KrylovJL_GMRES(), LinearSolveAdjoint(Pl = I), I, P) ===
+        (I, nothing)
+    @test LinearSolve._adjoint_precs(KrylovJL_CG(), LinearSolveAdjoint(Pl = I), P, I) ===
+        (I, nothing)
+
+    cache = init(LinearProblem(A, copy(b)); Pl = P, sensealg)
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES
+    @test solve!(cache).u ≈ Matrix(A) \ b
+
+    cache.b = copy(dy)
+    adj_sol = solve!(cache; adjoint = true)
+    @test SciMLBase.successful_retcode(adj_sol.retcode)
+    @test adj_sol.u ≈ Matrix(A)' \ dy
+
+    cache.b = copy(b)
+    @test solve!(cache).u ≈ Matrix(A) \ b
+
+    # Ensure reverse-mode Zygote also respects the explicit overrides.
+    gb = Zygote.gradient(
+        y -> real(sum(solve(LinearProblem(A, y); Pl = P, sensealg).u)), copy(b)
+    )[1]
+    @test gb ≈ Matrix(A)' \ ones(ComplexF64, 2)
+end
+
 @testset "Default Krylov adjoint of a transposed matrix keeps the preconditioner (#1514)" begin
     # The forward system `transpose(M)` is the badly scaled `T`, which `Pl` equilibrates.
     Random.seed!(1514)

@@ -4,7 +4,7 @@ using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
     @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
-    OperatorAssumptions, defaultalg, solve
+    OperatorAssumptions, defaultalg
 using SciMLBase: SciMLBase
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
@@ -85,6 +85,15 @@ end
 const _SAVED_A_LOCK = ReentrantLock()
 const _SAVED_A = WeakKeyDict{LinearCache, Any}()
 
+function LinearSolve._cache_A_updated!(cache::LinearCache, A)
+    lock(_SAVED_A_LOCK) do
+        if haskey(_SAVED_A, cache)
+            _SAVED_A[cache] = convert(typeof(cache.A), copy(A))
+        end
+    end
+    return nothing
+end
+
 # rrules for solve!
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, Nothing, Vararg}
@@ -107,7 +116,7 @@ function Mooncake.rrule!!(
     cache = primal(_cache)
     alg = primal(_alg)
 
-    (; A, sensealg) = cache
+    (; A, b, sensealg) = cache
     was_fresh = cache.isfresh
     A_saved = if was_fresh
         convert(typeof(A), copy(A))
@@ -117,6 +126,7 @@ function Mooncake.rrule!!(
         end
         convert(typeof(A), copy(saved === nothing ? A : saved))
     end
+    b_orig = copy(b)
 
     @assert sensealg isa LinearSolveAdjoint "Currently only `LinearSolveAdjoint` is supported for adjoint sensitivity analysis."
 
@@ -139,11 +149,7 @@ function Mooncake.rrule!!(
     sol = zero_fcodual(solve!(cache))
     if was_fresh && !cache.isfresh
         lock(_SAVED_A_LOCK) do
-            if isequal(cache.A, A_saved)
-                delete!(_SAVED_A, cache)
-            else
-                _SAVED_A[cache] = convert(typeof(A_saved), copy(A_saved))
-            end
+            _SAVED_A[cache] = convert(typeof(A_saved), copy(A_saved))
         end
     end
     # The route this solve took: a later solve on the same matrix can fall back to QR
@@ -154,6 +160,7 @@ function Mooncake.rrule!!(
     # it, and `cache.A` can hold QR factors.
     A_fwd = sensealg.linsolve === missing && fell_back &&
         !LinearSolve._used_sparse_qr_fallback(cache.alg) ? copy(cache.cacheval.A_backup) : nothing
+    fwd = LinearSolve._snapshot_forward_solver(cache, fell_back)
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
@@ -170,29 +177,16 @@ function Mooncake.rrule!!(
         end
 
         A_adj = A_ === nothing ? A_saved : A_
-        if sensealg.linsolve === missing && A_fwd !== nothing
-            λ = LinearSolve._qr_fallback_adjoint_eval(cache, ∂u, A_fwd)
-        elseif sensealg.linsolve === missing &&
-                LinearSolve._default_adjoint_uses_forward_factors(cache.alg)
-            λ = LinearSolve.defaultalg_adjoint_eval(cache, ∂u, fell_back)
-        elseif sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_adj` is the matrix
-            # saved from before the forward solve, because `cache.A` may now hold
-            # factors and is left in place.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_adj)
-        else
-            adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
-                sensealg.linsolve, sensealg, cache.Pl, cache.Pr
-            )
-            invprob = LinearProblem(LinearSolve._adjoint_operand(sensealg.linsolve, A_adj), ∂u)
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
-            ).u
-        end
+        λ = LinearSolve._adjoint_solve(
+            cache, ∂u, A_adj; use_override = true, fell_back, A_fwd, fwd
+        )
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        ∂A = LinearSolve._add_nonsquare_pullback!(
+            ∂A, cache, A_saved, b_orig, u_fwd, λ, ∂u;
+            A_adj, use_override = true, fell_back, A_fwd, fwd
+        )
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

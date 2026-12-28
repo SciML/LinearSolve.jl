@@ -399,6 +399,121 @@ end
     @test A_grad ≈ fd_jac_A rtol = 1.0e-4
 end
 
+# https://github.com/SciML/LinearSolve.jl/issues/1309
+@testset "non-square reverse" begin
+    for (rows, cols) in ((9, 4), (4, 9))
+        A = randn(rows, cols)
+        b = randn(rows)
+        grad_A = ForwardDiff.gradient(X -> sum(X \ b), A)
+        algs = rows > cols ?
+            (
+                SVDFactorization(), QRFactorization(), NormalCholeskyFactorization(),
+                KrylovJL_LSMR(), nothing,
+            ) :
+            (SVDFactorization(), QRFactorization(ColumnNorm()), KrylovJL_LSMR(), nothing)
+        for alg in algs
+            _, grad = Mooncake.value_and_gradient!!(
+                prepare_gradient_cache(fnice, copy(A), copy(b), alg),
+                fnice, copy(A), copy(b), alg
+            )
+            @test grad[2] ≈ grad_A rtol = 1.0e-8
+        end
+    end
+
+    sensealg = LinearSolveAdjoint(linsolve = KrylovJL_LSMR())
+    f_override(A, b) = sum(solve(LinearProblem(A, b), QRFactorization(ColumnNorm()); sensealg).u)
+    A, b = [1.0 0.0 0.0; 0.0 1.0 0.5], [1.0, 2.0]
+    _, grad = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(f_override, copy(A), copy(b)), f_override, copy(A), copy(b)
+    )
+    @test grad[3] ≈ [1, 6 / 5]
+    @test grad[2][1, 3] ≈ -2 / 5
+
+    # rank one along a direction that keeps it so, with derivative 1
+    f_tall(A) = solve(LinearProblem(A, [1.0, 1.0, 0.0]), SVDFactorization()).u[2]
+    f_wide(A) = solve(LinearProblem(A, [0.0, 1.0]), SVDFactorization()).u[1]
+    for (f, A, i, j) in (
+            (f_tall, [1.0 0.0; 0.0 0.0; 0.0 0.0], 1, 2),
+            (f_wide, [1.0 0.0 0.0; 0.0 0.0 0.0], 2, 1),
+        )
+        _, grad = Mooncake.value_and_gradient!!(prepare_gradient_cache(f, copy(A)), f, copy(A))
+        @test grad[2][i, j] ≈ 1
+    end
+
+    # Two rectangular fallbacks must keep the first solve's factors for its pullback.
+    A_fb = [1.0 0.0; 0.0 0.0; 0.0 0.0]
+    b_fb = [1.0, 2.0, 3.0]
+    for sa in (nothing, LinearSolveAdjoint(linsolve = KrylovJL_LSMR()))
+        function twicefallback(A, b)
+            k = sa === nothing ?
+                init(LinearProblem(copy(A), copy(b)); verbose = false) :
+                init(LinearProblem(copy(A), copy(b)); verbose = false, sensealg = sa)
+            s = solve!(k).u[1]
+            k.A = 2 .* A
+            solve!(k)
+            return s
+        end
+        _, (_, dA_fb, db_fb) = Mooncake.value_and_gradient!!(
+            prepare_gradient_cache(twicefallback, copy(A_fb), copy(b_fb)),
+            twicefallback, copy(A_fb), copy(b_fb)
+        )
+        @test dA_fb ≈ [-1.0 0.0; 2.0 0.0; 3.0 0.0]
+        @test db_fb ≈ [1.0, 0.0, 0.0]
+    end
+
+    for alg in (QRFactorization(), SVDFactorization())
+        A_rep = [1.0 0.0; 0.0 1.0; 0.5 0.0]
+        b_rep = [1.0, 2.0, 3.0]
+        function replace_A(A, b)
+            k = init(LinearProblem(copy(A), copy(b)), alg)
+            s = sum(solve!(k).u)
+            k.A = 2 .* A
+            solve!(k)
+            return s
+        end
+        ref_A = ForwardDiff.gradient(X -> sum(X \ b_rep), A_rep)
+        ref_b = ForwardDiff.gradient(y -> sum(A_rep \ y), b_rep)
+        _, (_, dA_rep, db_rep) = Mooncake.value_and_gradient!!(
+            prepare_gradient_cache(replace_A, copy(A_rep), copy(b_rep)),
+            replace_A, copy(A_rep), copy(b_rep)
+        )
+        @test dA_rep ≈ ref_A rtol = 1.0e-8
+        @test db_rep ≈ ref_b rtol = 1.0e-8
+    end
+
+    # Normal factorizations reuse factor buffers or multiply by `A` in the adjoint.
+    A_n = [1.0; 0.0;;]
+    b_n = [0.0, 1.0]
+    function replace_normal(A, b)
+        k = init(LinearProblem(copy(A), copy(b)), NormalCholeskyFactorization())
+        s = solve!(k).u[1]
+        k.A = 2 .* A
+        solve!(k)
+        return s
+    end
+    _, (_, dA_nc, db_nc) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(replace_normal, copy(A_n), copy(b_n)),
+        replace_normal, copy(A_n), copy(b_n)
+    )
+    @test dA_nc ≈ [0.0; 1.0;;]
+    @test db_nc ≈ [1.0, 0.0]
+
+    function mutate_normal_bk(A, b)
+        k = init(LinearProblem(copy(A), copy(b)), NormalBunchKaufmanFactorization())
+        s = solve!(k).u[1]
+        k.A .= 2 .* A
+        k.isfresh = true
+        solve!(k)
+        return s
+    end
+    _, (_, dA_bk, db_bk) = Mooncake.value_and_gradient!!(
+        prepare_gradient_cache(mutate_normal_bk, copy(A_n), copy(b_n)),
+        mutate_normal_bk, copy(A_n), copy(b_n)
+    )
+    @test dA_bk ≈ [0.0; 1.0;;]
+    @test db_bk ≈ [1.0, 0.0]
+end
+
 # `solve(prob)` goes through a different rule, so it serves as the reference for `db`.
 @testset "solve! after the default LU falls back to QR (n = $n)" for n in (4, 8, 50)
     rng = StableRNG(n)
@@ -801,4 +916,43 @@ end
     @test dprob.fields.A ≈ -λ * u'
     @test dprob.fields.b ≈ λ
     @test dprob.fields.u0 ≈ [1.0, 1.0]
+end
+
+@testset "Ordinary refactorization between AD calls" begin
+    function refactor_loss(cache, rhs)
+        cache.b = rhs
+        return sum(solve!(cache).u)
+    end
+    function differentiate_refactor_cache(cache, rhs)
+        rule = Mooncake.build_rrule(refactor_loss, cache, rhs)
+        return Mooncake.value_and_pullback!!(rule, 1.0, refactor_loss, cache, rhs)
+    end
+
+    for inplace in (false, true)
+        b = [2.0, -1.0]
+        B = [2.0 1.0; 0.0 3.0]
+        cache = init(
+            LinearProblem([4.0 1.0; 2.0 3.0], copy(b)), GenericLUFactorization();
+            sensealg = LinearSolveAdjoint(; linsolve = LUFactorization())
+        )
+        differentiate_refactor_cache(cache, copy(b))
+        if inplace
+            copyto!(cache.A, B)
+            cache.A = cache.A
+        else
+            cache.A = copy(B)
+        end
+        solve!(cache)
+
+        value, (_, _, db) = differentiate_refactor_cache(cache, copy(b))
+        fresh = init(
+            LinearProblem(copy(B), copy(b)), GenericLUFactorization();
+            sensealg = LinearSolveAdjoint(; linsolve = LUFactorization())
+        )
+        fresh_value, (_, _, fresh_db) = differentiate_refactor_cache(fresh, copy(b))
+        @test value ≈ sum(B \ b)
+        @test db ≈ B' \ ones(2)
+        @test fresh_value ≈ value
+        @test fresh_db ≈ db
+    end
 end

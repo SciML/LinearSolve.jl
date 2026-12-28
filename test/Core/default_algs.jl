@@ -1104,3 +1104,36 @@ end
     @test sol.retcode == ReturnCode.Success
     @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
 end
+
+@testset "init does not factorize structured dense wrappers" begin
+    rng = Random.MersenneTwister(0)
+    n = 6
+    for T in (Float32, Float64, ComplexF64, BigFloat)
+        M = T.(randn(rng, real(T) === BigFloat ? Float64 : T, n, n))
+        S = M'M + 10I
+        b = S * ones(T, n)
+        for A in (
+                Symmetric(S), Hermitian(S), Hermitian(S, :L),
+                UpperTriangular(S), LowerTriangular(S),
+                UnitUpperTriangular(M ./ 10), UnitLowerTriangular(M ./ 10),
+            )
+            cacheval = init(LinearProblem(A, b)).cacheval
+            @test isempty(cacheval.LUFactorization.factors)
+            @test isempty(cacheval.GenericLUFactorization.fact.factors)
+            @test isempty(cacheval.QRFactorization.factors)
+            @test isempty(cacheval.QRFactorizationPivoted.factors)
+            @test isempty(cacheval.RFLUFactorization[1].factors)
+            T === BigFloat || @test isempty(cacheval.CholeskyFactorization.factors)
+            A isa Hermitian && @test isempty(cacheval.BunchKaufmanFactorization.LD)
+
+            sol = solve(LinearProblem(A, b))
+            @test sol.retcode == ReturnCode.Success
+            @test A * sol.u ≈ b
+
+            # The pivoted slot takes the pivoted factorization that `solve!` stores.
+            sol = solve(LinearProblem(A, b), QRFactorization(ColumnNorm(), false))
+            @test sol.retcode == ReturnCode.Success
+            @test A * sol.u ≈ b
+        end
+    end
+end

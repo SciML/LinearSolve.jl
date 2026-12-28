@@ -1,7 +1,7 @@
 module LinearSolveMooncakeExt
 
 using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
-    @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
+    @is_primitive, @zero_adjoint, primal, zero_fcodual, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg
@@ -93,6 +93,7 @@ function LinearSolve._cache_A_updated!(cache::LinearCache, A)
     end
     return nothing
 end
+@zero_adjoint MinimalCtx Tuple{typeof(LinearSolve._cache_A_updated!), LinearCache, Any}
 
 # rrules for solve!
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}

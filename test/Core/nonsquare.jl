@@ -3,6 +3,7 @@ using SparseArrays, LinearAlgebra
 using Krylov
 using Random
 
+Random.seed!(1234)
 m, n = 13, 3
 
 A = rand(m, n)
@@ -321,6 +322,7 @@ end
 
 
 @testset "LS family preconditioning" begin
+    Random.seed!(1234)
     m, n = 30, 10
     A = randn(m, n)
     b = randn(m)

@@ -245,7 +245,6 @@ function _cached_factorization_adjoint_solve(factorization::LinearAlgebra.BunchK
     # `Aᴴ = conj(A)` for a complex symmetric `A`, for which LinearAlgebra has no adjoint.
     return conj!(factorization \ conj.(b))
 end
-_adjoint_ldiv(factorization, b) = _cached_factorization_adjoint_solve(factorization, b)
 
 function _adjoint_factorization_solve(
         ::_NormalAdjointFactorizationReuse, alg, cacheval, A, b

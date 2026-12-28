@@ -323,3 +323,32 @@ end
         Core.Compiler.return_type(SNLU_MOD.snlu, Tuple{typeof(A_snlu)})
     )
 end
+
+@testset "JET Tests for ILU0Preconditioner" begin
+    A_ilu = SparseArrays.spdiagm(
+        0 => fill(4.0, 20), 1 => fill(-1.0, 19), -1 => fill(-1.0, 19)
+    )
+    b_ilu = ones(20)
+    y_ilu = similar(b_ilu)
+    P_ilu = ilu0(A_ilu)
+    W_ilu = LinearSolve.SciMLOperators.WOperator{true}(I, 0.5, A_ilu, zeros(20))
+    precs_t = ILU0Precs{Float64, Int}()
+    precs_t(A_ilu, nothing)
+    precs_u = ILU0Precs()
+    precs_u(A_ilu, nothing)
+
+    JET.@test_opt target_modules = (LinearSolve,) ilu0(A_ilu)
+    JET.@test_opt target_modules = (LinearSolve,) ilu0!(P_ilu, A_ilu)
+    JET.@test_opt target_modules = (LinearSolve,) ilu0!(P_ilu, W_ilu)
+    JET.@test_opt target_modules = (LinearSolve,) ldiv!(y_ilu, P_ilu, b_ilu)
+    JET.@test_opt target_modules = (LinearSolve,) ldiv!(P_ilu, y_ilu)
+    JET.@test_opt target_modules = (LinearSolve,) precs_t(A_ilu, nothing)
+    JET.@test_opt target_modules = (LinearSolve,) precs_t(W_ilu, nothing)
+    JET.@test_opt target_modules = (LinearSolve,) precs_u(A_ilu, nothing)
+    JET.@test_opt target_modules = (LinearSolve,) LinearSolve._use_sparse_ilu0_gmres(A_ilu, b_ilu)
+    rt_sp = Core.Compiler.return_type(
+        _solve_default, Tuple{SparseMatrixCSC{Float64, Int}, Vector{Float64}}
+    )
+    @test isconcretetype(rt_sp)
+    @test rt_sp <: LinearSolve.SciMLBase.LinearSolution{Float64, 1, Vector{Float64}}
+end

@@ -169,7 +169,7 @@ function _retcode_from_strumpack(info::Cint)
     return if info == STRUMPACK_SUCCESS
         ReturnCode.Success
     elseif info == STRUMPACK_ZERO_PIVOT
-        ReturnCode.Infeasible
+        ReturnCode.Singular
     elseif info == STRUMPACK_NO_CONVERGENCE
         ReturnCode.ConvergenceFailure
     elseif info == STRUMPACK_INACCURATE_INERTIA

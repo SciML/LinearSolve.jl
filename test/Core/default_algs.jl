@@ -1108,7 +1108,10 @@ end
 @testset "init does not factorize structured dense wrappers" begin
     rng = Random.MersenneTwister(0)
     n = 6
-    for T in (Float32, Float64, ComplexF64, BigFloat)
+    # `bunchkaufman` has no `BigFloat` method before Julia 1.11
+    eltypes = (Float32, Float64, ComplexF64)
+    VERSION >= v"1.11" && (eltypes = (eltypes..., BigFloat))
+    for T in eltypes
         M = T.(randn(rng, real(T) === BigFloat ? Float64 : T, n, n))
         S = M'M + 10I
         b = S * ones(T, n)
@@ -1135,5 +1138,69 @@ end
             @test sol.retcode == ReturnCode.Success
             @test A * sol.u ≈ b
         end
+    end
+end
+
+@testset "complex Hermitian default and BunchKaufman solves" begin
+    rng = Random.MersenneTwister(1)
+    n = 6
+    for T in (ComplexF32, ComplexF64, Complex{Int}), uplo in (:U, :L)
+        M = T <: Complex{Int} ? rand(rng, -3:3, n, n) + im * rand(rng, -3:3, n, n) :
+            randn(rng, T, n, n)
+        H = Matrix(Hermitian(M + M'))
+        @test !iszero(imag(H))
+        x = ones(float(T), n)
+        b = H * x
+        for alg in (nothing, BunchKaufmanFactorization())
+            sol = solve(LinearProblem(Hermitian(copy(H), uplo), b), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ x rtol = sqrt(eps(real(float(T))))
+        end
+    end
+end
+
+@testset "structured wrappers read only the active triangle" begin
+    rng = Random.MersenneTwister(2)
+    n = 6
+    data = randn(rng, ComplexF64, n, n) + 10I
+    x = randn(rng, ComplexF64, n)
+    for A in (
+            Symmetric(data, :L), Hermitian(data, :L),
+            LowerTriangular(data), UnitLowerTriangular(data),
+        )
+        original = copy(data)
+        sol = solve(LinearProblem(A, Matrix(A) * x))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test data == original
+    end
+end
+
+@testset "structured wrappers reuse the cache" begin
+    rng = Random.MersenneTwister(3)
+    n = 6
+    data = randn(rng, ComplexF64, n, n) + 10I
+    data2 = randn(rng, ComplexF64, n, n) + 12I
+    x = randn(rng, ComplexF64, n)
+    y = randn(rng, ComplexF64, n)
+    for (wrap, wrap2) in (
+            (A -> Symmetric(A, :U), A -> Symmetric(A, :L)),
+            (A -> Hermitian(A, :L), A -> Hermitian(A, :U)),
+            (UpperTriangular, UpperTriangular), (LowerTriangular, LowerTriangular),
+        )
+        backing, backing2 = copy(data), copy(data2)
+        A, A2 = wrap(backing), wrap2(backing2)
+        cache = init(LinearProblem(A, Matrix(A) * x))
+        @test solve!(cache).u ≈ x
+        cache.b = Matrix(A) * y
+        @test solve!(cache).u ≈ y
+        # the assigned matrix may be factorized in place
+        cache.A = wrap2(copy(backing2))
+        cache.b = Matrix(A2) * x
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x
+        @test backing == data
+        @test backing2 == data2
     end
 end

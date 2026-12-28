@@ -38,10 +38,8 @@ const _DenseStructuredWrapper = Union{
 # The factorizations of these have no cheap `*_instance` and the default solver builds its
 # cache slots at `init`, so type the slots from an empty wrapper instead of factorizing `A`.
 _wrapper_standin(A) = A
-function _wrapper_standin(A::Union{Symmetric{<:Number, <:Matrix}, Hermitian{<:Number, <:Matrix}})
-    wrapper = A isa Symmetric ? Symmetric : Hermitian
-    return wrapper(similar(parent(A), 0, 0), Symbol(A.uplo))
-end
+_wrapper_standin(A::Symmetric{<:Number, <:Matrix}) = Symmetric(similar(parent(A), 0, 0))
+_wrapper_standin(A::Hermitian{<:Number, <:Matrix}) = Hermitian(similar(parent(A), 0, 0))
 _wrapper_standin(A::UpperTriangular{<:Any, <:Matrix}) = UpperTriangular(similar(parent(A), 0, 0))
 _wrapper_standin(A::LowerTriangular{<:Any, <:Matrix}) = LowerTriangular(similar(parent(A), 0, 0))
 function _wrapper_standin(A::UnitUpperTriangular{<:Any, <:Matrix})
@@ -1621,7 +1619,11 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.bunchkaufman_instance(_wrapper_standin(convert(AbstractMatrix, A)))
+    A = convert(AbstractMatrix, A)
+    # Julia 1.10's `hetrf!` rejects an empty complex matrix; `Symmetric` factorizes to the same type.
+    standin = A isa Hermitian{<:Complex} ? Symmetric(similar(parent(A), 0, 0)) :
+        _wrapper_standin(A)
+    return ArrayInterface.bunchkaufman_instance(standin)
 end
 
 const PREALLOCATED_BUNCHKAUFMAN = ArrayInterface.bunchkaufman_instance(

@@ -249,6 +249,21 @@ function LinearSolve.init_cacheval(
 end
 
 @static if Base.USE_GPL_LIBS
+    @static if VERSION >= v"1.14.0-DEV.0"
+        function LinearSolve.init_cacheval(
+                alg::LUFactorization,
+                A::Union{Symmetric{T, SparseMatrixCSC{T, Ti}}, Hermitian{T, SparseMatrixCSC{T, Ti}}},
+                b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+                verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+            ) where {T <: BLASELTYPES, Ti <: Union{Int32, Int64}}
+            # Julia's sparse wrapper LU promotes single precision to UMFPACK's types.
+            Tv = T <: Real ? Float64 : ComplexF64
+            Tv === Float64 && Ti === Int64 && return PREALLOCATED_UMFPACK
+            return SparseArrays.UMFPACK.UmfpackLU(
+                SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
+            )
+        end
+    end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{Float64, Int64}, b, u,
             Pl, Pr,

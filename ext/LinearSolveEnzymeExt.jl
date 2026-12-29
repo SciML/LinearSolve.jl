@@ -473,6 +473,100 @@ function _sparse_outer_sub!(
     end
     return dA
 end
+# Wrappers of a sparse matrix. The methods above would store into unstored entries of the
+# parent, and that changes the primal `A`, whose structure the shadow shares.
+function _stored_sub!(g::F, dS::SparseMatrixCSC) where {F}
+    rows = rowvals(dS)
+    vals = nonzeros(dS)
+    colptr = getcolptr(dS)
+    @inbounds for j in axes(dS, 2), idx in colptr[j]:(colptr[j + 1] - 1)
+        vals[idx] -= g(rows[idx], j)
+    end
+    return nothing
+end
+
+function _sparse_outer_sub!(
+        dA::LinearAlgebra.Symmetric{<:Any, <:SparseMatrixCSC},
+        z::AbstractVector, y::AbstractVector
+    )
+    upper = dA.uplo == 'U'
+    _stored_sub!(parent(dA)) do i, j
+        i == j && return z[i] * conj(y[i])
+        (i < j) == upper || return zero(eltype(dA))
+        return z[i] * conj(y[j]) + z[j] * conj(y[i])
+    end
+    return dA
+end
+
+function _sparse_outer_sub!(
+        dA::LinearAlgebra.Hermitian{<:Any, <:SparseMatrixCSC},
+        z::AbstractVector, y::AbstractVector
+    )
+    upper = dA.uplo == 'U'
+    _stored_sub!(parent(dA)) do i, j
+        i == j && return convert(eltype(dA), real(z[i] * conj(y[i])))
+        (i < j) == upper || return zero(eltype(dA))
+        return z[i] * conj(y[j]) + conj(z[j]) * y[i]
+    end
+    return dA
+end
+
+for (W, stored) in (
+        (:UpperTriangular, :<=), (:LowerTriangular, :>=),
+        (:UnitUpperTriangular, :<), (:UnitLowerTriangular, :>),
+    )
+    @eval function _sparse_outer_sub!(
+            dA::LinearAlgebra.$W{<:Any, <:SparseMatrixCSC},
+            z::AbstractVector, y::AbstractVector
+        )
+        _stored_sub!(parent(dA)) do i, j
+            return $stored(i, j) ? z[i] * conj(y[j]) : zero(eltype(dA))
+        end
+        return dA
+    end
+end
+
+function _sparse_outer_sub!(
+        dA::LinearAlgebra.Adjoint{<:Any, <:SparseMatrixCSC},
+        z::AbstractVector, y::AbstractVector
+    )
+    _stored_sub!((i, j) -> conj(z[j]) * y[i], parent(dA))
+    return dA
+end
+
+function _sparse_outer_sub!(
+        dA::LinearAlgebra.Transpose{<:Any, <:SparseMatrixCSC},
+        z::AbstractVector, y::AbstractVector
+    )
+    _stored_sub!((i, j) -> z[j] * conj(y[i]), parent(dA))
+    return dA
+end
+
+# The parent entries that `_safe_add!` takes through each wrapper
+_adds(A::LinearAlgebra.Symmetric, i, j) = A.uplo == 'U' ? i <= j : i >= j
+_adds(::LinearAlgebra.UpperTriangular, i, j) = i <= j
+_adds(::LinearAlgebra.LowerTriangular, i, j) = i >= j
+_adds(::LinearAlgebra.UnitUpperTriangular, i, j) = i < j
+_adds(::LinearAlgebra.UnitLowerTriangular, i, j) = i > j
+_adds(::Union{LinearAlgebra.Hermitian, LinearAlgebra.Adjoint, LinearAlgebra.Transpose}, i, j) = true
+
+# A broadcast into the parent of a sparse wrapper can also drop or insert entries
+for W in (
+        :Symmetric, :Hermitian, :UpperTriangular, :LowerTriangular,
+        :UnitUpperTriangular, :UnitLowerTriangular, :Adjoint, :Transpose,
+    )
+    @eval function _safe_add!(
+            dst::LinearAlgebra.$W{<:Any, <:SparseMatrixCSC},
+            src::LinearAlgebra.$W{<:Any, <:SparseMatrixCSC}
+        )
+        S = parent(src)
+        _stored_sub!(parent(dst)) do i, j
+            return _adds(dst, i, j) ? -S[i, j] : zero(eltype(S))
+        end
+        return dst
+    end
+end
+
 function EnzymeRules.forward(
         config::EnzymeRules.FwdConfigWidth{1},
         func::Const{typeof(LinearSolve.init)}, ::Type{RT}, prob::EnzymeCore.Annotation{LP},

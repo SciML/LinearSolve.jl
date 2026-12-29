@@ -3,7 +3,7 @@ using SciMLOperators: SciMLOperators, MatrixOperator, FunctionOperator, WOperato
     cache_operator
 using RecursiveFactorization, Sparspak, FastLapackInterface
 using IterativeSolvers, KrylovKit, MKL_jll
-using IntervalArithmetic: interval, bounds
+using IntervalArithmetic: bounds, emptyinterval, interval
 using Test
 import CliqueTrees, Random
 
@@ -423,12 +423,15 @@ end
 
     @testset "Sparspak interval solution return code" begin
         A = spdiagm(0 => [interval(2.0)])
+        alg = SparspakFactorization()
         for upper in (Inf, 4.0)
             b = [interval(2.0, upper)]
-            sol = solve(LinearProblem(A, b), SparspakFactorization())
+            sol = solve(LinearProblem(A, b), alg)
             @test sol.retcode == ReturnCode.Success
             @test bounds(only(sol.u)) == (1.0, upper / 2)
         end
+        sol = solve(LinearProblem(A, [emptyinterval(Float64)]), alg)
+        @test sol.retcode == ReturnCode.Failure
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin
@@ -468,6 +471,20 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(SparspakFactorization(), prob1, prob2)
+    end
+
+    @testset "Sparspak nonfinite Dual64 solution return code" begin
+        A = sparse(Dual64.([1.0 1.0; 1.0 1.0]))
+        b = Dual64.([1.0, 2.0])
+        alg = SparspakFactorization()
+        cache = init(LinearProblem(A, b), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+
+        A[1, 1] = Dual64(2.0)
+        cache.A = A
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u == Dual64.([-1.0, 3.0])
     end
 
     @testset "CliqueTrees Factorization (Float64)" begin

@@ -402,15 +402,10 @@ end
         alg = SparspakFactorization(; reuse_symbolic = false)
         cache = init(LinearProblem(A, b; u0 = fill(2.0, 4)), alg)
 
-        # A is invertible, but Sparspak may encounter a zero pivot. Older
-        # versions expose this as a nonfinite solution instead of throwing.
-        zero_pivot = try
-            Sparspak.sparspaklu(A)
-            false
-        catch err
-            err isa LinearAlgebra.ZeroPivotException || rethrow()
-            true
-        end
+        # A is invertible, but a supernode can have a zero pivot. Older
+        # versions report no status and may return nonfinite values.
+        has_check = hasmethod(Sparspak.sparspaklu, Tuple{typeof(A)}, (:check,))
+        zero_pivot = has_check && !issuccess(Sparspak.sparspaklu(A; check = false))
         for scale in (1, 2)
             cache.b = scale * b
             previous_u = copy(cache.u)

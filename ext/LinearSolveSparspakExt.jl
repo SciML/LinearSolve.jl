@@ -3,11 +3,15 @@ module LinearSolveSparspakExt
 using LinearSolve: LinearSolve, LinearVerbosity, OperatorAssumptions,
     SparspakFactorization
 using SciMLBase: SciMLBase, LinearProblem, ReturnCode, solve
-using LinearAlgebra: LinearAlgebra, I, ZeroPivotException, ldiv!
+using LinearAlgebra: LinearAlgebra, I, issuccess, ldiv!
 using Sparspak: Sparspak
 using Sparspak.SparseCSCInterface: sparspaklu, sparspaklu!
 using SparseArrays: SparseArrays, AbstractSparseMatrixCSC, SparseMatrixCSC, nonzeros,
     rowvals, getcolptr, sprand
+
+# Sparspak 0.3.15 does not expose a factorization status.
+const HAS_CHECK = hasmethod(sparspaklu, Tuple{SparseMatrixCSC{Float64, Int}}, (:check,))
+const FACTOR_KWARGS = HAS_CHECK ? (; check = false) : (;)
 
 const PREALLOCATED_SPARSEPAK = sparspaklu(
     SparseMatrixCSC(0, 0, [1], Int[], Float64[]),
@@ -68,10 +72,12 @@ function SciMLBase.solve!(
         reuse_symbolic = !skip_symbolic_reuse && !(cache.cacheval === PREALLOCATED_SPARSEPAK) &&
             !(cached === PREALLOCATED_SPARSEPAK) && alg.reuse_symbolic
         matrix = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
-        fact = try
-            reuse_symbolic ? sparspaklu!(cached, matrix) : sparspaklu(matrix)
-        catch e
-            e isa ZeroPivotException || rethrow()
+        fact = if reuse_symbolic
+            sparspaklu!(cached, matrix; FACTOR_KWARGS...)
+        else
+            sparspaklu(matrix; FACTOR_KWARGS...)
+        end
+        if HAS_CHECK && !issuccess(fact)
             return SciMLBase.build_linear_solution(
                 alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )

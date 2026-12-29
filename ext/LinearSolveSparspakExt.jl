@@ -3,7 +3,7 @@ module LinearSolveSparspakExt
 using LinearSolve: LinearSolve, LinearVerbosity, OperatorAssumptions,
     SparspakFactorization
 using SciMLBase: SciMLBase, LinearProblem, ReturnCode, solve
-using LinearAlgebra: LinearAlgebra, I, ldiv!
+using LinearAlgebra: LinearAlgebra, I, ZeroPivotException, ldiv!
 using Sparspak: Sparspak
 using Sparspak.SparseCSCInterface: sparspaklu, sparspaklu!
 using SparseArrays: SparseArrays, AbstractSparseMatrixCSC, SparseMatrixCSC, nonzeros,
@@ -65,21 +65,15 @@ function SciMLBase.solve!(
         else
             false
         end
-        if !skip_symbolic_reuse && !(cache.cacheval === PREALLOCATED_SPARSEPAK) &&
-                !(cached === PREALLOCATED_SPARSEPAK) && alg.reuse_symbolic
-            fact = sparspaklu!(
-                cached,
-                SparseMatrixCSC(
-                    size(A)..., getcolptr(A), rowvals(A),
-                    nonzeros(A)
-                )
-            )
-        else
-            fact = sparspaklu(
-                SparseMatrixCSC(
-                    size(A)..., getcolptr(A), rowvals(A),
-                    nonzeros(A)
-                )
+        reuse_symbolic = !skip_symbolic_reuse && !(cache.cacheval === PREALLOCATED_SPARSEPAK) &&
+            !(cached === PREALLOCATED_SPARSEPAK) && alg.reuse_symbolic
+        matrix = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
+        fact = try
+            reuse_symbolic ? sparspaklu!(cached, matrix) : sparspaklu(matrix)
+        catch e
+            e isa ZeroPivotException || rethrow()
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
             )
         end
         cache.cacheval = fact

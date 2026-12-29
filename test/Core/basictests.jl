@@ -400,12 +400,26 @@ end
         expected = [0.0, 1.0, 1.0, 0.0]
         # Adding the diagonal for the positive control changes the sparsity pattern.
         alg = SparspakFactorization(; reuse_symbolic = false)
-        cache = init(LinearProblem(A, b), alg)
+        cache = init(LinearProblem(A, b; u0 = fill(2.0, 4)), alg)
 
+        # A is invertible, but Sparspak may encounter a zero pivot. Older
+        # versions expose this as a nonfinite solution instead of throwing.
+        zero_pivot = try
+            Sparspak.sparspaklu(A)
+            false
+        catch err
+            err isa LinearAlgebra.ZeroPivotException || rethrow()
+            true
+        end
         for scale in (1, 2)
             cache.b = scale * b
+            previous_u = copy(cache.u)
             sol = solve!(cache)
-            if all(isfinite, sol.u)
+            if zero_pivot
+                @test sol.retcode === ReturnCode.Failure
+                @test cache.isfresh
+                @test sol.u == previous_u
+            elseif all(isfinite, sol.u)
                 @test sol.retcode == ReturnCode.Success
                 @test sol.u ≈ scale * expected
             else
@@ -418,6 +432,35 @@ end
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ [0.4, 0.2, 0.2, 0.4]
+
+        # Keep the diagonal entries stored when setting their values to zero.
+        # A failed numeric refactor must not make the old factors reusable.
+        good = A + 2I
+        bad = copy(good)
+        for i in axes(bad, 1)
+            bad[i, i] = 0.0
+        end
+        @test nnz(good) == nnz(bad)
+        cache = init(LinearProblem(good, b), SparspakFactorization())
+        @test solve!(cache).retcode == ReturnCode.Success
+        cache.A = bad
+        sol = solve!(cache)
+        if zero_pivot
+            @test sol.retcode == ReturnCode.Failure
+            @test cache.isfresh
+            cache.b = 2b
+            @test solve!(cache).retcode == ReturnCode.Failure
+        elseif all(isfinite, sol.u)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ expected
+        else
+            @test sol.retcode == ReturnCode.Failure
+        end
+        cache.A = good
+        cache.b = 3b
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test good * sol.u ≈ 3b
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin

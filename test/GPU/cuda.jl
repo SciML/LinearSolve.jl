@@ -500,6 +500,19 @@ end
     @test solve(prob, alg_rs(0); tol...).retcode == ReturnCode.APosterioriSafetyFailure
     @test solve(prob, CUDAOffload32MixedLUFactorization(); tol...).retcode ==
         ReturnCode.Default
+
+    # With `u0 = b` and `b` aliased, writing the solution overwrites `b`. Refinement and
+    # the residual check must use the `b` supplied, as with separate buffers.
+    alias = LinearAliasSpecifier(alias_b = true)
+    for kw in ((; refine = 10), (; refine = 10, residualsafety = true))
+        alg = CUDAOffload32MixedLUFactorization(; kw...)
+        control = solve(LinearProblem(A, copy(b)), alg)
+        shared = copy(b)
+        sol = solve(LinearProblem(A, shared; u0 = shared), alg; alias)
+        @test sol.retcode == control.retcode
+        @test sol.u ≈ control.u
+        @test backward_err(A, sol.u, b) < 1.0e-14
+    end
 end
 
 @testset "cuDSS symbolic reuse with a mutable CSR matrix" begin

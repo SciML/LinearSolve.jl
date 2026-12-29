@@ -277,7 +277,7 @@ For large or high-fill-in square CPU `SparseMatrixCSC` systems with `Float32`,
 diagonal, `avg_deg >= 3.5`, density `<= 0.02`, and either `n >= 1_024` with mean
 bandwidth `>= sqrt(n)` or `n >= 15_000` with mean bandwidth `>= 0.4 * sqrt(n)`
 and strong diagonal dominance (`|a_ii| > 1.02 * sum_{j != i} |a_ji|`) on at
-least half the columns, or an all-zero prototype),
+least half the columns, or an all-zero prototype; chain-like patterns are excluded),
 `DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
 GMRES (`gmres_restart = 30`, default `maxiters = 200`). Unconfigured direct
 `solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,

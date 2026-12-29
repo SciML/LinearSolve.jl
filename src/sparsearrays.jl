@@ -1603,10 +1603,36 @@ const _ILU0_GMRES_LARGE_BW_RATIO = 0.4
 # ILU(0)-GMRES beats SupernodalLU on both first solve and same-pattern refactorization
 # (weakly shifted 2D FD with ratio ~1.0025 takes >100 iterations vs ~40 at >=1.02).
 const _ILU0_GMRES_LARGE_DD_FACTOR = 1.02
+const _ILU0_GMRES_MIN_LEVEL_WIDTH_RATIO = 0.4
 const _ILU0_GMRES_MIN_AVG_DEG = 3.5
 const _ILU0_GMRES_MAX_DENSITY = 0.02
 
 _use_sparse_ilu0_gmres(A, b) = false
+
+# Mean width of the levels of a breadth-first search over the pattern of `A`, each unknown
+# counting the size of its own level.
+function _mean_level_width(A::SparseMatrixCSC)
+    n = size(A, 1)
+    cp, ri = SNLU.sym_pattern(A)
+    sub = ones(Int, n)
+    level = zeros(Int, n)
+    queue = Vector{Int}(undef, n)
+    width = 0.0
+    @inbounds for root in 1:n
+        level[root] == 0 || continue
+        nvis, _, far = SNLU._bfs!(cp, ri, root, sub, level, queue)
+        for k in 1:nvis
+            level[queue[k]] = 0
+        end
+        _, nlev, _ = SNLU._bfs!(cp, ri, far, sub, level, queue)
+        widths = zeros(Int, nlev)
+        for k in 1:nvis
+            widths[level[queue[k]]] += 1
+        end
+        width += sum(abs2 ∘ float, widths)
+    end
+    return width / n
+end
 
 function _use_sparse_ilu0_gmres(
         A::SparseMatrixCSC{<:BLASELTYPES, Ti}, b::StridedVector{<:BLASELTYPES}
@@ -1657,12 +1683,16 @@ function _use_sparse_ilu0_gmres(
     offdiag_cnt > 0 || return false
     mean_bw = bw_sum / offdiag_cnt
     bw_ratio = mean_bw / sqrt(Float64(n))
-    return bw_ratio >= _ILU0_GMRES_HIGH_FILL_BW_RATIO ||
+    use_ilu0 = bw_ratio >= _ILU0_GMRES_HIGH_FILL_BW_RATIO ||
         (
         n >= _ILU0_GMRES_LARGE_MIN_SIZE &&
             bw_ratio >= _ILU0_GMRES_LARGE_BW_RATIO &&
             (all_zero || dd_cols * 2 >= n)
     )
+    # The distance to the diagonal depends on how the unknowns are numbered, the level
+    # width doesn't: a chain has little fill even if its neighbors are far apart in `A`.
+    return use_ilu0 &&
+        _mean_level_width(A) >= _ILU0_GMRES_MIN_LEVEL_WIDTH_RATIO * sqrt(Float64(n))
 end
 
 function LinearSolve.defaultalg(

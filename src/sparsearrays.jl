@@ -1301,17 +1301,16 @@ end
     function LinearSolve.init_cacheval(
             alg::CHOLMODFactorization,
             A::Union{
-                SparseMatrixCSC{T, Int}, Symmetric{T, SparseMatrixCSC{T, Int}},
-                Hermitian{T, SparseMatrixCSC{T, Int}},
+                SparseMatrixCSC{T, Ti}, Symmetric{T, SparseMatrixCSC{T, Ti}},
+                Hermitian{T, SparseMatrixCSC{T, Ti}},
             }, b, u,
             Pl, Pr,
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {
-            T <:
-            BLASELTYPES,
+            T <: BLASELTYPES, Ti <: Union{Int32, Int},
         }
-        cholesky(sparse(reshape([one(T)], 1, 1)))
+        cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
     end
 
     # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these

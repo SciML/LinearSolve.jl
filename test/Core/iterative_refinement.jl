@@ -641,6 +641,81 @@ end
     end
 end
 
+@testset "u and b sharing storage" begin
+    # With `u0 = b` and `b` aliased (the wrapper's default), the first solve overwrites
+    # `b`. The tolerance and refinement must still use the `b` supplied.
+    A = [3.1 0.2; 0.4 5.3]
+    b = [1.0, 2.0]
+    x = A \ b
+    for alg in (
+            IterativeRefinement(LUFactorization()),
+            IterativeRefinement(LUFactorization(); inner_precision = Float32),
+            IterativeRefinement(KrylovJL_GMRES()),
+        )
+        shared = copy(b)
+        prob = LinearProblem(A, shared; u0 = shared)
+        sol = solve(prob, alg; abstol = 0.0, reltol = 1.0e-14)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x rtol = 1.0e-14
+
+        # The same after `init`
+        cache = init(LinearProblem(A, copy(b)), alg; abstol = 0.0, reltol = 1.0e-14)
+        cache.u .= b
+        cache.b = cache.u
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ x rtol = 1.0e-14
+    end
+end
+
+@testset "resize! rebuilds the inner cache" begin
+    rng = Random.Xoshiro(41)
+    for inner in (LUFactorization(), KrylovJL_GMRES())
+        cache = init(
+            LinearProblem(randn(rng, 3, 3) + 5I, randn(rng, 3)), IterativeRefinement(inner);
+            abstol = 0.0, reltol = 1.0e-12
+        )
+        solve!(cache)
+        resize!(cache, 6)
+        A6 = randn(rng, 6, 6) + 5I
+        b6 = randn(rng, 6)
+        cache.A = A6
+        cache.b = b6
+        cache.u = zeros(6)
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ A6 \ b6 rtol = 1.0e-10
+    end
+end
+
+@testset "The problem's parameters reach the inner solver" begin
+    # An inner solver that solves with a factorization passed in `p`, as a user callback
+    # may. It sees `p` on the first and the correction solves, and a new `p` after
+    # `reinit!`.
+    A = [3.1 0.2; 0.4 5.3]
+    b = [1.0, 2.0]
+    seen = Any[]
+    f = (A, b, u, p, isfresh, Pl, Pr, cacheval; kwargs...) -> begin
+        push!(seen, p.tag)
+        u .= p.factor \ b
+        return u
+    end
+    alg = IterativeRefinement(LinearSolveFunction(f); inner_precision = Float32)
+    cache = init(
+        LinearProblem(A, b, (; factor = lu(Float32.(A)), tag = 1)), alg;
+        abstol = 0.0, reltol = 1.0e-14
+    )
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ A \ b rtol = 1.0e-14
+    @test length(seen) >= 2 && all(==(1), seen)
+
+    empty!(seen)
+    reinit!(cache; p = (; factor = lu(Float32.(A)), tag = 2))
+    @test solve!(cache).retcode == ReturnCode.Success
+    @test !isempty(seen) && all(==(2), seen)
+end
+
 @testset "The residual is scaled for the correction solves" begin
     # SimpleGMRES stops once its residual estimate is below `eps` in absolute terms. On
     # an unscaled residual, which is already small after the first solve, the Float32

@@ -485,6 +485,7 @@ function SciMLBase.solve!(
 
     # As for the other LU factorizations, the residual check runs on fresh factorizations
     check_safety = alg.residualsafety && cache.isfresh
+    b = _refine_rhs(cache, alg, check_safety)
     if cache.isfresh
         # Get pre-allocated arrays from cacheval
         luinst, info, A_32, b_32, u_32, refine_buffers =
@@ -535,8 +536,8 @@ function SciMLBase.solve!(
         cache.u .= Torig.(u_32)
     end
 
-    iters = _mixed_refine!(cache.u, cache, alg, A, cache.b, refine_buffers)
-    return _mixed_solution(cache, alg, A, iters, check_safety)
+    iters = _mixed_refine!(cache.u, cache, alg, A, b, refine_buffers)
+    return _mixed_solution(cache, alg, A, iters, check_safety; b)
 end
 
 # Lower-precision correction solve for iterative refinement. `b_32` has the shape of `r`

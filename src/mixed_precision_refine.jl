@@ -72,13 +72,24 @@ function _mixed_refine!(u, cache, alg, A, b, refine_buffers)
     return info.iters
 end
 
+# The right-hand side as supplied. Writing the solution overwrites `cache.b` when it shares
+# storage with `cache.u`, so it is copied first if refinement or the residual check reads it
+# afterwards.
+function _refine_rhs(cache, alg, check_safety)
+    b = cache.b
+    (alg.refine > 0 || check_safety) && Base.mightalias(cache.u, b) && return copy(b)
+    return b
+end
+
 # The solution of a mixed precision solve. With `check_safety`, the residual of the final
 # (refined) `u` is checked first, as `residualsafety` does for the other LU factorizations.
 # `retcode` is what the solve returns otherwise: the GPU offloads return `Default`, as on
 # main.
-function _mixed_solution(cache, alg, A, iters, check_safety; retcode = ReturnCode.Success)
+function _mixed_solution(
+        cache, alg, A, iters, check_safety; retcode = ReturnCode.Success, b = cache.b
+    )
     if check_safety
-        failed = _check_residual_safety(cache, alg, A, cache.u; iters)
+        failed = _check_residual_safety(cache, alg, A, cache.u; iters, b)
         failed !== nothing && return failed
     end
     return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode, iters)

@@ -450,6 +450,26 @@ end
                 @test backward_err(As, sol.u, b) < 1.0e-15
                 @test sol.iters <= 4
             end
+
+            @testset "u and b sharing storage" begin
+                # With `u0 = b` and `b` aliased, writing the solution overwrites `b`.
+                # Refinement and the residual check must still use the `b` supplied, so
+                # the result is the one from separate buffers.
+                alias = LinearAliasSpecifier(alias_b = true)
+                for kw in (
+                        (; refine = 10), (; refine = 10, residualsafety = true),
+                        (; residualsafety = true),
+                    )
+                    control = solve(LinearProblem(A, copy(b)), Alg(; kw...))
+                    shared = copy(b)
+                    sol = solve(LinearProblem(A, shared; u0 = shared), Alg(; kw...); alias)
+                    @test sol.retcode == control.retcode
+                    @test sol.u ≈ control.u
+                end
+                shared = copy(b)
+                sol = solve(LinearProblem(A, shared; u0 = shared), Alg(refine = 10); alias)
+                @test backward_err(A, sol.u, b) < 1.0e-14
+            end
         end
     end
 end

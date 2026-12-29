@@ -153,7 +153,7 @@ linearsolve_internal_accesses = (
     :_has_ldiv, :_init_cacheval,
     :_isidentity_struct, Symbol("_ldiv!"), Symbol("_lowprec_solve!"),
     Symbol("_mixed_refine!"), :_mixed_solution, :_original_A, :_qr_fallback_adjoint_eval,
-    :_refine_buffers, Symbol("_reset_refine_norm!"), :_select_eigenpairs,
+    :_refine_buffers, :_refine_rhs, Symbol("_reset_refine_norm!"), :_select_eigenpairs,
     Symbol("_solve_default!"), :_snapshot_forward_solver, :_sym_givens,
     :_used_sparse_qr_fallback,
     :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,

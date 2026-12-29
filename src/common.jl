@@ -906,6 +906,12 @@ function __init(
             alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
             assumptions, A_original
         )
+    elseif alg isa AbstractIterativeRefinement
+        # The wrapper builds an inner problem, which needs the problem's parameters
+        init_cacheval(
+            alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
+            assumptions, p
+        )
     else
         init_cacheval(
             alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,

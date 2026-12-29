@@ -49,8 +49,8 @@ computing the residual `b - A*u` in the precision of `A`.
 
 The preconditioners `Pl` and `Pr` given to `solve` or `init` are passed to `inner_alg`,
 which applies them to vectors in the inner precision. Without them, a `precs` of
-`inner_alg` builds the preconditioners from the inner matrix, again when `A` changes. It
-is called with `NullParameters()` in place of the problem's `p`.
+`inner_alg` builds the preconditioners from the inner matrix, again when `A` or `p`
+changes. The problem's parameters `p` are passed to `inner_alg` too.
 
 Refinement stops at `‖r‖ ≤ abstol + reltol*‖b‖` (both default to `√eps`; lower both for
 full accuracy), after `maxiters` steps, or when the residual stops decreasing. A step
@@ -193,13 +193,13 @@ end
 
 function init_cacheval(
         alg::IterativeRefinement, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol,
-        verbose, assumptions::OperatorAssumptions
+        verbose, assumptions::OperatorAssumptions, p = SciMLBase.NullParameters()
     )
     A = convert(AbstractMatrix, A)
     # A real `A` with a complex `b` keeps a real inner matrix and a complex inner `b`
     TA = _inner_eltype(alg.inner_precision, eltype(A))
     Tb = _inner_eltype(alg.inner_precision, promote_type(eltype(A), eltype(b)))
-    inner_prob = LinearProblem(_inner_matrix(A, TA), similar(b, Tb))
+    inner_prob = LinearProblem(_inner_matrix(A, TA), similar(b, Tb), p)
     # The inner problem's arrays are private to this cache, so the inner solver may use
     # them directly instead of copying them
     inner_cache = init(
@@ -228,6 +228,8 @@ function _sync_inner!(inner, cache)
         cache.Pr isa IdentityOperator || inner.Pr === cache.Pr || (inner.Pr = cache.Pr)
     end
     inner.maxiters = cache.maxiters
+    # Only on a change: setting `p` marks the inner preconditioners for rebuilding
+    inner.p === cache.p || (inner.p = cache.p)
     return nothing
 end
 
@@ -258,34 +260,51 @@ function _residual_scale(r)
     return iszero(rn) || !isfinite(rn) ? one(rn) : exp2(oftype(rn, exponent(rn)))
 end
 
+# The cache's arrays were built for the shapes of `A`, `b` and `u` at `init`. After
+# `resize!` they no longer fit and are built again.
+function _cacheval_fits(ir, A, b, u)
+    return size(ir.inner_cache.A) == size(A) && size(ir.inner_cache.b) == size(b) &&
+        size(first(ir.buffers)) == size(u)
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs...)
+    A = convert(AbstractMatrix, cache.A)
+    if !_cacheval_fits(cache.cacheval, A, cache.b, cache.u)
+        cache.cacheval = init_cacheval(
+            alg, A, cache.b, cache.u, cache.Pl, cache.Pr, cache.maxiters, cache.abstol,
+            cache.reltol, cache.verbose, cache.assumptions, cache.p
+        )
+    end
     ir = cache.cacheval
     inner = ir.inner_cache
-    A = convert(AbstractMatrix, cache.A)
     _sync_inner!(inner, cache)
     if cache.isfresh
         _set_inner_matrix!(inner, A)
         cache.isfresh = false
     end
 
+    # `b` as supplied: writing the solution into `cache.u` overwrites `cache.b` when they
+    # share storage
+    b = Base.mightalias(cache.u, cache.b) ? copy(cache.b) : cache.b
+
     # First solve, in the inner precision. The current `cache.u` (`u0`, or the previous
     # solution) is the initial guess, which iterative inner solvers use.
-    copyto!(inner.b, cache.b)
+    copyto!(inner.b, b)
     copyto!(inner.u, cache.u)
     inner_sol = solve!(inner)
     copyto!(cache.u, inner_sol.u)
     if inner_sol.retcode == ReturnCode.Failure || inner_sol.retcode == ReturnCode.Singular
         ir.iter = 0
-        ir.resnorm = _residual!(ir.buffers[1], A, cache.b, cache.u)
+        ir.resnorm = _residual!(ir.buffers[1], A, b, cache.u)
         retcode = eltype(inner.A) == eltype(A) ? inner_sol.retcode : ReturnCode.Failure
         return SciMLBase.build_linear_solution(
             alg, cache.u, ir.resnorm, nothing; retcode, iters = 0
         )
     end
 
-    tol = cache.abstol + cache.reltol * norm(cache.b)
+    tol = cache.abstol + cache.reltol * norm(b)
     info = _refine!(
-        InnerCorrection(inner), cache.u, A, cache.b, ir.buffers, ir.update;
+        InnerCorrection(inner), cache.u, A, b, ir.buffers, ir.update;
         maxiters = alg.maxiters, tol, stagnation = 1
     )
     ir.iter = info.iters

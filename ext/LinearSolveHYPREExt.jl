@@ -8,7 +8,6 @@ using LinearSolve: HYPREAlgorithm, LinearCache, LinearProblem, LinearSolve,
     __conditioning, LinearSolveAdjoint, LinearVerbosity
 using SciMLLogging: SciMLLogging, verbosity_to_int, @SciMLMessage
 using SciMLBase: LinearProblem, LinearAliasSpecifier, SciMLBase
-using Setfield: @set!
 
 const MPI = HYPRE.MPI
 
@@ -222,7 +221,7 @@ function SciMLBase.init(
         typeof(__issquare(assumptions)), typeof(sensealg), Nothing,
     }(
         A, b, u0, p, alg, cacheval, isfresh, precsisfresh, Pl, Pr, abstol, reltol,
-        maxiters, verb_spec, assumptions, sensealg, nothing, alias_A
+        maxiters, verb_spec, assumptions, sensealg, nothing, alias_A, false, nothing
     )
     return cache
 end

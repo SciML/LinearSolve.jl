@@ -184,30 +184,52 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
     end
 end
 
-# An `init_cacheval` that returns a bare CHOLMOD factor, for the `Int32` matrices that
-# have no cacheval here. On 32-bit `Int32` is `Int`, which does.
-@static if Base.USE_GPL_LIBS && Sys.WORD_SIZE == 64
+# A custom `init_cacheval` that returns a bare CHOLMOD factor. It is selected by its `Pl`,
+# so that it does not replace the package's method for the other testsets.
+@static if Base.USE_GPL_LIBS
     const SparseInt32 = SparseMatrixCSC{Float64, Int32}
-    # The method outlives this file, so it is inert outside the testset below.
-    const BARE_FACTOR = Ref(false)
+    struct BareFactorPl end
 
     function LinearSolve.init_cacheval(
             ::CHOLMODFactorization, A::Union{SparseInt32, Symmetric{Float64, SparseInt32}},
-            b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+            b, u, Pl::BareFactorPl, Pr, maxiters::Int, abstol, reltol,
             verbose::Union{LinearSolve.LinearVerbosity, Bool},
             assumptions::LinearSolve.OperatorAssumptions
         )
-        return BARE_FACTOR[] ? cholesky(A; check = false) : nothing
+        return cholesky(A; check = false)
+    end
+
+    # The pattern has to be kept in the matrix's own index type.
+    @testset "CHOLMOD refactorization, Int32 indices: $T" for T in (Float64, ComplexF64)
+        H = hermitian_pattern(T, 40)
+        spd1, spd2 = with_diagonal(H, i -> T(20)), with_diagonal(H, i -> T(30))
+        indefinite = with_diagonal(H, i -> T(isodd(i) ? 20 : -20))
+        b = rand(MersenneTwister(8), T, 40)
+
+        for wrap in wrappers(T), alg in (CHOLMODFactorization(), nothing)
+            alg === nothing && wrap === identity && continue
+            narrow(A) = wrap(SparseMatrixCSC{T, Int32}(A))
+            cache = init(LinearProblem(narrow(spd1), b), alg)
+            solve!(cache)
+            first_pattern = pattern(cache)
+            matches_fresh(cache, narrow(spd2), b, alg)
+            @test pattern(cache) === first_pattern
+            @test eltype(first_pattern.colptr) == Int32
+            for A in (indefinite, spd1, spd2)
+                matches_fresh(cache, narrow(A), b, alg)
+            end
+        end
     end
 
     @testset "CHOLMOD bare factor cacheval" begin
         A1 = SparseInt32(lap1(30) + I)
         A2 = SparseInt32(lap1(30) + 2I)
         b = rand(MersenneTwister(6), 30)
-        BARE_FACTOR[] = true
 
         for (wrap, alg) in ((identity, CHOLMODFactorization()), (Symmetric, nothing))
-            cache = init(LinearProblem(wrap(A1), b), alg)
+            cache = init(LinearProblem(wrap(A1), b), alg; Pl = BareFactorPl())
+            @test (alg === nothing ? cache.cacheval.CHOLMODFactorization : cache.cacheval) isa
+                SparseArrays.CHOLMOD.Factor
             for A in (A1, A2)
                 cache.A = wrap(A)
                 sol = solve!(cache)
@@ -216,6 +238,5 @@ end
             end
             @test solve!(cache; adjoint = true).u ≈ Matrix(A2) \ b
         end
-        BARE_FACTOR[] = false
     end
 end

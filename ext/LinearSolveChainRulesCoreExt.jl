@@ -3,7 +3,7 @@ module LinearSolveChainRulesCoreExt
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, AbstractFactorization,
     AbstractKrylovSubspaceMethod, DefaultLinearSolver, OperatorAssumptions,
     defaultalg, default_alias_A, LinearSolveAdjoint
-using SciMLBase: SciMLBase, LinearProblem, init, solve, solve!
+using SciMLBase: SciMLBase, LinearProblem, init, solve!
 using SciMLOperators: issquare
 using ChainRulesCore: ChainRulesCore, NoTangent
 
@@ -48,29 +48,24 @@ function CRC.rrule(
         A_ = deepcopy(A)
     end
 
+    nonsquare = !LinearSolve.issquare(A) && A isa AbstractMatrix
+    A_ns = nonsquare ? LinearSolve._original_A(cache, prob.A, A_) : A
+    b_ = nonsquare ? copy(cache.b) : nothing
+
     sol = solve!(cache)
 
     function ∇linear_solve(∂sol)
         ∂∅ = NoTangent()
 
         ∂u = hasproperty(∂sol, :u) ? ∂sol.u : ∂sol
-        if sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
-        else
-            adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
-                sensealg.linsolve, sensealg, cache.Pl, cache.Pr
-            )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
-            ).u
-        end
+        A_adj = A_ === nothing ? cache.A : A_
+        λ = LinearSolve._adjoint_solve(cache, ∂u, A_adj; use_override = true)
 
         tu = adjoint(sol.u)
         ∂A = .-(λ .* tu)
+        ∂A = LinearSolve._add_nonsquare_pullback!(
+            ∂A, cache, A_ns, b_, sol.u, λ, ∂u; A_adj, use_override = true
+        )
         ∂b = λ
         ∂prob = LinearProblem(∂A, ∂b, ∂∅)
 
@@ -86,17 +81,11 @@ function CRC.rrule(::Type{<:LinearProblem}, A, b, p; kwargs...)
     return prob, ∇prob
 end
 
-function CRC.rrule(T::typeof(LinearSolve.init), prob::LinearSolve.LinearProblem, alg::Nothing, args...; kwargs...)
-    assump = OperatorAssumptions(issquare(prob.A))
-    alg = defaultalg(prob.A, prob.b, assump)
-    return CRC.rrule(T, prob, alg, args...; kwargs...)
-end
-
 function CRC.rrule(::typeof(LinearSolve.init), prob::LinearSolve.LinearProblem, alg::Union{LinearSolve.SciMLLinearSolveAlgorithm, Nothing}, args...; kwargs...)
-    init_res = LinearSolve.init(prob, alg)
+    init_res = LinearSolve.init(prob, alg, args...; kwargs...)
     function init_adjoint(∂init)
         ∂prob = LinearProblem(∂init.A, ∂init.b, NoTangent())
-        return NoTangent(), ∂prob, NoTangent(), ntuple((_ -> NoTangent(), length(args))...)
+        return NoTangent(), ∂prob, NoTangent(), ntuple(_ -> NoTangent(), length(args))...
     end
 
     return init_res, init_adjoint

@@ -198,3 +198,78 @@ A = [
 A = Symmetric(A * A')
 b = [1.0, 2.0]
 @test solve!(linsolve).u ≈ [-1 / 3, 2 / 3]
+
+# The initial cacheval for a `Float64` or `ComplexF64` sparse matrix is a module-level 1×1
+# factorization, which a 1×1 system matches in size. See SciML/LinearSolve.jl#1530.
+@testset "1×1 sparse QR leaves the shared placeholder factorization alone" begin
+    for (T, placeholder) in (
+            (Float64, LinearSolve.PREALLOCATED_SCPQR_F64),
+            (ComplexF64, LinearSolve.PREALLOCATED_SCPQR_C64),
+        )
+        # With a non-square assumption the default algorithm selects the same sparse QR.
+        for (alg, assumptions) in (
+                (SparseColumnPivotedQRFactorization(), OperatorAssumptions(true)),
+                (nothing, OperatorAssumptions(false)),
+            )
+            cache1 = init(LinearProblem(sparse(fill(T(5), 1, 1)), T[1]), alg; assumptions)
+            cache2 = init(LinearProblem(sparse(fill(T(2), 1, 1)), T[1]), alg; assumptions)
+            @test solve!(cache1).u ≈ T[1 / 5]
+            @test solve!(cache2).u ≈ T[1 / 2]
+            cache1.b = T[10]
+            @test solve!(cache1).u ≈ T[2]
+            @test placeholder \ T[1] ≈ T[1]
+        end
+    end
+end
+
+if Base.USE_GPL_LIBS
+    @testset "sparse QR and Cholesky caches start from shared placeholders" begin
+        algs = (QRFactorization(), CholeskyFactorization(), NormalCholeskyFactorization())
+        for T in (Float64, ComplexF64), alg in algs
+            A1 = sparse(T[4 1; 1 3])
+            A2 = sparse(T[2 1; 1 5])
+            b = T[1, 2]
+            cache1 = init(LinearProblem(A1, b), alg)
+            cache2 = init(LinearProblem(A2, b), alg)
+            placeholder = cache1.cacheval
+            @test cache2.cacheval === placeholder
+            @test sprint(show, MIME"text/plain"(), placeholder) isa String
+            @test solve!(cache1).u ≈ Matrix(A1) \ b
+            @test solve!(cache2).u ≈ Matrix(A2) \ b
+            cache1.b = 2b
+            @test solve!(cache1).u ≈ Matrix(A1) \ 2b
+            @test size(placeholder) == (1, 1)
+            @test placeholder \ T[1] ≈ T[1]
+        end
+
+        for T in (Float64, ComplexF64)
+            prob = LinearProblem(sparse(T[4 1; 1 3]), T[1, 2])
+            cacheval1 = init(prob).cacheval
+            cacheval2 = init(prob).cacheval
+            for slot in (
+                    :QRFactorization, :QRFactorizationPivoted,
+                    :CholeskyFactorization, :NormalCholeskyFactorization,
+                )
+                @test getfield(cacheval1, slot) === getfield(cacheval2, slot)
+            end
+        end
+    end
+end
+
+# `check_pattern = false` goes straight to `lu!`, which must not be handed the module-level
+# UMFPACK placeholder that every `Float64` cache starts with.
+if Base.USE_GPL_LIBS
+    @testset "sparse LU leaves the shared UMFPACK placeholder alone" begin
+        A1 = sparse([4.0 1.0; 1.0 3.0])
+        A2 = sparse([2.0 1.0; 1.0 5.0])
+        b = [1.0, 2.0]
+        alg = LUFactorization(check_pattern = false)
+        cache1 = init(LinearProblem(A1, b), alg)
+        cache2 = init(LinearProblem(A2, b), alg)
+        @test solve!(cache1).u ≈ Matrix(A1) \ b
+        @test solve!(cache2).u ≈ Matrix(A2) \ b
+        cache1.b = 2b
+        @test solve!(cache1).u ≈ Matrix(A1) \ 2b
+        @test size(LinearSolve.PREALLOCATED_UMFPACK) == (0, 0)
+    end
+end

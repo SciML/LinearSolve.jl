@@ -394,6 +394,32 @@ end
         @test solve!(cache_sp).retcode == ReturnCode.Success
     end
 
+    @testset "Sparspak nonfinite solution return code" begin
+        A = spdiagm(-1 => ones(3), 1 => ones(3))
+        b = ones(4)
+        expected = [0.0, 1.0, 1.0, 0.0]
+        # Adding the diagonal for the positive control changes the sparsity pattern.
+        alg = SparspakFactorization(; reuse_symbolic = false)
+        cache = init(LinearProblem(A, b), alg)
+
+        for scale in (1, 2)
+            cache.b = scale * b
+            sol = solve!(cache)
+            if all(isfinite, sol.u)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ scale * expected
+            else
+                @test sol.retcode == ReturnCode.Failure
+            end
+        end
+
+        cache.A = A + 2I
+        cache.b = b
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.4, 0.2, 0.2, 0.4]
+    end
+
     @testset "Sparspak Factorization (Float64x1)" begin
         A1 = sparse(A / 1) .|> Float64x1
         b1 = rand(n) .|> Float64x1

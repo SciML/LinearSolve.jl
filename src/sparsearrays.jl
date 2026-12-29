@@ -1288,8 +1288,15 @@ end
         size::Tuple{Int, Int}
         colptr::Vector{Ti}
         rowval::Vector{Ti}
+        # Null when the factor stored beside the pattern must not be read. `Serialization`
+        # reads any `Ptr` back as null, as it does the factor's pointer to CHOLMOD memory.
+        live::Ptr{Cvoid}
     end
-    CHOLMODPattern{Ti}() where {Ti} = CHOLMODPattern(' ', (0, 0), Ti[], Ti[])
+    CHOLMODPattern{Ti}() where {Ti} = CHOLMODPattern(' ', (0, 0), Ti[], Ti[], C_NULL)
+
+    # A `deepcopy`d factor points at C memory that it does not keep alive, so the copy
+    # must not inherit the right to refactorize from it.
+    Base.deepcopy_internal(::CHOLMODPattern{Ti}, ::IdDict) where {Ti} = _no_cholmod_pattern(Ti)
 
     # Shared, since the index arrays of a pattern are never mutated.
     const NO_CHOLMOD_PATTERN_32 = CHOLMODPattern{Int32}()
@@ -1299,7 +1306,9 @@ end
 
     function CHOLMODPattern(A)
         S = parent(A)
-        return CHOLMODPattern(_cholmod_uplo(A), size(S), copy(getcolptr(S)), copy(rowvals(S)))
+        return CHOLMODPattern(
+            _cholmod_uplo(A), size(S), copy(getcolptr(S)), copy(rowvals(S)), Ptr{Cvoid}(1)
+        )
     end
 
     _cholmod_uplo(::SparseMatrixCSC) = 'N'
@@ -1318,24 +1327,21 @@ end
     _can_refactorize(::Union{Symmetric{<:Real}, Hermitian}) = true
     _can_refactorize(::Symmetric) = false
 
-    # `owner` is the `objectid` of the factor that was stored with `pattern`. It does not
-    # match in a `deepcopy`d or deserialized cache, whose factor points at C memory that it
-    # does not keep alive (or at nothing), so that factor is never read here.
     function LinearSolve.cholmod_factorize(
-            (F, pattern, owner)::Tuple{SparseArrays.CHOLMOD.Factor, CHOLMODPattern{Ti}, UInt}, A
+            (F, pattern)::Tuple{SparseArrays.CHOLMOD.Factor, CHOLMODPattern{Ti}}, A
         ) where {Ti}
-        if owner == objectid(F) && _same_pattern(pattern, A) && _can_refactorize(A)
+        if pattern.live != C_NULL && _same_pattern(pattern, A) && _can_refactorize(A)
             H = A isa SparseMatrixCSC ? Hermitian(A, :L) : A
-            # Refactorize a copy: `F` may be shared with a `deepcopy` of the cache.
+            # Refactorize a copy: a `deepcopy` of the cache shares the memory of `F`.
             G = LinearAlgebra.cholesky!(copy(F), H; check = false)
-            LinearAlgebra.issuccess(G) && return (G, pattern, objectid(G))
+            LinearAlgebra.issuccess(G) && return (G, pattern)
             # The `ldlt!` fallback of the fresh path, without repeating the Cholesky.
             LinearAlgebra.ldlt!(G, H; check = false)
-            return (G, _no_cholmod_pattern(Ti), objectid(G))
+            return (G, _no_cholmod_pattern(Ti))
         end
         G, is_cholesky = LinearSolve.cholmod_fresh_factorize(A)
         # An `ldlt!` factor (successful or not) is always redone from scratch.
-        return (G, is_cholesky ? CHOLMODPattern(A) : _no_cholmod_pattern(Ti), objectid(G))
+        return (G, is_cholesky ? CHOLMODPattern(A) : _no_cholmod_pattern(Ti))
     end
 
     const PREALLOCATED_CHOLMOD = cholesky(sparse(reshape([1.0], 1, 1)))
@@ -1353,7 +1359,7 @@ end
             T <:
             Float64,
         }
-        (PREALLOCATED_CHOLMOD, _no_cholmod_pattern(Int), UInt(0))
+        (PREALLOCATED_CHOLMOD, _no_cholmod_pattern(Int))
     end
 
     function LinearSolve.init_cacheval(
@@ -1368,7 +1374,7 @@ end
         ) where {
             T <: BLASELTYPES, Ti <: Union{Int32, Int},
         }
-        (cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1)), _no_cholmod_pattern(Ti), UInt(0))
+        (cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1)), _no_cholmod_pattern(Ti))
     end
 
     # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these

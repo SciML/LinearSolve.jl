@@ -181,6 +181,9 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
 
         # A `deepcopy`d cache does not refactorize from the factor it shares with the original.
         copied = deepcopy(cache)
+        # The copy drops the pattern, so no address or `objectid` can bring reuse back.
+        @test isempty(pattern(copied).colptr)
+        @test isempty(pattern(deepcopy(copied)).colptr)
         previous = pattern(copied)
         copied.A = A2
         @test solve!(copied).u ≈ Matrix(A2) \ b

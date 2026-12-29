@@ -129,18 +129,23 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
             A = copy(tridiagonal)
             cache = init(LinearProblem(wrap(A), b), alg; alias_A = true)
             solve!(cache)
+            previous = pattern(cache)
             copyto!(SparseArrays.getcolptr(A), SparseArrays.getcolptr(permuted))
             copyto!(rowvals(A), rowvals(permuted))
             copyto!(nonzeros(A), nonzeros(permuted))
             matches_fresh(cache, wrap(A), b, alg)
+            @test pattern(cache) !== previous
         end
 
         # Only `uplo` changes, and the two triangles hold different matrices.
         A = tridiagonal + sparse(UpperTriangular(tridiagonal))
         cache = init(LinearProblem(Symmetric(A, :U), b), alg)
         solve!(cache)
-        matches_fresh(cache, Symmetric(A, :L), b, alg)
-        matches_fresh(cache, Symmetric(A, :U), b, alg)
+        for uplo in (:L, :U)
+            previous = pattern(cache)
+            matches_fresh(cache, Symmetric(A, uplo), b, alg)
+            @test pattern(cache) !== previous
+        end
 
         # An unwrapped matrix that stops being symmetric is rejected, as by a fresh cache.
         cache = init(LinearProblem(tridiagonal, b), alg)
@@ -176,9 +181,10 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
 
         # A `deepcopy`d cache does not refactorize from the factor it shares with the original.
         copied = deepcopy(cache)
+        previous = pattern(copied)
         copied.A = A2
         @test solve!(copied).u ≈ Matrix(A2) \ b
-        @test pattern(copied).colptr !== pattern(cache).colptr
+        @test pattern(copied) !== previous
         cache.isfresh = false
         @test solve!(cache).u ≈ Matrix(A1) \ b
     end

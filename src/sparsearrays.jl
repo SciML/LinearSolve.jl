@@ -1291,6 +1291,12 @@ end
     end
     CHOLMODPattern{Ti}() where {Ti} = CHOLMODPattern(' ', (0, 0), Ti[], Ti[])
 
+    # Shared, since the index arrays of a pattern are never mutated.
+    const NO_CHOLMOD_PATTERN_32 = CHOLMODPattern{Int32}()
+    const NO_CHOLMOD_PATTERN_64 = CHOLMODPattern{Int64}()
+    _no_cholmod_pattern(::Type{Int32}) = NO_CHOLMOD_PATTERN_32
+    _no_cholmod_pattern(::Type{Int64}) = NO_CHOLMOD_PATTERN_64
+
     function CHOLMODPattern(A)
         S = parent(A)
         return CHOLMODPattern(_cholmod_uplo(A), size(S), copy(getcolptr(S)), copy(rowvals(S)))
@@ -1325,11 +1331,11 @@ end
             LinearAlgebra.issuccess(G) && return (G, pattern, objectid(G))
             # The `ldlt!` fallback of the fresh path, without repeating the Cholesky.
             LinearAlgebra.ldlt!(G, H; check = false)
-            return (G, CHOLMODPattern{Ti}(), objectid(G))
+            return (G, _no_cholmod_pattern(Ti), objectid(G))
         end
         G, is_cholesky = LinearSolve.cholmod_fresh_factorize(A)
         # An `ldlt!` factor (successful or not) is always redone from scratch.
-        return (G, is_cholesky ? CHOLMODPattern(A) : CHOLMODPattern{Ti}(), objectid(G))
+        return (G, is_cholesky ? CHOLMODPattern(A) : _no_cholmod_pattern(Ti), objectid(G))
     end
 
     const PREALLOCATED_CHOLMOD = cholesky(sparse(reshape([1.0], 1, 1)))
@@ -1347,7 +1353,7 @@ end
             T <:
             Float64,
         }
-        (PREALLOCATED_CHOLMOD, CHOLMODPattern{Int}(), UInt(0))
+        (PREALLOCATED_CHOLMOD, _no_cholmod_pattern(Int), UInt(0))
     end
 
     function LinearSolve.init_cacheval(
@@ -1362,7 +1368,7 @@ end
         ) where {
             T <: BLASELTYPES, Ti <: Union{Int32, Int},
         }
-        (cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1)), CHOLMODPattern{Ti}(), UInt(0))
+        (cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1)), _no_cholmod_pattern(Ti), UInt(0))
     end
 
     # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these

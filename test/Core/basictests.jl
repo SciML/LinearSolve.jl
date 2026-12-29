@@ -204,6 +204,40 @@ end
         @test_throws ArgumentError KLU.KLUFactorization(sparse(A / 1)).lnz
     end
 
+    @testset "KLU solve into a padded view" begin
+        KLU = LinearSolve.KLU
+        for T in (Float64, ComplexF64)
+            M = rand(T, 6, 6) + 6I
+            K = KLU.klu(sparse(M))
+            B0 = rand(T, 8, 3)
+            for (F, R) in ((K, M), (transpose(K), transpose(M)), (adjoint(K), M'))
+                B = copy(B0)
+                ldiv!(F, view(B, 1:6, :))
+                @test B[1:6, :] ≈ R \ B0[1:6, :]
+                @test B[7:8, :] == B0[7:8, :]
+
+                for cols in (2:-1:2, 3:-1:1, 3:-2:1), check in (true, false)
+                    B = copy(B0)
+                    KLU.solve!(F, view(B, 1:6, cols); check)
+                    @test B[1:6, cols] ≈ R \ B0[1:6, cols]
+                    @test B[7:8, :] == B0[7:8, :]
+                    rest = setdiff(1:3, cols)
+                    @test B[:, rest] == B0[:, rest]
+                end
+            end
+        end
+
+        M = rand(6, 6) + 6I
+        rhs = rand(6, 3)
+        store = fill(4.0, 8, 3)
+        sol = solve(
+            LinearProblem(sparse(M), rhs; u0 = view(store, 1:6, :)), KLUFactorization()
+        )
+        @test SciMLBase.successful_retcode(sol)
+        @test store[1:6, :] ≈ M \ rhs
+        @test all(==(4.0), store[7:8, :])
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)
@@ -392,6 +426,32 @@ end
         @test solve(prob1, SparspakFactorization()).retcode == ReturnCode.Success
         cache_sp = init(prob1, SparspakFactorization())
         @test solve!(cache_sp).retcode == ReturnCode.Success
+    end
+
+    @testset "Sparspak nonfinite solution return code" begin
+        A = spdiagm(-1 => ones(3), 1 => ones(3))
+        b = ones(4)
+        expected = [0.0, 1.0, 1.0, 0.0]
+        # Adding the diagonal for the positive control changes the sparsity pattern.
+        alg = SparspakFactorization(; reuse_symbolic = false)
+        cache = init(LinearProblem(A, b), alg)
+
+        for scale in (1, 2)
+            cache.b = scale * b
+            sol = solve!(cache)
+            if all(isfinite, sol.u)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ scale * expected
+            else
+                @test sol.retcode == ReturnCode.Failure
+            end
+        end
+
+        cache.A = A + 2I
+        cache.b = b
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.4, 0.2, 0.2, 0.4]
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin
@@ -1290,6 +1350,37 @@ end
 
             pd = Q * Q' + 20I
             @test solve(LinearProblem(Symmetric(pd), bind)).retcode == ReturnCode.Success
+        end
+
+        @testset "Int32 indices" begin
+            rng = Random.MersenneTwister(1)
+            Q = sprand(rng, 30, 30, 0.1)
+            A = SparseMatrixCSC{Float64, Int32}(Q * Q' + 30I)
+            b = rand(rng, 30)
+            for W in (A, Symmetric(A), Hermitian(A))
+                sol = solve(LinearProblem(W, b), CHOLMODFactorization())
+                @test sol.retcode == ReturnCode.Success
+                @test A * sol.u ≈ b
+            end
+            sol = solve(LinearProblem(Symmetric(A), b))
+            @test sol.retcode == ReturnCode.Success
+            @test A * sol.u ≈ b
+
+            Ac = SparseMatrixCSC{ComplexF64, Int32}(Q * Q' + 30I + im * (Q - Q'))
+            sol = solve(LinearProblem(Hermitian(Ac), complex(b)), CHOLMODFactorization())
+            @test Ac * sol.u ≈ b
+
+            cache = init(LinearProblem(Symmetric(A), b), CHOLMODFactorization())
+            solve!(cache)
+            A2 = A + 5I
+            cache.A = Symmetric(A2)
+            @test A2 * solve!(cache).u ≈ b
+
+            # indefinite: `cholesky` fails and the `ldlt!` fallback solves it
+            Aind = SparseMatrixCSC{Float64, Int32}(sparse([2.0 1.0; 1.0 -3.0]))
+            sol = solve(LinearProblem(Symmetric(Aind), [1.0, 2.0]), CHOLMODFactorization())
+            @test sol.retcode == ReturnCode.Success
+            @test Aind * sol.u ≈ [1.0, 2.0]
         end
     end
 

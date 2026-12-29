@@ -261,7 +261,8 @@ function _residual_scale(r)
 end
 
 # The cache's arrays were built for the shapes of `A`, `b` and `u` at `init`. After
-# `resize!` they no longer fit and are built again.
+# `resize!`, or with a `b` of another number of columns, they no longer fit and are built
+# again.
 function _cacheval_fits(ir, A, b, u)
     return size(ir.inner_cache.A) == size(A) && size(ir.inner_cache.b) == size(b) &&
         size(first(ir.buffers)) == size(u)
@@ -269,6 +270,10 @@ end
 
 function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs...)
     A = convert(AbstractMatrix, cache.A)
+    # A `b` with another number of columns gets a new solution buffer, zeroed because it
+    # is the initial guess
+    u = cache.u
+    _batch_buffer!(cache, cache.b) === u || fill!(cache.u, zero(eltype(cache.u)))
     if !_cacheval_fits(cache.cacheval, A, cache.b, cache.u)
         cache.cacheval = init_cacheval(
             alg, A, cache.b, cache.u, cache.Pl, cache.Pr, cache.maxiters, cache.abstol,

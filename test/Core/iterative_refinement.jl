@@ -688,6 +688,26 @@ end
     end
 end
 
+@testset "A new b with another number of columns" begin
+    # Only `cache.b` is set, so the solution buffer must follow its columns
+    A = [2.1 0.8; -0.4 3.2]
+    B(k) = reshape(Float64.(1:(2k)), 2, k)
+    inners = (LUFactorization(), LinearSolveFunction((A, b, args...; kwargs...) -> A \ b))
+    for inner in inners, inner_precision in (nothing, Float32)
+        cache = init(
+            LinearProblem(A, B(2)), IterativeRefinement(inner; inner_precision);
+            abstol = 0.0, reltol = 1.0e-14
+        )
+        for k in (2, 3, 1)
+            cache.b = B(k)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test axes(sol.u) == axes(B(k))
+            @test sol.u ≈ A \ B(k) rtol = 1.0e-14
+        end
+    end
+end
+
 @testset "The problem's parameters reach the inner solver" begin
     # An inner solver that solves with a factorization passed in `p`, as a user callback
     # may. It sees `p` on the first and the correction solves, and a new `p` after

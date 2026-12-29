@@ -16,6 +16,7 @@ pages = [
         "tutorials/eigenvalue.md",
         "tutorials/shifted_systems.md",
         "tutorials/low_rank_updates.md",
+        "tutorials/iterative_refinement.md",
     ],
     "Basics" => Any[
         "basics/LinearProblem.md",

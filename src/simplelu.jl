@@ -205,6 +205,30 @@ end
 default_alias_A(::SimpleLUFactorization, ::Any, ::Any) = true
 default_alias_b(::SimpleLUFactorization, ::Any, ::Any) = true
 
+function _simplelu_compatible_u(u, A, b)
+    return ArrayInterface.can_setindex(u) &&
+        promote_type(eltype(A), eltype(u)) == eltype(u) &&
+        !Base.mightalias(u, A) && !Base.mightalias(u, b)
+end
+
+function _init_u0(::SimpleLUFactorization, A, b, u0)
+    return if u0 !== nothing && _simplelu_compatible_u(u0, A, b)
+        u0
+    else
+        zeros(eltype(A), size(A, 2))
+    end
+end
+
+function update_cacheval!(cache, cacheval::LUSolver{T}, name::Symbol, x) where {T}
+    if (name === :A || name === :b) && Base.mightalias(cache.u, x) && cache.u isa Vector
+        n = name === :A ? size(x, 2) : length(x)
+        u = similar(cache.u, n)
+        fill!(u, zero(T))
+        setfield!(cache, :u, u)
+    end
+    return cacheval
+end
+
 function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs...)
     if cache.isfresh
         cache.cacheval.A .= cache.A
@@ -212,9 +236,14 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs
         cache.isfresh = false
     end
     cache.cacheval.b .= cache.b
-    copyto!(cache.u, simplelu_solve!(cache.cacheval))
+    y = simplelu_solve!(cache.cacheval)
+    u = if Base.mightalias(cache.u, cache.A) || Base.mightalias(cache.u, cache.b)
+        copy(y)
+    else
+        copyto!(cache.u, y)
+    end
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing;
+        alg, u, nothing, nothing;
         retcode = ReturnCode.Success
     )
 end

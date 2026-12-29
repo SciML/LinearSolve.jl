@@ -4,6 +4,7 @@ using Test
 using LinearAlgebra
 using Random
 using SparseArrays
+using StaticArrays
 using BandedMatrices
 using ComponentArrays
 using Sparspak
@@ -73,6 +74,106 @@ end
             solve!(dual_cache).u, matrix \ updated_rhs; rtol = sqrt(eps(Float64))
         )
     end
+
+    A_complex = reshape(ComplexF64[2 + im], 1, 1)
+    b_real = [1.0]
+    expected_complex = ComplexF64[(2 - im) / 5]
+    sol_complex = solve(LinearProblem(A_complex, b_real), alg)
+    @test eltype(sol_complex.u) === ComplexF64
+    @test sol_complex.u ≈ expected_complex
+    cache_complex = init(LinearProblem(A_complex, b_real; u0 = [0.0]), alg)
+    sol_complex_cached = solve!(cache_complex)
+    @test sol_complex_cached.u === cache_complex.u
+    @test eltype(sol_complex_cached.u) === ComplexF64
+    @test sol_complex_cached.u ≈ expected_complex
+
+    A_f64 = reshape([3.0], 1, 1)
+    b_f32 = Float32[1.0]
+    sol_f64 = solve(LinearProblem(A_f64, b_f32), alg)
+    @test eltype(sol_f64.u) === Float64
+    @test abs(A_f64[1, 1] * sol_f64.u[1] - 1.0) < 1.0e-15
+    cache_f64 = init(LinearProblem(A_f64, b_f32; u0 = Float32[0.0]), alg)
+    sol_f64_cached = solve!(cache_f64)
+    @test sol_f64_cached.u === cache_f64.u
+    @test eltype(sol_f64_cached.u) === Float64
+    @test abs(A_f64[1, 1] * sol_f64_cached.u[1] - 1.0) < 1.0e-15
+
+    prob_static = LinearProblem(A, b; u0 = SVector(0.0, 0.0))
+    @test A * solve(prob_static, alg).u ≈ b
+    cache_static = init(prob_static, alg)
+    sol_static = solve!(cache_static)
+    @test sol_static.u === cache_static.u
+    @test A * sol_static.u ≈ b
+
+    A_diag = [2.0 0.0; 0.0 4.0]
+    b_orig = [2.0, 8.0]
+    expected_diag = A_diag \ b_orig
+
+    b_alias = copy(b_orig)
+    c_alias = init(LinearProblem(A_diag, b_alias; u0 = b_alias), alg)
+    s1 = solve!(c_alias)
+    s2 = solve!(c_alias)
+    @test b_alias == b_orig
+    @test s1.u ≈ expected_diag
+    @test s2.u ≈ expected_diag
+    @test s1.u === c_alias.u
+
+    storage = [2.0, 8.0, 0.0]
+    c_view = init(LinearProblem(A_diag, view(storage, 1:2); u0 = view(storage, 2:3)), alg)
+    s1 = solve!(c_view)
+    s2 = solve!(c_view)
+    @test storage[1:2] == b_orig
+    @test s1.u ≈ expected_diag
+    @test s2.u ≈ expected_diag
+    @test s1.u === c_view.u
+
+    c_warm = init(LinearProblem(A_diag, copy(b_orig)), alg)
+    solve!(c_warm)
+    rhs_warm = copy(c_warm.u)
+    expected_warm = A_diag \ rhs_warm
+    c_warm.b = c_warm.u
+    s1 = solve!(c_warm)
+    s2 = solve!(c_warm)
+    @test c_warm.b == rhs_warm
+    @test s1.u ≈ expected_warm
+    @test s2.u ≈ expected_warm
+    @test s1.u === c_warm.u
+
+    storage_warm = [2.0, 8.0, 0.0, 0.0]
+    c_vw = init(
+        LinearProblem(A_diag, view(storage_warm, 1:2); u0 = view(storage_warm, 3:4)), alg
+    )
+    solve!(c_vw)
+    c_vw.b = view(storage_warm, 2:3)
+    rhs_vw = copy(c_vw.b)
+    expected_vw = A_diag \ rhs_vw
+    s1 = solve!(c_vw)
+    s2 = solve!(c_vw)
+    @test c_vw.b == rhs_vw
+    @test s1.u ≈ expected_vw
+    @test s2.u ≈ expected_vw
+
+    buf_A = [2.0, 0.0, 0.0, 4.0]
+    A_orig_buf = copy(buf_A)
+    c_A = init(LinearProblem(reshape(buf_A, 2, 2), copy(b_orig); u0 = view(buf_A, 1:2)), alg)
+    s1 = solve!(c_A)
+    s2 = solve!(c_A)
+    @test buf_A == A_orig_buf
+    @test s1.u ≈ expected_diag
+    @test s2.u ≈ expected_diag
+    @test s1.u === c_A.u
+
+    c_A1 = init(LinearProblem(reshape([2.0], 1, 1), [6.0]), alg)
+    solve!(c_A1)
+    A1_val = copy(c_A1.u)
+    expected_A1 = [6.0 / A1_val[1]]
+    c_A1.A = reshape(c_A1.u, 1, 1)
+    s1 = solve!(c_A1)
+    s2 = solve!(c_A1)
+    @test c_A1.A == reshape(A1_val, 1, 1)
+    @test s1.u ≈ expected_A1
+    @test s2.u ≈ expected_A1
+    @test s1.u === c_A1.u
 end
 
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])

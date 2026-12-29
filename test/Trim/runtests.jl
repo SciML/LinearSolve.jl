@@ -33,16 +33,14 @@ end
     Run a Cmd object, returning the stdout & stderr contents plus the exit code
     """
     function _execute(cmd::Cmd)
-        out = Pipe()
-        err = Pipe()
+        # `IOBuffer`s are drained while the process runs; a full `Pipe` would deadlock it.
+        out = IOBuffer()
+        err = IOBuffer()
         process = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
-        close(out.in)
-        close(err.in)
-        out = (
-            stdout = String(read(out)), stderr = String(read(err)),
+        return (
+            stdout = String(take!(out)), stderr = String(take!(err)),
             exitcode = process.exitcode,
         )
-        return out
     end
 
     JULIAC = normpath(
@@ -60,14 +58,18 @@ end
     using LinearSolve
     # Build list of tests to run, conditionally including MKL
     test_files = [
-        ("main_lu.jl", true),
-        ("main_rf.jl", true),
+        ("main_lu.jl", "unsafe-warn", true),
+        ("main_rf.jl", "unsafe-warn", true),
     ]
     if LinearSolve.usemkl
-        push!(test_files, ("main_mkl.jl", true))
+        push!(test_files, ("main_mkl.jl", "unsafe-warn", true))
+    end
+    # On Julia 1.13, `using LinearSolve` alone fails `--trim=safe` inside `Base.errormonitor`.
+    if v"1.12-" <= VERSION < v"1.13-"
+        push!(test_files, ("main_residual_safety.jl", "safe", true))
     end
 
-    for (mainfile, expectedtopass) in test_files
+    for (mainfile, trim, expectedtopass) in test_files
         binpath = tempname()
         # JuliaC requires `--output-exe` to be a bare name, so run from the
         # output directory and pass absolute paths for project and entry file.
@@ -85,7 +87,7 @@ end
         cp(joinpath(active_env, "Project.toml"), joinpath(project_dir, "Project.toml"))
         manifest = joinpath(active_env, "Manifest.toml")
         isfile(manifest) && cp(manifest, joinpath(project_dir, "Manifest.toml"))
-        cmd = `$(Base.julia_cmd()) --project=$(project_dir) --depwarn=error $(JULIAC_CMD) --experimental --trim=unsafe-warn --output-exe $(basename(binpath)) $(joinpath(@__DIR__, mainfile))`
+        cmd = `$(Base.julia_cmd()) --project=$(project_dir) --depwarn=error $(JULIAC_CMD) --experimental --trim=$(trim) --output-exe $(basename(binpath)) $(joinpath(@__DIR__, mainfile))`
 
         # since we are calling Julia from Julia, we first need to clean some
         # environment variables

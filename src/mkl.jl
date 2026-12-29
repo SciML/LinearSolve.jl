@@ -25,7 +25,7 @@ dense BLAS-eltype matrices.
     least version 2022.2. Otherwise `solve!` with this algorithm errors that the MKL binary
     is missing.
 """
-struct MKLLUFactorization <: AbstractFactorization
+struct MKLLUFactorization <: AbstractDenseFactorization
     residualsafety::Bool
 end
 
@@ -291,7 +291,7 @@ _get_residualsafety(alg::MKLLUFactorization) = alg.residualsafety
 default_alias_A(::MKLLUFactorization, ::Any, ::Any) = false
 default_alias_b(::MKLLUFactorization, ::Any, ::Any) = false
 
-const PREALLOCATED_MKL_LU = begin
+const PREALLOCATED_MKL_LU = let
     A = rand(0, 0)
     luinst = ArrayInterface.lu_instance(A), Ref{BlasInt}()
 end
@@ -391,8 +391,10 @@ function SciMLBase.solve!(
 
         if !LinearAlgebra.issuccess(fact[1])
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            singular = fact[1].info > 0 && _matrix_allfinite(fact[1].factors)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false
@@ -428,7 +430,7 @@ end
 default_alias_A(::MKL32MixedLUFactorization, ::Any, ::Any) = false
 default_alias_b(::MKL32MixedLUFactorization, ::Any, ::Any) = false
 
-const PREALLOCATED_MKL32_LU = begin
+const PREALLOCATED_MKL32_LU = let
     A = rand(Float32, 0, 0)
     luinst = ArrayInterface.lu_instance(A), Ref{BlasInt}()
 end
@@ -470,8 +472,10 @@ function SciMLBase.solve!(
 
         if !LinearAlgebra.issuccess(fact[1])
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            singular = fact[1].info > 0 && eltype(A) === T32 && _matrix_allfinite(A_32)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false

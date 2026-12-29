@@ -30,7 +30,7 @@ this method for all but the smallest dense BLAS-eltype matrices.
     On other platforms, or if the framework cannot be opened, `solve!` with this algorithm
     errors that the AppleAccelerate binary is missing.
 """
-struct AppleAccelerateLUFactorization <: AbstractFactorization
+struct AppleAccelerateLUFactorization <: AbstractDenseFactorization
     residualsafety::Bool
 end
 
@@ -306,8 +306,22 @@ end
         cacheval::AppleAccelerateLUCache, u, b, ::AppleAccelerateLUFactorization
     )
     copyto!(u, b)
+    return _aa_lu_solve!(cacheval, u)
+end
+
+# Measured on Apple silicon: the naive sweep beats Accelerate `getrs` for single
+# vectors from n = 100 at every BLAS eltype, with and without vecLib threading.
+const _AA_NAIVE_SOLVE_MIN = 100
+
+_aa_lu_solve!(cacheval::AppleAccelerateLUCache, u) =
     aa_getrs!('N', cacheval.factors, cacheval.ipiv, u, cacheval.info)
-    return u
+
+function _aa_lu_solve!(
+        cacheval::AppleAccelerateLUCache{<:StridedMatrix{T}}, u::StridedVector{T}
+    ) where {T <: BLASELTYPES}
+    length(u) < _AA_NAIVE_SOLVE_MIN &&
+        return aa_getrs!('N', cacheval.factors, cacheval.ipiv, u, cacheval.info)
+    return _naive_lu_ldiv!(cacheval.factors, cacheval.ipiv, u)
 end
 
 function LinearSolve.init_cacheval(
@@ -395,8 +409,10 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            singular = info_value > 0 && _matrix_allfinite(A_work)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false
@@ -433,7 +449,7 @@ end
 default_alias_A(::AppleAccelerate32MixedLUFactorization, ::Any, ::Any) = false
 default_alias_b(::AppleAccelerate32MixedLUFactorization, ::Any, ::Any) = false
 
-const PREALLOCATED_APPLE32_LU = begin
+const PREALLOCATED_APPLE32_LU = let
     A = rand(Float32, 0, 0)
     luinst = ArrayInterface.lu_instance(A)
     LU(luinst.factors, similar(A, Cint, 0), luinst.info), Ref{Cint}()
@@ -476,8 +492,10 @@ function SciMLBase.solve!(
 
         if info_value != 0
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
+            singular = info_value > 0 && eltype(A) === T32 && _matrix_allfinite(A_32)
+            retcode = singular ? ReturnCode.Singular : ReturnCode.Failure
             return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+                alg, cache.u, nothing, nothing; retcode
             )
         end
         cache.isfresh = false

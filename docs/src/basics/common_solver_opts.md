@@ -16,9 +16,10 @@ The following are the options these algorithms take, along with their defaults.
     `alias_A = true` also extends to caching interface refactorizations: after replacing
     the matrix via `cache.A = A2`, dense factorizations such as `LUFactorization` will
     factorize in place (`lu!(cache.A)`), overwriting `cache.A` with its factors instead
-    of making an O(n²) copy on every refactorization. Only opt in when you own the matrix
-    handed to the cache and refill it before each new solve, since its contents are
-    destroyed by the factorization.
+    of making an O(n²) copy on every refactorization. A `GenericFactorization` callable
+    can also receive the aliased matrix directly during initialization and refactorization.
+    If the algorithm overwrites the matrix, refill or replace it before asking the cache
+    to factorize it again.
   - `verbose`: Whether to print extra information. Defaults to `false`.
   - `assumptions`: Sets the assumptions of the operator in order to effect the default
     choice algorithm. See the [Operator Assumptions page for more details](@ref assumptions).

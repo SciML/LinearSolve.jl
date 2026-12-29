@@ -65,14 +65,12 @@ unanalyzable_mods = (
     LinearSolve.NonstructuralZeros, LinearSolve.WarmStart, LinearSolve.KLU,
 )
 
-# SciMLLogging names pulled in by the @verbosity_specifier macro expansion, plus
-# @set! reached by extensions via LinearSolve.@set! — both look stale to EI because
-# their only uses are through macro-generated / downstream-extension code.
+# SciMLLogging names pulled in by the @verbosity_specifier macro expansion look
+# stale to EI because their only uses are through macro-generated code.
 sciml_logging_macro_imports = (
     :AbstractVerbositySpecifier, :AbstractVerbosityPreset,
     :None, :Minimal, :Standard, :Detailed, :All,
 )
-extension_imports = (Symbol("@set!"),)
 
 # Algorithm types the BandedMatrices / FastAlmostBandedMatrices extensions reference
 # only from inside `for alg in (...) @eval ... end` loops. They must be imported for
@@ -140,8 +138,10 @@ linearsolve_internal_accesses = (
     :NONPERSISTENT_ZERO_FRACTION, :PERSISTENT_ZERO_FRACTION_THRESHOLD,
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
-    :__is_extension_loaded, :__nonstructural_zeros, :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :__is_extension_loaded, :__nonstructural_zeros, Symbol("_add_nonsquare_pullback!"),
+    :_adjoint_factorization_solve,
+    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve,
+    :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
     :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
     :_default_adjoint_uses_forward_factors,
@@ -149,8 +149,8 @@ linearsolve_internal_accesses = (
     :_custom_can_reuse_adjoint_factorization, Symbol("_direct_lu_factorize!"),
     Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv, :_gmres_blocksize,
     :_has_ldiv, :_init_cacheval,
-    :_isidentity_struct, Symbol("_ldiv!"), :_qr_fallback_adjoint_eval, :_select_eigenpairs,
-    Symbol("_solve_default!"), :_sym_givens, :_used_sparse_qr_fallback,
+    :_isidentity_struct, Symbol("_ldiv!"), :_original_A, :_qr_fallback_adjoint_eval, :_select_eigenpairs,
+    Symbol("_solve_default!"), :_snapshot_forward_solver, :_sym_givens, :_used_sparse_qr_fallback,
     :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
     :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
@@ -185,7 +185,7 @@ external_internal_accesses = (
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),
     :checknonsingular, :generic_lufact!, :lupivottype, :lutype, :get_config,
     :get_num_threads, :set_num_threads, :chkfinite, :chklapackerror, :chktrans,
-    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"),
+    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"), Symbol("potrf!"), Symbol("laic1!"),
     # SparseArrays (+ .SPQR)
     :AbstractSparseMatrixCSC, :CHOLMOD, :SPQR, :UMFPACK, :getcolptr, :QRSparse,
     # AMDGPU (+ .rocBLAS / .rocSOLVER)
@@ -240,7 +240,7 @@ run_qa(
         no_stale_explicit_imports = (;
             allow_unanalyzable = unanalyzable_mods,
             ignore = (
-                sciml_logging_macro_imports..., extension_imports...,
+                sciml_logging_macro_imports...,
                 eval_generated_imports...,
             ),
         ),

@@ -49,6 +49,21 @@ end
         cache.A = A2
         @test A2 * solve!(cache) ≈ b1
     end
+
+    @testset "Warm solve! allocates zero bytes" begin
+        b_copy = copy(b1)
+        prob = LinearProblem(copy(A1), b_copy)
+        cache = SciMLBase.init(prob, ParUFactorization())
+        solve!(cache)
+        solve!(cache)
+        @test (@allocated solve!(cache)) == 0
+        @test b_copy == b1
+
+        cache.b = b2
+        y2 = solve!(cache)
+        @test A1 * y2 ≈ b2
+        @test (@allocated solve!(cache)) == 0
+    end
 end
 
 # ParU allocates through SuiteSparse, from its OpenMP threads as well as the calling thread.

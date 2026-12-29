@@ -3,7 +3,7 @@ using SciMLOperators: SciMLOperators, MatrixOperator, FunctionOperator, WOperato
     cache_operator
 using RecursiveFactorization, Sparspak, FastLapackInterface
 using IterativeSolvers, KrylovKit, MKL_jll
-using IntervalArithmetic: bounds, emptyinterval, interval
+using IntervalArithmetic: bounds, emptyinterval, interval, nai
 using Test
 import CliqueTrees, Random
 
@@ -432,6 +432,16 @@ end
         end
         sol = solve(LinearProblem(A, [emptyinterval(Float64)]), alg)
         @test sol.retcode == ReturnCode.Failure
+    end
+
+    @testset "Sparspak complex interval output validation" begin
+        ext = Base.get_extension(LinearSolve, :LinearSolveSparspakIntervalArithmeticExt)
+        valid = interval(1.0, Inf)
+        @test ext.is_valid(complex(valid, interval(2.0)))
+        for invalid in (nai(), emptyinterval(Float64))
+            @test !ext.is_valid(complex(valid, invalid))
+            @test !ext.is_valid(complex(invalid, valid))
+        end
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin

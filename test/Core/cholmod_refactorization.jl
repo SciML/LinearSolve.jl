@@ -190,6 +190,16 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
         @test pattern(copied) !== previous
         cache.isfresh = false
         @test solve!(cache).u ≈ Matrix(A1) \ b
+
+        # A null `live` pointer, which is what `Serialization` reads back beside a
+        # factor without CHOLMOD memory, stops that factor from being refactorized.
+        p = pattern(cache)
+        dead = typeof(p)(p.uplo, p.size, p.colptr, p.rowval, C_NULL)
+        cache.cacheval = (cache.cacheval[1], dead)
+        cache.A = A2
+        @test solve!(cache).u ≈ Matrix(A2) \ b
+        @test pattern(cache) !== dead
+        @test pattern(cache).live != C_NULL
     end
 end
 

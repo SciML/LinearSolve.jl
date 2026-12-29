@@ -178,6 +178,8 @@ external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
     :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    # Documented in the `deepcopy` docstring as the method to specialize, but not `public`.
+    :deepcopy_internal,
     # Base.Broadcast
     :broadcasted, :instantiate,
     # LinearAlgebra (+ .BLAS / .LAPACK)

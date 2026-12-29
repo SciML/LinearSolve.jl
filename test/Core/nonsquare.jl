@@ -3,6 +3,7 @@ using SparseArrays, LinearAlgebra
 using Krylov
 using Random
 
+Random.seed!(1234)
 m, n = 13, 3
 
 A = rand(m, n)
@@ -321,6 +322,7 @@ end
 
 
 @testset "LS family preconditioning" begin
+    Random.seed!(1234)
     m, n = 30, 10
     A = randn(m, n)
     b = randn(m)
@@ -412,6 +414,15 @@ end
         @test allocs_solve(cache) == 0
     end
 
+    # LAPACK's positive-pivot test misses NaN, so a NaN in `A` must still be reported.
+    for T in (Float64, ComplexF64)
+        An = T.(A)
+        An[2, 2] = NaN
+        @test solve(
+            LinearProblem(An, T.(b)), NormalCholeskyFactorization(); verbose = false
+        ).retcode == ReturnCode.Failure
+    end
+
     A = rand(5, 5) + 5I
     b = rand(5)
     bc = copy(b)
@@ -423,5 +434,5 @@ end
     @test solve!(cache).u ≈ A \ bc
 
     cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
-    @test solve!(cache).retcode == ReturnCode.Failure
+    @test solve!(cache).retcode == ReturnCode.Singular
 end

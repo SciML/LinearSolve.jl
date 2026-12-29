@@ -8,6 +8,11 @@ using LinearSolve: PETScAlgorithm, LinearCache, LinearSolve,
     OperatorAssumptions, LinearVerbosity
 using SciMLBase: LinearSolution, build_linear_solution, ReturnCode, SciMLBase
 
+const _PETSC_V06 = pkgversion(PETSc) >= v"0.6"
+
+_petsc_isinitialized(petsclib) = _PETSC_V06 ? PETSc.isinitialized(petsclib) : PETSc.initialized(petsclib)
+_petsc_destroy!(x) = _PETSC_V06 ? PETSc.destroy!(x) : PETSc.destroy(x)
+
 # ── MPI communicator ──────────────────────────────────────────────────────────
 
 # MPI communicator resolution.
@@ -122,19 +127,24 @@ Destruction order matters because PETSc objects hold internal references:
 """
 function cleanup_petsc_cache!(pcache::PETScCache)
     if pcache.petsclib === nothing ||
-            (pcache.initialized && !PETSc.initialized(pcache.petsclib))
+            (pcache.initialized && !_petsc_isinitialized(pcache.petsclib))
         _nullify_all!(pcache)
         return
     end
     try
-        pcache.ksp !== nothing && PETSc.destroy(pcache.ksp)
-        pcache.nullspace_obj !== nothing &&
-            LibPETSc.MatNullSpaceDestroy(pcache.petsclib, pcache.nullspace_obj)
-        pcache.petsc_x !== nothing && PETSc.destroy(pcache.petsc_x)
-        pcache.petsc_b !== nothing && PETSc.destroy(pcache.petsc_b)
+        pcache.ksp !== nothing && _petsc_destroy!(pcache.ksp)
+        if pcache.nullspace_obj !== nothing
+            if _PETSC_V06
+                PETSc.destroy!(pcache.nullspace_obj)
+            else
+                LibPETSc.MatNullSpaceDestroy(pcache.petsclib, pcache.nullspace_obj)
+            end
+        end
+        pcache.petsc_x !== nothing && _petsc_destroy!(pcache.petsc_x)
+        pcache.petsc_b !== nothing && _petsc_destroy!(pcache.petsc_b)
         pcache.petsc_P !== nothing && pcache.petsc_P !== pcache.petsc_A &&
-            PETSc.destroy(pcache.petsc_P)
-        pcache.petsc_A !== nothing && PETSc.destroy(pcache.petsc_A)
+            _petsc_destroy!(pcache.petsc_P)
+        pcache.petsc_A !== nothing && _petsc_destroy!(pcache.petsc_A)
     catch
         # Swallow errors — cleanup may be called from a GC finalizer where
         # throwing is unsafe.
@@ -206,6 +216,14 @@ function to_petsc_mat(petsclib, A::SparseMatrixCSR{Bi}, pcache = nothing) where 
     canonical = _to_petsc_canonical(A, PetscInt, PetscScalar)
     m, n = size(canonical)
 
+    if _PETSC_V06
+        return PETSc.PetscMat(
+            petsclib, MPI.COMM_SELF,
+            getrowptr(canonical), getcolval(canonical), canonical.nzval;
+            ncols = n
+        )
+    end
+
     mat = LibPETSc.MatCreateSeqAIJWithArrays(
         petsclib, MPI.COMM_SELF,
         PetscInt(m), PetscInt(n),
@@ -263,7 +281,9 @@ function to_petsc_mat(petsclib, A, pcache = nothing)
     if A isa SparseMatrixCSC
         pcache !== nothing && pcache.comm != MPI.COMM_SELF &&
             return _to_petsc_mat_mpi_csc(petsclib, A, pcache)
-        return PETSc.MatSeqAIJWithArrays(petsclib, MPI.COMM_SELF, A)
+        return _PETSC_V06 ?
+            PETSc.PetscMat(petsclib, MPI.COMM_SELF, A; with_arrays = true) :
+            PETSc.MatSeqAIJWithArrays(petsclib, MPI.COMM_SELF, A)
     end
 
     if pcache !== nothing && pcache.comm != MPI.COMM_SELF
@@ -273,6 +293,12 @@ function to_petsc_mat(petsclib, A, pcache = nothing)
         )
     end
 
+    if _PETSC_V06
+        PetscScalar = PETSc.scalartype(petsclib)
+        # Copy so PETSc's MatCreateSeqDense (which borrows buffer memory) never mutates A.
+        buf = A isa Matrix{PetscScalar} ? copy(A) : Matrix{PetscScalar}(A)
+        return PETSc.PetscMat(petsclib, buf)
+    end
     return PETSc.MatSeqDense(petsclib, A)
 end
 
@@ -289,9 +315,9 @@ function _to_petsc_mat_mpi_csc(petsclib, A::SparseMatrixCSC, pcache)
         petsclib, comm,
         PetscInt(-1), PetscInt(-1),
         PetscInt(m), PetscInt(n),
-        0,
+        PetscInt(0),
         C_NULL,
-        0,
+        PetscInt(0),
         C_NULL
     )
     LibPETSc.MatSetOption(
@@ -530,8 +556,8 @@ end
 function ensure_vecs!(pcache, petsclib, comm, b)
     n = length(b)
     if pcache.vec_n != n || pcache.petsc_x === nothing || pcache.petsc_b === nothing
-        pcache.petsc_x !== nothing && PETSc.destroy(pcache.petsc_x)
-        pcache.petsc_b !== nothing && PETSc.destroy(pcache.petsc_b)
+        pcache.petsc_x !== nothing && _petsc_destroy!(pcache.petsc_x)
+        pcache.petsc_b !== nothing && _petsc_destroy!(pcache.petsc_b)
         if comm == MPI.COMM_SELF
             pcache.petsc_x = create_seq_vec(petsclib, n)
             pcache.petsc_b = create_seq_vec(petsclib, n)
@@ -606,7 +632,7 @@ function gather_petsc_vec_to_all!(u::AbstractVector, petsclib, petsc_x)
         copyfrom_local_petsc_vec!(u, petsclib, gathered_x)
     finally
         LibPETSc.VecScatterDestroy(petsclib, scatter)
-        PETSc.destroy(gathered_x)
+        _petsc_destroy!(gathered_x)
     end
     return nothing
 end
@@ -652,23 +678,31 @@ end
 #               PETSc copies the vectors on creation, so the temporary wrappers
 #               can be destroyed immediately after MatNullSpaceCreate returns.
 function build_nullspace(petsclib, alg::PETScAlgorithm)
-    alg.nullspace === :none     && return nothing
-    alg.nullspace === :constant && return LibPETSc.MatNullSpaceCreate(
-        petsclib, MPI.COMM_SELF, LibPETSc.PetscBool(true), 0, LibPETSc.CVec[]
-    )
+    alg.nullspace === :none && return nothing
+    if alg.nullspace === :constant
+        return _PETSC_V06 ?
+            PETSc.mat_nullspace_create(petsclib, MPI.COMM_SELF; has_const = true) :
+            LibPETSc.MatNullSpaceCreate(
+                petsclib, MPI.COMM_SELF, LibPETSc.PetscBool(true), 0, LibPETSc.CVec[]
+            )
+    end
     # :custom
-    PScalar = petsclib.PetscScalar
-    petsc_vecs = LibPETSc.PetscVec[
+    PScalar = PETSc.scalartype(petsclib)
+    petsc_vecs = [
         create_seq_vec(petsclib, eltype(v) == PScalar ? v : PScalar.(v))
             for v in alg.nullspace_vecs
     ]
-    # PETSc.jl >= 0.4.10 takes the raw Vec handles (Vector{CVec}); passing the
-    # PetscVec wrappers would hand PETSc pointers to the Julia wrapper objects.
-    ns = LibPETSc.MatNullSpaceCreate(
-        petsclib, MPI.COMM_SELF, LibPETSc.PetscBool(false),
-        length(petsc_vecs), LibPETSc.CVec[v.ptr for v in petsc_vecs]
-    )
-    foreach(PETSc.destroy, petsc_vecs)
+    ns = if _PETSC_V06
+        PETSc.mat_nullspace_create(petsclib, MPI.COMM_SELF, petsc_vecs)
+    else
+        # PETSc.jl >= 0.4.10 takes the raw Vec handles (Vector{CVec}); passing the
+        # PetscVec wrappers would hand PETSc pointers to the Julia wrapper objects.
+        LibPETSc.MatNullSpaceCreate(
+            petsclib, MPI.COMM_SELF, LibPETSc.PetscBool(false),
+            length(petsc_vecs), LibPETSc.CVec[v.ptr for v in petsc_vecs]
+        )
+    end
+    foreach(_petsc_destroy!, petsc_vecs)
     return ns
 end
 
@@ -713,15 +747,29 @@ function build_ksp!(pcache, petsclib, cache, alg)
         to_petsc_mat(petsclib, alg.prec_matrix, nothing)
     end
 
-    pcache.ksp = PETSc.KSP(
-        pcache.petsc_A, pcache.petsc_P;
-        ksp_type = string(alg.solver_type),
-        pc_type = string(alg.pc_type),
-        ksp_rtol = cache.reltol,
-        ksp_atol = cache.abstol,
-        ksp_max_it = cache.maxiters,
-        alg.ksp_options...
-    )
+    pcache.ksp = if _PETSC_V06
+        # Apply options immediately because run_ksp! calls LibPETSc.KSPSolve directly.
+        PETSc.KSP(
+            pcache.petsc_A, pcache.petsc_P;
+            options_at = :construction,
+            ksp_type = string(alg.solver_type),
+            pc_type = string(alg.pc_type),
+            ksp_rtol = cache.reltol,
+            ksp_atol = cache.abstol,
+            ksp_max_it = cache.maxiters,
+            alg.ksp_options...
+        )
+    else
+        PETSc.KSP(
+            pcache.petsc_A, pcache.petsc_P;
+            ksp_type = string(alg.solver_type),
+            pc_type = string(alg.pc_type),
+            ksp_rtol = cache.reltol,
+            ksp_atol = cache.abstol,
+            ksp_max_it = cache.maxiters,
+            alg.ksp_options...
+        )
+    end
 
     alg.initial_guess_nonzero &&
         LibPETSc.KSPSetInitialGuessNonzero(petsclib, pcache.ksp, LibPETSc.PetscBool(true))
@@ -763,7 +811,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::PETScAlgorithm; kwargs...)
     comm = get_comm(alg, cache.A)
 
     petsclib = pcache.petsclib === nothing ? get_petsclib(eltype(cache.A)) : pcache.petsclib
-    PETSc.initialized(petsclib) || PETSc.initialize(petsclib)
+    _petsc_isinitialized(petsclib) || PETSc.initialize(petsclib)
     pcache.petsclib = petsclib
     pcache.comm = comm
     pcache.initialized = true

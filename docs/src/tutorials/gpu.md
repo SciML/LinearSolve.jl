@@ -139,6 +139,23 @@ sol = LS.solve(prob, LS.LUFactorization())
     
     For now, CUDSS only supports CuSparseMatrixCSR type matrices.
 
+A saddle-point or DAE Jacobian can have a mostly zero diagonal when the equations
+and unknowns are ordered differently. On a single CSR system, `LUFactorization` and
+the default cuDSS solver count missing or zero diagonal entries on the GPU. They
+enable matching during analysis when more than 10% of the diagonal is zero or missing.
+
+Replacing values in the same CSR pattern can make an earlier analysis produce
+an inaccurate solution even when all entries of the solution are finite. The solver
+checks the residual against `abstol + reltol * norm(b)` on each solve. This costs a
+sparse matrix-vector product and norm reductions. If the solution is nonfinite or
+the residual check fails, the solver retries once with a fresh matched analysis
+of the current matrix. It keeps the new factors for subsequent right-hand sides.
+
+Check `sol.retcode` before using `sol.u`. A second nonfinite solution gives
+`ReturnCode.Failure`, and a failed residual check gives
+`ReturnCode.APosterioriSafetyFailure`. Uniform batches retain their usual cuDSS
+analysis and do not use the single-system retry.
+
 For high-performance sparse LU factorization on GPUs, you can also use CUSOLVERRF.jl:
 
 ```julia

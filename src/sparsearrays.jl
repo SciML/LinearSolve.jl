@@ -1323,6 +1323,9 @@ end
             # Refactorize a copy: `F` may be shared with a `deepcopy` of the cache.
             G = LinearAlgebra.cholesky!(copy(F), H; check = false)
             LinearAlgebra.issuccess(G) && return (G, pattern, objectid(G))
+            # The `ldlt!` fallback of the fresh path, without repeating the Cholesky.
+            LinearAlgebra.ldlt!(G, H; check = false)
+            return (G, CHOLMODPattern{Ti}(), objectid(G))
         end
         G, is_cholesky = LinearSolve.cholmod_fresh_factorize(A)
         # An `ldlt!` factor (successful or not) is always redone from scratch.

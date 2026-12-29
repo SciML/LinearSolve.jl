@@ -620,9 +620,9 @@ function _blocked_lu_schur_micro!(
 end
 
 # The microkernel addresses A through a raw pointer, so it needs the
-# `StridedArray` pointer/stride contract and a unit row stride. Compilers
-# without `llvmcall` support (e.g. to WebAssembly) can redefine this to return
-# `false` and take the packed kernel, which computes the same update.
+# `StridedArray` pointer/stride contract and a unit row stride. A compiler-local
+# method overlay can return `false` to select the packed kernel on targets
+# without `llvmcall`.
 @inline _blocked_lu_use_microkernel(A::StridedMatrix) = stride(A, 1) == 1
 
 @inline function _blocked_lu_schur_wide!(

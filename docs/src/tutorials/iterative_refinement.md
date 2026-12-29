@@ -53,7 +53,9 @@ and ends refinement.
 Like the other LU factorizations, the solve does not check whether refinement reached
 working precision. To check the result, pass `residualsafety = true`, as for the other LU
 factorizations: the solve then returns `ReturnCode.APosterioriSafetyFailure` when
-`‖A*x - b‖` exceeds `abstol + reltol*‖b‖`.
+`‖A*x - b‖` exceeds `abstol + reltol*‖b‖`. Only a solve that computes a fresh
+factorization checks the residual; a solve that reuses the factorization for a new `b`
+skips the check.
 
 ## The `IterativeRefinement` wrapper
 

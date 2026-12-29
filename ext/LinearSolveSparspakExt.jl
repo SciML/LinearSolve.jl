@@ -87,7 +87,9 @@ function SciMLBase.solve!(
     end
     y = ldiv!(cache.u, LinearSolve.@get_cacheval(cache, :SparspakFactorization), cache.b)
     # Sparspak can produce nonfinite output without reporting a factorization error.
-    retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
+    # Generic scalars such as unbounded intervals need not have a Boolean finiteness test.
+    check_finite = eltype(y) <: Union{AbstractFloat, Complex{<:AbstractFloat}}
+    retcode = check_finite && !all(isfinite, y) ? ReturnCode.Failure : ReturnCode.Success
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 

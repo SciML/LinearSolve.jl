@@ -168,6 +168,7 @@ GPUArraysCore = "0.2"
 HSL = "0.5"
 HYPRE = "1.7"
 InteractiveUtils = "1.10"
+IntervalArithmetic = "1"
 IterativeSolvers = "0.9.4"
 JacobiDavidson = "0.1"
 JLArrays = "0.2, 0.3, 0.5"
@@ -239,6 +240,7 @@ FiniteDiff = "6a86dc24-6348-571c-b903-95158fe2bd41"
 FixedSizeArrays = "3821ddf9-e5b5-40d5-8e25-6813ab96b5e2"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 InteractiveUtils = "b77e0a4c-d291-57a0-90e8-8db25a27a240"
+IntervalArithmetic = "d1acc4aa-44c8-5952-acd4-ba5d80a2a253"
 IterativeSolvers = "42fd0dbc-a981-5370-80f2-aaf504508153"
 JacobiDavidson = "11c68b98-9c9b-11e8-267b-bbb95576cead"
 KrylovKit = "0b1a1467-8014-51b9-945f-bf0ae24f4b77"
@@ -261,4 +263,4 @@ Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 blis_jll = "6136c539-28a5-5bf0-87cc-b183200dce32"
 
 [targets]
-test = ["AlgebraicMultigrid", "Arpack", "ArnoldiMethod", "BandedMatrices", "BlockDiagonals", "CliqueTrees", "ConjugateGradients", "ComponentArrays", "FastAlmostBandedMatrices", "FastLapackInterface", "FiniteDiff", "FixedSizeArrays", "ForwardDiff", "InteractiveUtils", "IterativeSolvers", "JLArrays", "JacobiDavidson", "KrylovKit", "LAPACK_jll", "MultiFloats", "OffsetArrays", "Pkg", "PureUMFPACK", "Random", "RecursiveFactorization", "STRUMPACK_jll", "SafeTestsets", "SciMLTesting", "SparseArrays", "Sparspak", "SpecializingFactorizations", "StableRNGs", "Test", "Zygote", "blis_jll"]
+test = ["AlgebraicMultigrid", "Arpack", "ArnoldiMethod", "BandedMatrices", "BlockDiagonals", "CliqueTrees", "ConjugateGradients", "ComponentArrays", "FastAlmostBandedMatrices", "FastLapackInterface", "FiniteDiff", "FixedSizeArrays", "ForwardDiff", "InteractiveUtils", "IntervalArithmetic", "IterativeSolvers", "JLArrays", "JacobiDavidson", "KrylovKit", "LAPACK_jll", "MultiFloats", "OffsetArrays", "Pkg", "PureUMFPACK", "Random", "RecursiveFactorization", "STRUMPACK_jll", "SafeTestsets", "SciMLTesting", "SparseArrays", "Sparspak", "SpecializingFactorizations", "StableRNGs", "Test", "Zygote", "blis_jll"]

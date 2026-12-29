@@ -204,6 +204,40 @@ end
         @test_throws ArgumentError KLU.KLUFactorization(sparse(A / 1)).lnz
     end
 
+    @testset "KLU solve into a padded view" begin
+        KLU = LinearSolve.KLU
+        for T in (Float64, ComplexF64)
+            M = rand(T, 6, 6) + 6I
+            K = KLU.klu(sparse(M))
+            B0 = rand(T, 8, 3)
+            for (F, R) in ((K, M), (transpose(K), transpose(M)), (adjoint(K), M'))
+                B = copy(B0)
+                ldiv!(F, view(B, 1:6, :))
+                @test B[1:6, :] ≈ R \ B0[1:6, :]
+                @test B[7:8, :] == B0[7:8, :]
+
+                for cols in (2:-1:2, 3:-1:1, 3:-2:1), check in (true, false)
+                    B = copy(B0)
+                    KLU.solve!(F, view(B, 1:6, cols); check)
+                    @test B[1:6, cols] ≈ R \ B0[1:6, cols]
+                    @test B[7:8, :] == B0[7:8, :]
+                    rest = setdiff(1:3, cols)
+                    @test B[:, rest] == B0[:, rest]
+                end
+            end
+        end
+
+        M = rand(6, 6) + 6I
+        rhs = rand(6, 3)
+        store = fill(4.0, 8, 3)
+        sol = solve(
+            LinearProblem(sparse(M), rhs; u0 = view(store, 1:6, :)), KLUFactorization()
+        )
+        @test SciMLBase.successful_retcode(sol)
+        @test store[1:6, :] ≈ M \ rhs
+        @test all(==(4.0), store[7:8, :])
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

@@ -799,17 +799,17 @@ This function overwrites `B` with the solution `X`, for a new solution vector `X
 """
 solve!
 
-# libklu's leading dimension is the column stride of `B`, which exceeds `size(B, 1)`
-# when `B` is a view of the leading rows of a larger matrix.
-function _leading_dim(::Type{Ti}, B::StridedVecOrMat) where {Ti}
-    stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
-    size(B, 2) > 1 || return size(B, 1)
-    ldim = stride(B, 2)
-    ldim >= size(B, 1) || throw(ArgumentError("B must have a positive column stride"))
-    # libklu computes `4 * ldim` in the index type to step over its chunks of four columns
-    ldim <= typemax(Ti) ÷ 4 ||
-        throw(ArgumentError("the column stride of B is too large for $Ti indices"))
-    return ldim
+# KLU needs a positive leading dimension `d` and computes `4d` in the index type.
+function _needs_column_solve(::Type{Ti}, B) where {Ti}
+    d = stride(B, 2)
+    return d < 0 || (size(B, 2) > 1 && d > typemax(Ti) ÷ 4)
+end
+
+function _solve_columns!(klu, B, check)
+    for b in eachcol(B)
+        solve!(klu, b; check)
+    end
+    return B
 end
 
 for Tv in KLUValueTypes, Ti in KLUIndexTypes
@@ -820,11 +820,12 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 klu::AbstractKLUFactorization{$Tv, $Ti},
                 B::StridedVecOrMat{$Tv}; check = true
             )
-            ldim = _leading_dim($Ti, B)
+            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            _needs_column_solve($Ti, B) && return _solve_columns!(klu, B, check)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $solve(
-                klu._symbolic, klu._numeric, ldim, size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, stride(B, 2), size(B, 2), B, klu.commonref
             )
             isok == 0 && check && kluerror(klu.common)
             return B
@@ -838,13 +839,13 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
     if Tv === :ComplexF64
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, ldim, size(B, 2), B, conj, klu.commonref
+                klu._symbolic, klu._numeric, stride(B, 2), size(B, 2), B, conj, klu.commonref
             )
         )
     else
         call = :(
             $tsolve(
-                klu._symbolic, klu._numeric, ldim, size(B, 2), B, klu.commonref
+                klu._symbolic, klu._numeric, stride(B, 2), size(B, 2), B, klu.commonref
             )
         )
     end
@@ -854,8 +855,9 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 check = true
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 1
+            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            _needs_column_solve($Ti, B) && return _solve_columns!(klu, B, check)
             klu = parent(klu)
-            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call
@@ -867,8 +869,9 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 check = true
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 0
+            stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
+            _needs_column_solve($Ti, B) && return _solve_columns!(klu, B, check)
             klu = parent(klu)
-            ldim = _leading_dim($Ti, B)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $call

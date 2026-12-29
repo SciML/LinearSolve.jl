@@ -844,6 +844,12 @@ get_dual_type(x) = nothing
 partial_vals(x::Dual{T, V, P}) where {T, V <: AbstractFloat, P} = ForwardDiff.partials(x)
 partial_vals(x::Dual{T, V, P}) where {T, V <: Dual, P} = ForwardDiff.partials(x)
 partial_vals(x::AbstractArray{<:Dual}) = map(ForwardDiff.partials, x)
+# `map` keeps the `Symmetric` wrapper on Julia 1.14, which rejects non-`Number` elements
+function partial_vals(x::Union{Symmetric{<:Dual}, Hermitian{<:Dual}})
+    D = eltype(x)
+    P = Partials{ForwardDiff.npartials(D), ForwardDiff.valtype(D)}
+    return map!(ForwardDiff.partials, similar(x, P, size(x)), x)
+end
 partial_vals(x) = nothing
 partial_vals!(out, x) = map!(partial_vals, out, x) # Update in-place
 # `map` over a sparse `Symmetric`/`Hermitian` visits all n^2 entries and stores every `Partials`

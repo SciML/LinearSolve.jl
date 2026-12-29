@@ -4,7 +4,7 @@ using Mooncake: Mooncake, @from_chainrules, MinimalCtx, ReverseMode, NoRData,
     @is_primitive, primal, zero_fcodual, CoDual, rdata, fdata
 using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearProblem,
     LinearCache, LinearSolveAdjoint,
-    OperatorAssumptions, defaultalg, solve
+    OperatorAssumptions, defaultalg
 using SciMLBase: SciMLBase
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
@@ -79,11 +79,20 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
+    # The route this solve took: a later solve on the same matrix can fall back to QR
+    # after this one used LU, and the pullback must still use this solve's LU.
+    fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
+        cache.cacheval.fell_back_to_qr && !cache.isfresh
+    # The matrix a dense QR fallback solved: a later solve overwrites the cache's backup of
+    # it, and `cache.A` can hold QR factors.
+    A_fwd = sensealg.linsolve === missing && fell_back &&
+        !LinearSolve._used_sparse_qr_fallback(cache.alg) ? copy(cache.cacheval.A_backup) : nothing
+    fwd = LinearSolve._snapshot_forward_solver(cache, fell_back)
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
-    cache.A = A_orig
-    cache.b = b_orig
+    setfield!(cache, :A, convert(typeof(cache.A), copy(A_orig)))
+    cache.b = copy(b_orig)
 
     function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
@@ -96,23 +105,17 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        if sensealg.linsolve === missing
-            # Same route as `solve!(cache; adjoint = true)`. `A_` is the copy preserved
-            # above when the factorization may have overwritten `cache.A`.
-            λ = LinearSolve._adjoint_solve(cache, ∂u, A_ === nothing ? cache.A : A_)
-        else
-            adj_Pl, adj_Pr = LinearSolve._adjoint_precs(
-                sensealg.linsolve, sensealg, cache.Pl, cache.Pr
-            )
-            invprob = LinearProblem(adjoint(A_), ∂u) # We cached `A`
-            λ = solve(
-                invprob, sensealg.linsolve; cache.abstol, cache.reltol, cache.verbose,
-                Pl = adj_Pl, Pr = adj_Pr
-            ).u
-        end
+        A_adj = A_ === nothing ? A_orig : A_
+        λ = LinearSolve._adjoint_solve(
+            cache, ∂u, A_adj; use_override = true, fell_back, A_fwd, fwd
+        )
 
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
+        ∂A = LinearSolve._add_nonsquare_pullback!(
+            ∂A, cache, A_orig, b_orig, u_fwd, λ, ∂u;
+            A_adj, use_override = true, fell_back, A_fwd, fwd
+        )
         ∂b = λ
 
         fdata(_cache.dx).fields.A .+= ∂A

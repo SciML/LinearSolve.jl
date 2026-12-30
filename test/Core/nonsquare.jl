@@ -2,7 +2,9 @@ using LinearSolve, Test
 using SparseArrays, LinearAlgebra
 using Krylov
 using Random
+using StaticArrays
 
+Random.seed!(1234)
 m, n = 13, 3
 
 A = rand(m, n)
@@ -321,6 +323,7 @@ end
 
 
 @testset "LS family preconditioning" begin
+    Random.seed!(1234)
     m, n = 30, 10
     A = randn(m, n)
     b = randn(m)
@@ -456,4 +459,19 @@ end
             @test solve!(cache).u ≈ T[2, -3, -8]
         end
     end
+end
+
+@testset "NormalCholeskyFactorization on complex non-strided A" begin
+    M = ComplexF64[i == j ? 4 + i : 0.1 * (i + 2j) + 0.3im * (i - j) for i in 1:5, j in 1:5]
+    b = ComplexF64.(1:5)
+    for A in (Tridiagonal(M), UpperTriangular(M), M', sparse(Tridiagonal(M)), SMatrix{5, 5}(M)),
+            pivot in (NoPivot(), RowMaximum())
+
+        sol = solve(LinearProblem(A, b), NormalCholeskyFactorization(; pivot))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+    end
+    # a static `b` takes the direct static solve instead of the cache
+    sol = solve(LinearProblem(SMatrix{5, 5}(M), SVector{5}(b)), NormalCholeskyFactorization())
+    @test sol.u ≈ M \ b
 end

@@ -280,9 +280,9 @@ and strong diagonal dominance (`|a_ii| > 1.02 * sum_{j != i} |a_ji|`) on at
 least half the columns, or an all-zero prototype),
 `DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
 GMRES (`gmres_restart = 30`, default `maxiters = 200`). Unconfigured direct
-`solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,
-`5e-6` for `Float32`) while explicit tolerances and `update_tolerances!` calls
-are honored directly. Updating `cache.A` refactors the preconditioner in place,
+`solve(prob)` calls tighten the relative tolerance automatically (`1e-12` for
+`Float64`, `5e-6` for `Float32`) and use no absolute tolerance, while explicit
+tolerances and `update_tolerances!` calls are honored directly. Updating `cache.A` refactors the preconditioner in place,
 updating `cache.b` alone never refactorizes, and any ILU(0) breakdown, GMRES
 non-convergence, non-finite entry, or residual-check failure falls back cleanly
 to `SupernodalLUFactorization` (and sparse QR if singular), logging at the

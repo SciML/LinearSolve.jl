@@ -847,7 +847,9 @@ function _adjoint_solve(
     elseif A_fwd !== nothing
         return _qr_fallback_adjoint_eval(cache, b, A_fwd)
     elseif fell_back !== nothing && _default_adjoint_uses_forward_factors(cache.alg)
-        return defaultalg_adjoint_eval(cache, b, fell_back)
+        u, retcode = _default_adjoint_solve_result(cache, b, fell_back)
+        _check_pullback_retcode(retcode)
+        return u
     end
     u, retcode = _adjoint_solve_result(cache, b, A; rhs_scale)
     if _default_adjoint_uses_forward_factors(cache.alg) || (A isa AbstractMatrix && !issquare(A))

@@ -498,6 +498,28 @@ end
         @test good * sol.u ≈ 3b
     end
 
+    @testset "Sparspak residual safety" begin
+        A = spdiagm(-1 => ones(3), 0 => fill(1.0e-30, 4), 1 => ones(3))
+        b = collect(1.0:4.0)
+        alg = SparspakFactorization(; residualsafety = true)
+        cache = init(LinearProblem(A, b), alg)
+        reference = Matrix(A) \ b
+        @test A * reference ≈ b
+        for scale in (1, 2)
+            cache.b = scale * b
+            sol = solve!(cache)
+            @test all(isfinite, sol.u)
+            @test sol.retcode === ReturnCode.APosterioriSafetyFailure
+        end
+
+        good = A + 2I
+        work = copy(b)
+        alias = LinearAliasSpecifier(; alias_b = true)
+        sol = solve(LinearProblem(good, work; u0 = work, alias), alg)
+        @test sol.retcode === ReturnCode.Success
+        @test good * sol.u ≈ b
+    end
+
     @testset "Sparspak interval solution return code" begin
         A = spdiagm(0 => [interval(2.0)])
         alg = SparspakFactorization()

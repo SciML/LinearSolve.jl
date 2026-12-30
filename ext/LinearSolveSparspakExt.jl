@@ -93,9 +93,15 @@ function SciMLBase.solve!(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
         )
     end
-    y = ldiv!(cache.u, fact, cache.b)
+    b = cache.b
+    b_original = alg.residualsafety && Base.mightalias(b, cache.u) ? copy(b) : b
+    y = ldiv!(cache.u, fact, b)
     # Sparspak can produce nonfinite output without reporting a factorization error.
     retcode = all(output_predicate(eltype(y)), y) ? ReturnCode.Success : ReturnCode.Failure
+    if alg.residualsafety && retcode === ReturnCode.Success
+        failed = LinearSolve._check_residual_safety(cache, alg, A, y; b = b_original)
+        failed === nothing || return failed
+    end
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 

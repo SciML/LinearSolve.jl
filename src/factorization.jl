@@ -2722,7 +2722,7 @@ end
 ## SparspakFactorization is here since it's MIT licensed, not GPL
 
 """
-    SparspakFactorization(; reuse_symbolic = true, throwerror = true)
+    SparspakFactorization(; reuse_symbolic = true, throwerror = true, residualsafety = false)
 
 A sparse LU factorization using the pure-Julia
 [Sparspak.jl](https://github.com/PetrKryslUCSD/Sparspak.jl) package (`sparspaklu`),
@@ -2756,6 +2756,10 @@ and `UMFPACKFactorization` are usually faster.
     changes between solves. Defaults to `true`.
   - `throwerror`: whether to throw an error at construction time if Sparspak.jl is not
     loaded. Defaults to `true`.
+  - `residualsafety`: check `norm(A*u - b) <= abstol + reltol * norm(b)` after
+    each successful solve. Return `ReturnCode.APosterioriSafetyFailure` if
+    the residual is nonfinite or exceeds the tolerance. Use this check with
+    element types that support real-valued residual norms. Defaults to `false`.
 
 !!! note
 
@@ -2764,13 +2768,16 @@ and `UMFPACKFactorization` are usually faster.
 """
 struct SparspakFactorization <: AbstractSparseFactorization
     reuse_symbolic::Bool
+    residualsafety::Bool
 
-    function SparspakFactorization(; reuse_symbolic = true, throwerror = true)
+    function SparspakFactorization(;
+            reuse_symbolic = true, throwerror = true, residualsafety::Bool = false
+        )
         ext = Base.get_extension(@__MODULE__, :LinearSolveSparspakExt)
         return if throwerror && ext === nothing
             error("SparspakFactorization requires that Sparspak is loaded, i.e. `using Sparspak`")
         else
-            new(reuse_symbolic)
+            new(reuse_symbolic, residualsafety)
         end
     end
 end

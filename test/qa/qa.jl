@@ -7,7 +7,7 @@ using SparseArrays
 using AlgebraicMultigrid, ArnoldiMethod, Arpack, BandedMatrices, BlockDiagonals
 using ConjugateGradients
 using ChainRulesCore, CliqueTrees, EnzymeCore, FastAlmostBandedMatrices
-using FastLapackInterface, ForwardDiff, IterativeSolvers, JacobiDavidson
+using FastLapackInterface, ForwardDiff, IntervalArithmetic, IterativeSolvers, JacobiDavidson
 using KernelAbstractions, KrylovKit, Mooncake, PureUMFPACK, RecursiveFactorization
 using Reactant
 using Sparspak, SpecializingFactorizations, TriangularSolve
@@ -47,7 +47,8 @@ loaded_extensions = (
     :LinearSolvePureUMFPACKExt,
     :LinearSolveReactantExt,
     :LinearSolveRecursiveFactorizationExt,
-    :LinearSolveSparspakExt, :LinearSolveSpecializingFactorizationsExt,
+    :LinearSolveSparspakExt, :LinearSolveSparspakIntervalArithmeticExt,
+    :LinearSolveSpecializingFactorizationsExt,
 )
 
 # ExplicitImports silently skips an extension that fails to load -- `get_extension`
@@ -92,12 +93,10 @@ eval_generated_imports = (
 #   EnzymeCore    - EnzymeRules, the submodule the rules are defined in
 #   ForwardDiff   - Dual / Partials, needed to dispatch on dual-number problems
 #   ArnoldiMethod - LM/LR/SR/LI/SI, its eigenvalue-target singletons
-#   Sparspak      - sparspaklu/sparspaklu!, the only entry points to its factorization
 backend_internal_imports = (
     Symbol("@from_chainrules"), Symbol("@is_primitive"), :CoDual, :MinimalCtx,
     :NoRData, :ReverseMode, :fdata, :primal, :rdata, :zero_fcodual,
     :EnzymeRules, :Dual, :Partials, :LI, :LM, :LR, :SI, :SR,
-    :sparspaklu, Symbol("sparspaklu!"),
 )
 
 # The names of UMFPACK's control-vector entries, plus the constructor for a

@@ -915,7 +915,8 @@ function __init(
     isfresh = true
     precsisfresh = false
 
-    sparse_reduction = if alg isa AbstractSparseFactorization
+    # Standalone Sparspak prepares and solves the original CSC operand.
+    sparse_reduction = if alg isa AbstractSparseFactorization && !(alg isa SparspakFactorization)
         init_sparse_reduction(A, assumptions)
     elseif _checks_lu_pattern(alg) && cudss_loaded(A)
         # lu_instance has already run analysis before the first solve.

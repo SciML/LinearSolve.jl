@@ -72,16 +72,28 @@ wrappers(::Type{<:Complex}) = (identity, A -> Hermitian(A, :U), A -> Hermitian(A
         end
     end
 
-    # `cholesky!` has no method for a complex `Symmetric`, which `cholesky` accepts when
-    # the values are real. Before Julia 1.12 such a matrix has no working cacheval at all.
+    # `cholesky!` has no method for a complex `Symmetric`, which some versions of
+    # `cholesky` accept when the values are real and others reject with an `ArgumentError`.
+    # Before Julia 1.12 such a matrix has no working cacheval at all.
     @static if VERSION >= v"1.12"
         @testset "CHOLMOD complex Symmetric: $T" for T in (ComplexF64, ComplexF32)
             A1 = SparseMatrixCSC{T, Int}(lap1(30) + I)
             A2 = SparseMatrixCSC{T, Int}(lap1(30) + 2I)
             b = rand(MersenneTwister(7), T, 30)
+            rejected = try
+                cholesky(Symmetric(A1); check = false)
+                false
+            catch err
+                err isa ArgumentError || rethrow()
+                true
+            end
 
             for uplo in (:U, :L), alg in (CHOLMODFactorization(), nothing)
                 cache = init(LinearProblem(Symmetric(A1, uplo), b), alg)
+                if rejected
+                    @test_throws ArgumentError solve!(cache)
+                    continue
+                end
                 for A in (A1, A2, A1)
                     cache.A = Symmetric(A, uplo)
                     sol = solve!(cache)

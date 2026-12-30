@@ -2,7 +2,7 @@ module LinearSolveBandedMatricesExt
 
 using ArrayInterface: ArrayInterface
 using BandedMatrices: BandedMatrices, BandedMatrix
-using LinearAlgebra: LinearAlgebra, ColumnNorm, NoPivot, Symmetric, lu, lu!, qr, qr!
+using LinearAlgebra: LinearAlgebra, ColumnNorm, NoPivot, Symmetric, lu, qr, qr!
 # The `@eval` loops below generate `init_cacheval` methods for every algorithm type,
 # which ExplicitImports cannot see, so they are all imported explicitly here.
 using LinearSolve: LinearSolve, LUFactorization, OperatorAssumptions, QRFactorization,
@@ -57,9 +57,10 @@ function do_factorization(alg::QRFactorization, A::BandedMatrix, b, u)
 end
 
 function do_factorization(alg::LUFactorization, A::BandedMatrix, b, u)
-    # BandedMatrices.jl requires Val-based pivot argument for lu!
-    _pivot = alg.pivot isa NoPivot ? Val(false) : Val(true)
-    return lu!(A, _pivot; check = false)
+    # Not `lu!`: pivoting fills `l` superdiagonals beyond the ones `A` stores, which
+    # `lu` allocates. `alg.pivot` is not forwarded, as in the `solve!` path: a pivot
+    # argument makes `lu` return a dense factorization.
+    return lu(A; check = false)
 end
 
 # For BandedMatrix

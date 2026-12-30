@@ -1196,7 +1196,7 @@ function SciMLBase.solve(
     elseif alg isa CholeskyFactorization
         u = cholesky(prob.A) \ prob.b
     elseif alg isa NormalCholeskyFactorization
-        u = cholesky(Symmetric(prob.A' * prob.A)) \ (prob.A' * prob.b)
+        u = cholesky(Hermitian(prob.A' * prob.A)) \ (prob.A' * prob.b)
     elseif alg isa SVDFactorization
         u = svd(prob.A) \ prob.b
     else

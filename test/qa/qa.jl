@@ -65,14 +65,12 @@ unanalyzable_mods = (
     LinearSolve.NonstructuralZeros, LinearSolve.WarmStart, LinearSolve.KLU,
 )
 
-# SciMLLogging names pulled in by the @verbosity_specifier macro expansion, plus
-# @set! reached by extensions via LinearSolve.@set! — both look stale to EI because
-# their only uses are through macro-generated / downstream-extension code.
+# SciMLLogging names pulled in by the @verbosity_specifier macro expansion look
+# stale to EI because their only uses are through macro-generated code.
 sciml_logging_macro_imports = (
     :AbstractVerbositySpecifier, :AbstractVerbosityPreset,
     :None, :Minimal, :Standard, :Detailed, :All,
 )
-extension_imports = (Symbol("@set!"),)
 
 # Algorithm types the BandedMatrices / FastAlmostBandedMatrices extensions reference
 # only from inside `for alg in (...) @eval ... end` loops. They must be imported for
@@ -242,7 +240,7 @@ run_qa(
         no_stale_explicit_imports = (;
             allow_unanalyzable = unanalyzable_mods,
             ignore = (
-                sciml_logging_macro_imports..., extension_imports...,
+                sciml_logging_macro_imports...,
                 eval_generated_imports...,
             ),
         ),

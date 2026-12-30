@@ -3,6 +3,7 @@ using ForwardDiff
 using Test
 using LinearAlgebra
 using Random
+using SciMLBase: SciMLBase
 using SparseArrays
 using BandedMatrices
 using ComponentArrays
@@ -32,6 +33,25 @@ function dual_isapprox(x, y; rtol)
         reduce(hcat, collect.(ForwardDiff.partials.(x))),
         reduce(hcat, collect.(ForwardDiff.partials.(y))); rtol
     )
+end
+
+@testset "Update tolerances on a split ForwardDiff cache" begin
+    function endpoint(p)
+        prob = LinearProblem(reshape([p], 1, 1), [one(p)])
+        cache = init(prob; abstol = oftype(p, 1.0e-8), reltol = oftype(p, 1.0e-6))
+        @test cache.reltol === 1.0e-6
+        LinearSolve.update_tolerances!(cache; reltol = oftype(p, 1.0e-9))
+        @test cache.reltol === 1.0e-9
+        @test cache.abstol === 1.0e-8
+        LinearSolve.update_tolerances!(cache; abstol = oftype(p, 1.0e-10))
+        @test cache.abstol === 1.0e-10
+        @test cache.reltol === 1.0e-9
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        return only(sol.u)
+    end
+    @test endpoint(2.0) ≈ 0.5
+    @test ForwardDiff.derivative(endpoint, 2.0) ≈ -0.25
 end
 
 @testset "ForwardDiff square-system initialization" begin

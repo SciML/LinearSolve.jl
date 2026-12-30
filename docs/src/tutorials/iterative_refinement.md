@@ -196,3 +196,30 @@ Float32 to refine from: it stalled at `cond(A) = 1e4`.
 
 A lower inner precision saves time only if the inner solver is much faster in it, which
 may not be the case for sparse direct solvers.
+
+### A new `b` of another size
+
+A cache can solve with a new matrix `b` of another size. Setting `cache.b` gives
+`cache.u` a new matrix, zeroed as the initial guess. A view given as `u0` is not
+replaced, and `solve!` throws a `DimensionMismatch`; give a view of the new size instead:
+
+```julia
+using LinearSolve, LinearAlgebra
+
+A = rand(100, 100) + 10I
+alg = IterativeRefinement(LUFactorization())
+
+cache = init(LinearProblem(A, rand(100, 2)), alg)
+solve!(cache)
+cache.b = rand(100, 3)  # `cache.u` becomes a new 100×3 matrix
+sol = solve!(cache)  # size (100, 3), residual about 4e-16
+@show size(sol.u) norm(A * sol.u - cache.b) / norm(cache.b)
+
+buf = zeros(100, 5)
+cache = init(LinearProblem(A, rand(100, 2); u0 = view(buf, :, 1:2)), alg)
+solve!(cache)
+cache.b = rand(100, 3)
+cache.u = view(buf, :, 1:3)  # a view of the new size
+sol = solve!(cache)  # size (100, 3), residual about 4e-16
+@show size(sol.u) norm(A * sol.u - cache.b) / norm(cache.b)
+```

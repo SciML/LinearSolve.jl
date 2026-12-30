@@ -2,6 +2,7 @@
 # loop with any inner solver. The update rules are internal, so they are qualified.
 
 using LinearSolve, SparseArrays, LinearAlgebra, Random, Test
+using OffsetArrays: OffsetArray
 
 @testset "IterativeRefinement basic instantiation" begin
     alg1 = IterativeRefinement(LUFactorization(); inner_precision = Float32)
@@ -689,23 +690,73 @@ end
 end
 
 @testset "A new b with another number of columns" begin
-    # Only `cache.b` is set, so the solution buffer must follow its columns
+    # Only `cache.b` is set, so the solution buffer must follow its columns. The first
+    # inner solve starts from zero with new columns and from the previous solution with
+    # the same columns.
     A = [2.1 0.8; -0.4 3.2]
     B(k) = reshape(Float64.(1:(2k)), 2, k)
-    inners = (LUFactorization(), LinearSolveFunction((A, b, args...; kwargs...) -> A \ b))
+    guesses = Any[]
+    record = (A, b, u, args...; kwargs...) -> (push!(guesses, copy(u)); A \ b)
+    inners = (LUFactorization(), LinearSolveFunction(record))
     for inner in inners, inner_precision in (nothing, Float32)
         cache = init(
             LinearProblem(A, B(2)), IterativeRefinement(inner; inner_precision);
             abstol = 0.0, reltol = 1.0e-14
         )
-        for k in (2, 3, 1)
+        prev = zeros(2, 2)
+        for k in (2, 2, 3, 3, 1)
             cache.b = B(k)
+            empty!(guesses)
             sol = solve!(cache)
             @test sol.retcode == ReturnCode.Success
             @test axes(sol.u) == axes(B(k))
             @test sol.u ≈ A \ B(k) rtol = 1.0e-14
+            if inner isa LinearSolveFunction
+                @test first(guesses) ≈ (size(prev) == size(B(k)) ? prev : zero(B(k)))
+            end
+            prev = copy(sol.u)
         end
     end
+
+    # A new number of rows, with a new `A`
+    cache = init(
+        LinearProblem(A, B(2)), IterativeRefinement(LUFactorization());
+        abstol = 0.0, reltol = 1.0e-14
+    )
+    solve!(cache)
+    A3 = [4.0 1 0; 1 5 1; 0 1 6]
+    B3 = [1.0 4; 2 5; 3 6]
+    cache.A = A3
+    cache.b = B3
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ A3 \ B3 rtol = 1.0e-14
+
+    # A view given as `u` is not replaced; a view of the new width can be given instead
+    buf = zeros(2, 5)
+    prob = LinearProblem(A, B(2); u0 = view(buf, :, 1:2))
+    alg = IterativeRefinement(LUFactorization())
+    cache = init(prob, alg; abstol = 0.0, reltol = 1.0e-14)
+    @test cache.u isa SubArray
+    solve!(cache)
+    cache.b = B(3)
+    cache.u = view(buf, :, 1:3)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test axes(sol.u) == axes(B(3))
+    @test sol.u ≈ A \ B(3) rtol = 1.0e-14
+end
+
+@testset "An offset b of the size of u" begin
+    # An offset `b` with the size of `u` keeps the one-based `u`
+    A = [2.1 0.8; -0.4 3.2]
+    B = [1.0 3.0; 2.0 4.0]
+    alg = IterativeRefinement(GenericLUFactorization())
+    cache = init(LinearProblem(A, OffsetArray(copy(B), 0, 5); u0 = zeros(2, 2)), alg)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test axes(sol.u) == (1:2, 1:2)
+    @test sol.u ≈ A \ B
 end
 
 @testset "The problem's parameters reach the inner solver" begin

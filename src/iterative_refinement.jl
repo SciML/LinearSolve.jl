@@ -270,10 +270,12 @@ end
 
 function SciMLBase.solve!(cache::LinearCache, alg::IterativeRefinement; kwargs...)
     A = convert(AbstractMatrix, cache.A)
-    # A `b` with another number of columns gets a new solution buffer, zeroed because it
-    # is the initial guess
+    # A `b` of another size gets a new solution buffer, zeroed because it is the initial
+    # guess. An offset `b` of the same size keeps `u`.
     u = cache.u
-    _batch_buffer!(cache, cache.b) === u || fill!(cache.u, zero(eltype(cache.u)))
+    if u isa AbstractMatrix && cache.b isa AbstractMatrix && size(u) != size(cache.b)
+        fill!(_batch_buffer!(cache, cache.b), zero(eltype(u)))
+    end
     if !_cacheval_fits(cache.cacheval, A, cache.b, cache.u)
         cache.cacheval = init_cacheval(
             alg, A, cache.b, cache.u, cache.Pl, cache.Pr, cache.maxiters, cache.abstol,

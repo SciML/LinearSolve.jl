@@ -412,7 +412,7 @@ end
             sol = solve!(cache)
             if zero_pivot
                 @test sol.retcode === ReturnCode.Failure
-                @test cache.isfresh
+                @test !cache.isfresh
                 @test sol.u == previous_u
             elseif all(isfinite, sol.u)
                 @test sol.retcode == ReturnCode.Success
@@ -439,12 +439,17 @@ end
         cache = init(LinearProblem(good, b), SparspakFactorization())
         @test solve!(cache).retcode == ReturnCode.Success
         cache.A = bad
+        previous_u = copy(cache.u)
         sol = solve!(cache)
         if zero_pivot
             @test sol.retcode == ReturnCode.Failure
-            @test cache.isfresh
+            @test !cache.isfresh
+            @test sol.u == previous_u
             cache.b = 2b
-            @test solve!(cache).retcode == ReturnCode.Failure
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Failure
+            @test !cache.isfresh
+            @test sol.u == previous_u
         elseif all(isfinite, sol.u)
             @test sol.retcode == ReturnCode.Success
             @test sol.u ≈ expected

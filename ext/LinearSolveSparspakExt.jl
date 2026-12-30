@@ -4,8 +4,7 @@ using LinearSolve: LinearSolve, LinearVerbosity, OperatorAssumptions,
     SparspakFactorization
 using SciMLBase: SciMLBase, LinearProblem, ReturnCode, solve
 using LinearAlgebra: LinearAlgebra, I, issuccess, ldiv!
-using Sparspak: Sparspak
-using Sparspak.SparseCSCInterface: sparspaklu, sparspaklu!
+using Sparspak: Sparspak, sparspaklu, sparspaklu!
 using SparseArrays: SparseArrays, AbstractSparseMatrixCSC, SparseMatrixCSC, nonzeros,
     rowvals, getcolptr, sprand
 
@@ -77,15 +76,16 @@ function SciMLBase.solve!(
         else
             sparspaklu(matrix; FACTOR_KWARGS...)
         end
-        if HAS_CHECK && !issuccess(fact)
-            return SciMLBase.build_linear_solution(
-                alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
-            )
-        end
         cache.cacheval = fact
         cache.isfresh = false
     end
-    y = ldiv!(cache.u, LinearSolve.@get_cacheval(cache, :SparspakFactorization), cache.b)
+    fact = LinearSolve.@get_cacheval(cache, :SparspakFactorization)
+    if HAS_CHECK && !issuccess(fact)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
+    y = ldiv!(cache.u, fact, cache.b)
     # Sparspak can produce nonfinite output without reporting a factorization error.
     retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)

@@ -12,7 +12,8 @@ iterative solver with a capped iteration count. LinearSolve.jl offers it in two 
 `MKL32MixedLUFactorization`, `OpenBLAS32MixedLUFactorization`,
 `AppleAccelerate32MixedLUFactorization`, `RF32MixedLUFactorization`,
 `CUDAOffload32MixedLUFactorization` and `MetalOffload32MixedLUFactorization` factorize in
-`Float32` and by default return the `Float32` solution. The `refine = N` keyword adds up to
+`Float32` and, without refinement, return a solution in the input element type with
+`Float32`-level accuracy. The `refine = N` keyword adds up to
 `N` steps of iterative refinement, which compute the residual in the precision of `A` and
 reuse the `Float32` factorization.
 `sol.iters` is the number of steps taken.

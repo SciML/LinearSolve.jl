@@ -3,6 +3,7 @@ using SciMLOperators: SciMLOperators, MatrixOperator, FunctionOperator, WOperato
     cache_operator
 using RecursiveFactorization, Sparspak, FastLapackInterface
 using IterativeSolvers, KrylovKit, MKL_jll
+using IntervalArithmetic: bounds, emptyinterval, interval, nai
 using Test
 import CliqueTrees, Random
 
@@ -434,12 +435,21 @@ end
         expected = [0.0, 1.0, 1.0, 0.0]
         # Adding the diagonal for the positive control changes the sparsity pattern.
         alg = SparspakFactorization(; reuse_symbolic = false)
-        cache = init(LinearProblem(A, b), alg)
+        cache = init(LinearProblem(A, b; u0 = fill(2.0, 4)), alg)
 
+        # A is invertible, but a supernode can have a zero pivot. Older
+        # versions report no status and may return nonfinite values.
+        has_check = hasmethod(Sparspak.sparspaklu, Tuple{typeof(A)}, (:check,))
+        zero_pivot = has_check && !issuccess(Sparspak.sparspaklu(A; check = false))
         for scale in (1, 2)
             cache.b = scale * b
+            previous_u = copy(cache.u)
             sol = solve!(cache)
-            if all(isfinite, sol.u)
+            if zero_pivot
+                @test sol.retcode === ReturnCode.Failure
+                @test !cache.isfresh
+                @test sol.u == previous_u
+            elseif all(isfinite, sol.u)
                 @test sol.retcode == ReturnCode.Success
                 @test sol.u ≈ scale * expected
             else
@@ -452,6 +462,63 @@ end
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
         @test sol.u ≈ [0.4, 0.2, 0.2, 0.4]
+
+        # Keep the diagonal entries stored when setting their values to zero.
+        # A failed numeric refactor must not make the old factors reusable.
+        good = A + 2I
+        bad = copy(good)
+        for i in axes(bad, 1)
+            bad[i, i] = 0.0
+        end
+        @test nnz(good) == nnz(bad)
+        cache = init(LinearProblem(good, b), SparspakFactorization())
+        @test solve!(cache).retcode == ReturnCode.Success
+        cache.A = bad
+        previous_u = copy(cache.u)
+        sol = solve!(cache)
+        if zero_pivot
+            @test sol.retcode == ReturnCode.Failure
+            @test !cache.isfresh
+            @test sol.u == previous_u
+            cache.b = 2b
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Failure
+            @test !cache.isfresh
+            @test sol.u == previous_u
+        elseif all(isfinite, sol.u)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ expected
+        else
+            @test sol.retcode == ReturnCode.Failure
+        end
+        cache.A = good
+        cache.b = 3b
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test good * sol.u ≈ 3b
+    end
+
+    @testset "Sparspak interval solution return code" begin
+        A = spdiagm(0 => [interval(2.0)])
+        alg = SparspakFactorization()
+        for upper in (Inf, 4.0)
+            b = [interval(2.0, upper)]
+            sol = solve(LinearProblem(A, b), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test bounds(only(sol.u)) == (1.0, upper / 2)
+        end
+        sol = solve(LinearProblem(A, [emptyinterval(Float64)]), alg)
+        @test sol.retcode == ReturnCode.Failure
+    end
+
+    @testset "Sparspak complex interval output validation" begin
+        ext = Base.get_extension(LinearSolve, :LinearSolveSparspakIntervalArithmeticExt)
+        valid = interval(1.0, Inf)
+        @test ext.is_valid(complex(valid, interval(2.0)))
+        for invalid in (nai(), emptyinterval(Float64))
+            @test !ext.is_valid(complex(valid, invalid))
+            @test !ext.is_valid(complex(invalid, valid))
+        end
     end
 
     @testset "Sparspak Factorization (Float64x1)" begin
@@ -491,6 +558,20 @@ end
         prob1 = LinearProblem(A1, b1; u0 = x1)
         prob2 = LinearProblem(A2, b2; u0 = x2)
         test_interface(SparspakFactorization(), prob1, prob2)
+    end
+
+    @testset "Sparspak nonfinite Dual64 solution return code" begin
+        A = sparse(Dual64.([1.0 1.0; 1.0 1.0]))
+        b = Dual64.([1.0, 2.0])
+        alg = SparspakFactorization()
+        cache = init(LinearProblem(A, b), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+
+        A[1, 1] = Dual64(2.0)
+        cache.A = A
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u == Dual64.([-1.0, 3.0])
     end
 
     @testset "CliqueTrees Factorization (Float64)" begin

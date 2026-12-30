@@ -988,15 +988,7 @@ function SciMLBase.solve(prob::LinearProblem, args...; kwargs...)
     return solve(prob, nothing, args...; kwargs...)
 end
 
-function SciMLBase.solve(prob::LinearProblem, ::Nothing, args...; kwargs...)
-    return SciMLBase.__solve(prob, nothing, args...; kwargs...)
-end
-
-function SciMLBase.solve(prob::LinearProblem, alg::SciMLLinearSolveAlgorithm, args...; kwargs...)
-    return SciMLBase.__solve(prob, alg, args...; kwargs...)
-end
-
-function SciMLBase.__solve(
+function SciMLBase.solve(
         prob::LinearProblem, ::Nothing, args...;
         assump = OperatorAssumptions(issquare(prob.A)), kwargs...
     )
@@ -1014,7 +1006,7 @@ function SciMLBase.__solve(
     return solve(prob, defaultalg(prob.A, prob.b, assump), args...; kwargs...)
 end
 
-function SciMLBase.__solve(
+function SciMLBase.solve(
         prob::LinearProblem, alg::SciMLLinearSolveAlgorithm,
         args...; kwargs...
     )
@@ -1028,6 +1020,10 @@ function SciMLBase.__solve(
         return _solve_default!(cache)
     end
     return solve!(cache)
+end
+
+function SciMLBase.__solve(prob::LinearProblem, alg, args...; kwargs...)
+    return SciMLBase.solve(prob, alg, args...; kwargs...)
 end
 
 function _solve_default!(cache::LinearCache)

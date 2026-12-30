@@ -19,8 +19,14 @@ const StructuredMatrix = Union{
 const StructuredProblem = LinearProblem{<:Any, <:Any, <:StructuredMatrix}
 const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 
-@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, SolveAlgorithm} true ReverseMode
+@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
+@from_chainrules MinimalCtx Tuple{
+    typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
+} true ReverseMode
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.__solve), StructuredProblem, SolveAlgorithm} true ReverseMode
+@from_chainrules MinimalCtx Tuple{
+    Type{<:LinearProblem}, Matrix, AbstractVector, SciMLBase.NullParameters,
+} true ReverseMode
 
 struct StructuredProblemCotangent{A, D} <: ChainRulesCore.AbstractThunk
     primal_matrix::A
@@ -52,7 +58,14 @@ end
 
 function Mooncake.rrule!!(
         ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
-        alg::CoDual{<:SolveAlgorithm}
+        alg::CoDual{Nothing}
+    )
+    return Mooncake.rrule!!(zero_fcodual(SciMLBase.__solve), prob, alg)
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SciMLLinearSolveAlgorithm}
     )
     return Mooncake.rrule!!(zero_fcodual(SciMLBase.__solve), prob, alg)
 end
@@ -60,7 +73,17 @@ end
 function Mooncake.rrule!!(
         kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
         ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
-        alg::CoDual{<:SolveAlgorithm}
+        alg::CoDual{Nothing}
+    )
+    return Mooncake.rrule!!(
+        kwcall, kwargs, zero_fcodual(SciMLBase.__solve), prob, alg
+    )
+end
+
+function Mooncake.rrule!!(
+        kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SciMLLinearSolveAlgorithm}
     )
     return Mooncake.rrule!!(
         kwcall, kwargs, zero_fcodual(SciMLBase.__solve), prob, alg

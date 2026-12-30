@@ -173,11 +173,20 @@ function _damped_krylov_terms(cache, A, b, x, dx)
     iszero(damping) && return nothing
     A isa AbstractMatrix || throw(ArgumentError(lazy"damped LSMR pullbacks require an AbstractMatrix, got $(typeof(A))"))
     λ = real(float(eltype(A)))(damping)
-    undamped = KrylovJL_LSMR(alg.args...; alg.window, alg.kwargs..., λ = zero(λ), sqd = false)
+    # `w` has its own scale, so `callback` and `radius` do not apply to it.
+    opts = NamedTuple(alg.kwargs)
+    kept = filter(
+        k -> haskey(opts, k), (:atol, :rtol, :etol, :axtol, :btol, :conlim, :itmax, :timemax)
+    )
+    undamped = KrylovJL_LSMR(; alg.window, opts[kept]...)
     # The augmented least-squares normal equations are (A'A + λ²I)w = dx.
     prob = LinearProblem([A; λ * I], vcat(zero(b), dx ./ λ))
-    w = solve(prob, undamped; cache.abstol, cache.reltol, cache.verbose).u
-    return b - A * x, w
+    sol = solve(
+        prob, undamped; cache.abstol, cache.reltol, cache.verbose,
+        maxiters = max(cache.maxiters, length(prob.b))
+    )
+    _check_pullback_retcode(sol.retcode, "Damped LSMR")
+    return b - A * x, sol.u
 end
 
 """

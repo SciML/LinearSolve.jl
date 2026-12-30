@@ -859,9 +859,9 @@ function _adjoint_solve(
     return u
 end
 
-function _check_pullback_retcode(retcode)
+function _check_pullback_retcode(retcode, kind = "Non-square")
     SciMLBase.successful_retcode(retcode) ||
-        error("Non-square pullback solve failed with return code $(retcode).")
+        error("$(kind) pullback solve failed with return code $(retcode).")
     return nothing
 end
 

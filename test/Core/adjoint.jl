@@ -1335,6 +1335,32 @@ end
     @test dA ≈ fill(0.48, 1, 1)
 end
 
+@testset "damped KrylovJL_LSMR auxiliary pullback solve" begin
+    # x = ab / (a² + λ²) with a = 0.1 and λ = 0.2; the auxiliary unknown is w = 20.
+    A = fill(0.1, 1, 1)
+    monitor = ws -> (norm(LinearSolve.Krylov.solution(ws)) > 10 && error("out of bounds"); false)
+    grad(alg, b) = Zygote.gradient((A, b) -> sum(solve(LinearProblem(A, b), alg).u), A, b)
+    for (control, b) in (((; callback = monitor), 0.0), ((; callback = monitor), 1.0), ((; radius = 10.0), 1.0))
+        @testset "$(only(keys(control))), b = $b" begin
+            dA, db = grad(KrylovJL_LSMR(; λ = 0.2, control...), [b])
+            @test dA ≈ fill(12b, 1, 1) atol = 1.0e-10
+            @test db ≈ [2.0]
+        end
+    end
+
+    B = diagm([1.0, 0.5, 0.25, 0.1])
+    stopping = (; atol = 1.0e-12, rtol = 1.0e-12, axtol = 1.0e-14, btol = 1.0e-14, etol = 1.0e-14)
+    loss(B, itmax) = sum(
+        solve(
+            LinearProblem(B, [1.0, 0.0, 0.0, 0.0]),
+            KrylovJL_LSMR(; λ = 0.1, itmax, stopping...); verbose = false
+        ).u
+    )
+    @test_throws "Damped LSMR pullback solve failed" Zygote.gradient(B -> loss(B, 1), B)
+    dB, = Zygote.gradient(B -> loss(B, 20), B)
+    @test dB[1, 1] ≈ (0.01 - 1) / 1.01^2
+end
+
 @testset "adjoint of the default solve for structured matrices (#1550)" begin
     A0 = [4 0.1 0.2; 0.3 5 0.4; 0.5 0.6 6]
     A1 = [0.5 1.0 0.3; 0.2 -0.7 0.9; 0.8 0.4 0.6]

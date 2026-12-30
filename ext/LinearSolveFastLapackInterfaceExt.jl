@@ -5,7 +5,7 @@ using LinearSolve: LinearSolve, FastLUFactorization, FastQRFactorization,
 using SciMLBase: SciMLBase, ReturnCode
 using LinearAlgebra: LinearAlgebra, ColumnNorm, LAPACK, NoPivot, ldiv!
 using ArrayInterface: ArrayInterface
-using Setfield: @set!
+using Accessors: @set
 using FastLapackInterface: FastLapackInterface, LUWs, QRPivotedWs, QRWYWs
 
 struct WorkspaceAndFactors{W, F}
@@ -37,7 +37,7 @@ function SciMLBase.solve!(
     if cache.isfresh
         # we will fail here if A is a different *size* than in a previous version of the same cache.
         # it may instead be desirable to resize the workspace.
-        @set! ws_and_fact.factors = LinearAlgebra.LU(
+        ws_and_fact = @set ws_and_fact.factors = LinearAlgebra.LU(
             LAPACK.getrf!(
                 ws_and_fact.workspace,
                 A
@@ -86,6 +86,16 @@ function LinearSolve.init_cacheval(
     return WorkspaceAndFactors(ws, LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt))
 end
 
+function _prepare_geqp3_workspace!(ws::QRPivotedWs, A::AbstractMatrix)
+    m, n = size(A)
+    if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
+        resize!(ws, A)
+    end
+    # geqp3 treats nonzero jpvt entries as fixed-column input flags.
+    fill!(ws.jpvt, zero(eltype(ws.jpvt)))
+    return ws
+end
+
 function LinearSolve.init_cacheval(
         alg::FastQRFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
@@ -117,25 +127,20 @@ function SciMLBase.solve!(
     if cache.isfresh
         _check_fastqr_layout(A)
         if P === NoPivot
-            @set! ws_and_fact.factors = LinearAlgebra.QRCompactWY(
+            ws_and_fact = @set ws_and_fact.factors = LinearAlgebra.QRCompactWY(
                 LAPACK.geqrt!(
                     ws_and_fact.workspace,
                     A
                 )...
             )
         else
-            ws = ws_and_fact.workspace
-            if length(ws.jpvt) != n || length(ws.τ) != min(m, n)
-                resize!(ws, A)
-            end
+            ws = _prepare_geqp3_workspace!(ws_and_fact.workspace, A)
             if zero_rows
                 ws.jpvt .= 1:n
             else
-                # LAPACK treats nonzero pivot entries as fixed columns on input.
-                fill!(ws.jpvt, 0)
                 LAPACK.geqp3!(ws, A; resize = false)
             end
-            @set! ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)
+            ws_and_fact = @set ws_and_fact.factors = LinearAlgebra.QRPivoted(A, ws.τ, ws.jpvt)
         end
         cache.cacheval = ws_and_fact
         cache.isfresh = false

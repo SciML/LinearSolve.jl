@@ -86,7 +86,9 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
     y = ldiv!(cache.u, LinearSolve.@get_cacheval(cache, :SparspakFactorization), cache.b)
-    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode = ReturnCode.Success)
+    # Sparspak can produce nonfinite output without reporting a factorization error.
+    retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
+    return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 
 LinearSolve.PrecompileTools.@compile_workload begin

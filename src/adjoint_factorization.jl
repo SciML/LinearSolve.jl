@@ -240,6 +240,12 @@ function _adjoint_factorization_solve(
     return factorization === nothing ? nothing : _cached_factorization_adjoint_solve(factorization, b)
 end
 
+function _cached_factorization_adjoint_solve(factorization::LinearAlgebra.BunchKaufman{<:Complex}, b)
+    LinearAlgebra.issymmetric(factorization) || return factorization' \ b
+    # `Aᴴ = conj(A)` for a complex symmetric `A`, for which LinearAlgebra has no adjoint.
+    return conj!(factorization \ conj.(b))
+end
+
 function _adjoint_factorization_solve(
         ::_NormalAdjointFactorizationReuse, alg, cacheval, A, b
     )

@@ -19,7 +19,8 @@ const StructuredMatrix = Union{
 const StructuredProblem = LinearProblem{<:Any, <:Any, <:StructuredMatrix}
 const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 
-@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.__solve), LinearProblem, SolveAlgorithm} true ReverseMode
+@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, SolveAlgorithm} true ReverseMode
+@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.__solve), StructuredProblem, SolveAlgorithm} true ReverseMode
 
 struct StructuredProblemCotangent{A, D} <: ChainRulesCore.AbstractThunk
     primal_matrix::A
@@ -47,6 +48,23 @@ function ChainRulesCore.rrule(
         return df, StructuredProblemCotangent(prob.A, dprob), dalg
     end
     return sol, structured_pullback
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SolveAlgorithm}
+    )
+    return Mooncake.rrule!!(zero_fcodual(SciMLBase.__solve), prob, alg)
+end
+
+function Mooncake.rrule!!(
+        kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SolveAlgorithm}
+    )
+    return Mooncake.rrule!!(
+        kwcall, kwargs, zero_fcodual(SciMLBase.__solve), prob, alg
+    )
 end
 
 function _add_cotangent!(fA, A::Union{Symmetric, Hermitian}, G)

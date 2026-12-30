@@ -124,6 +124,21 @@ solve(prob)
 @test LinearSolve.defaultalg(LinearAlgebra.Diagonal(zeros(5)), zeros(5)).alg ===
     LinearSolve.DefaultAlgorithmChoice.DiagonalFactorization
 
+@testset "Default solves with abstract diagonal storage" begin
+    for T in (Real, Number)
+        A = Diagonal(T[2.0, -3.0f0, 4 // 1])
+        op = MatrixOperator(A)
+        b = [6.0, 12.0, -8.0]
+        for (matrix, expected) in ((A, [3.0, -4.0, -2.0]), (op, [3.0, -4.0, -2.0]), (2 * op, [1.5, -2.0, -1.0]))
+            @testset "$(typeof(matrix))" begin
+                sol = solve(LinearProblem(matrix, b))
+                @test sol.retcode === ReturnCode.Success
+                @test sol.u ≈ expected
+            end
+        end
+    end
+end
+
 @test LinearSolve.defaultalg(
     nothing, zeros(5),
     LinearSolve.OperatorAssumptions(false)

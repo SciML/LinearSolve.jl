@@ -65,6 +65,13 @@ end
     @test dual_isapprox(sol.u, A_dual \ b_dual; rtol = 1.0e-9)
 end
 
+struct SimpleLUReadOnlyGuess <: AbstractVector{Float64}
+    values::Vector{Float64}
+end
+
+Base.size(guess::SimpleLUReadOnlyGuess) = size(guess.values)
+Base.getindex(guess::SimpleLUReadOnlyGuess, i::Int) = guess.values[i]
+
 @testset "SimpleLUFactorization writes the solution buffer" begin
     alg = SimpleLUFactorization()
     A = [4.0 1.0; 1.0 3.0]
@@ -118,25 +125,32 @@ end
     @test eltype(sol_f64_cached.u) === Float64
     @test abs(A_f64[1, 1] * sol_f64_cached.u[1] - 1.0) < 1.0e-15
 
-    prob_static = LinearProblem(A, b; u0 = SVector(0.0, 0.0))
-    @test A * solve(prob_static, alg).u ≈ b
-    cache_static = init(prob_static, alg)
-    sol_static = solve!(cache_static)
-    @test sol_static.u === cache_static.u
-    @test A * sol_static.u ≈ b
+    @testset "Initial guess $(typeof(guess))" for guess in (
+            SVector(0.0, 0.0), view(zeros(2), [1, 1]), SimpleLUReadOnlyGuess(zeros(2)),
+        )
+        prob = LinearProblem(A, b; u0 = guess)
+        @test A * solve(prob, alg).u ≈ b
+        guess_cache = init(prob, alg)
+        guess_sol = solve!(guess_cache)
+        @test guess_sol.u === guess_cache.u
+        @test A * guess_sol.u ≈ b
+        @test iszero(guess)
+    end
 
     A_diag = [2.0 0.0; 0.0 4.0]
     b_orig = [2.0, 8.0]
     expected_diag = A_diag \ b_orig
 
-    b_alias = copy(b_orig)
-    c_alias = init(LinearProblem(A_diag, b_alias; u0 = b_alias), alg)
-    s1 = solve!(c_alias)
-    s2 = solve!(c_alias)
-    @test b_alias == b_orig
-    @test s1.u ≈ expected_diag
-    @test s2.u ≈ expected_diag
-    @test s1.u === c_alias.u
+    @testset "Initial RHS overlap with alias = $alias" for alias in (true, false)
+        b_alias = copy(b_orig)
+        c_alias = init(LinearProblem(A_diag, b_alias; u0 = b_alias), alg; alias)
+        for _ in 1:2
+            sol = solve!(c_alias)
+            @test b_alias == b_orig
+            @test sol.u ≈ expected_diag
+            @test sol.u === c_alias.u
+        end
+    end
 
     storage = [2.0, 8.0, 0.0]
     c_view = init(LinearProblem(A_diag, view(storage, 1:2); u0 = view(storage, 2:3)), alg)
@@ -172,6 +186,16 @@ end
     @test c_vw.b == rhs_vw
     @test s1.u ≈ expected_vw
     @test s2.u ≈ expected_vw
+
+    c_vw.b = view(c_vw.u, 1:2)
+    rhs_vw = copy(c_vw.b)
+    expected_vw = A_diag \ rhs_vw
+    for _ in 1:2
+        sol = solve!(c_vw)
+        @test c_vw.b == rhs_vw
+        @test sol.u ≈ expected_vw
+        @test sol.u === c_vw.u
+    end
 
     buf_A = [2.0, 0.0, 0.0, 4.0]
     A_orig_buf = copy(buf_A)

@@ -226,6 +226,30 @@ end
     end
 end
 
+@testset "SimpleLU cached adjoint with mixed element types" begin
+    alg = SimpleLUFactorization()
+    @testset "Complex RHS" begin
+        A = reshape([2.0], 1, 1)
+        cache = init(LinearProblem(A, ComplexF64[1]), alg)
+        solve!(cache)
+        cache.b = ComplexF64[2 + 4im]
+        sol = solve!(cache; adjoint = true)
+        @test sol.u == ComplexF64[1 + 2im]
+        @test sol.u === cache.u
+    end
+
+    @testset "Wider RHS" begin
+        A = reshape(Float32[3], 1, 1)
+        cache = init(LinearProblem(A, [2.0]), alg)
+        solve!(cache)
+        cache.b = [1.0]
+        sol = solve!(cache; adjoint = true)
+        @test eltype(sol.u) === Float64
+        @test abs(Float64(A[1, 1]) * sol.u[1] - cache.b[1]) < 1.0e-15
+        @test sol.u === cache.u
+    end
+end
+
 @testset "Uncached factorization adjoint fallback" begin
     diagonal = rand(n) .+ 1
     A_diagonal = Diagonal(diagonal)

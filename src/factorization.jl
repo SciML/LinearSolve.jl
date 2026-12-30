@@ -2489,7 +2489,7 @@ end
     NormalCholeskyFactorization(; pivot = nothing)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Cholesky factorization of `Symmetric(A' * A)`. Can be much faster than LU
+Cholesky factorization of `Hermitian(A' * A)`. Can be much faster than LU
 factorization, but squares the condition number of `A` and thus should only be
 applied to well-conditioned matrices.
 
@@ -2526,7 +2526,7 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return cholesky(Symmetric((A)' * A))
+    return cholesky(Hermitian((A)' * A))
 end
 
 function init_cacheval(
@@ -2557,14 +2557,34 @@ function _normalchol_factorize!(
     n = size(A, 2)
     F = size(fact.factors) == (n, n) ? fact.factors : Matrix{T}(undef, n, n)
     mul!(F, A', A)
-    return cholesky!(Hermitian(F, :U), _normalize_pivot(alg.pivot); check = false)
+    return _normalchol_cholesky!(F, _normalize_pivot(alg.pivot))
+end
+
+# Julia 1.14's unpivoted `cholesky!` scans the factor diagonal for NaN with a `diagview`
+# that allocates on every call, so the unpivoted path calls `LAPACK.potrf!` itself and
+# repeats that NaN scan (LAPACK's positive-pivot test misses NaN) without allocating.
+function _normalchol_cholesky!(F::StridedMatrix{T}, ::NoPivot) where {T <: LinearAlgebra.BlasFloat}
+    C, info = LAPACK.potrf!('U', F)
+    if iszero(info)
+        for i in axes(C, 1)
+            if isnan(C[i, i])
+                info = convert(BlasInt, i)
+                break
+            end
+        end
+    end
+    return LinearAlgebra.Cholesky(C, 'U', info)
+end
+
+function _normalchol_cholesky!(F::StridedMatrix, pivot)
+    return cholesky!(Hermitian(F, :U), pivot; check = false)
 end
 
 function _normalchol_factorize!(fact, A, alg)
     return if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
-        cholesky(Symmetric((A)' * A); check = false)
+        cholesky(Hermitian((A)' * A); check = false)
     else
-        cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
+        cholesky(Hermitian((A)' * A), _normalize_pivot(alg.pivot); check = false)
     end
 end
 

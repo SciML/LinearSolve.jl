@@ -1419,14 +1419,14 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cach
     return adjoint(F) \ dy
 end
 
-function _default_supernodal_adjoint_eval(cache::LinearCache, dy)
+function _default_supernodal_adjoint_solve(cache::LinearCache, dy)
     # `SupernodalLUFactor` has no `adjoint`, so the default reverse path cannot use
     # `F' \ dy`. Match the explicit algorithm: refactorize `A'` and solve.
     Aadj = _adjoint_operand(SupernodalLUFactorization(), cache.A)
     return solve(
         LinearProblem(Aadj, dy), SupernodalLUFactorization();
         cache.abstol, cache.reltol, cache.verbose
-    ).u
+    )
 end
 
 """
@@ -1442,7 +1442,13 @@ end
 the cache's current state; a reverse rule passes the route its own forward solve took,
 because a later solve on the same matrix can fall back to QR after this one used LU.
 """
-@generated function defaultalg_adjoint_eval(
+function defaultalg_adjoint_eval(cache::LinearCache, dy, route...)
+    u, retcode = _default_adjoint_solve_result(cache, dy, route...)
+    _check_pullback_retcode(retcode)
+    return u
+end
+
+@generated function _default_adjoint_solve_result(
         cache::LinearCache, dy,
         fell_back_to_qr::Bool = cache.cacheval isa DefaultLinearSolverInit &&
             cache.cacheval.fell_back_to_qr && !cache.isfresh
@@ -1459,7 +1465,8 @@ because a later solve on the same matrix can fall back to QR after this one used
             end
         elseif alg == Symbol(DefaultAlgorithmChoice.SupernodalLUFactorization)
             quote
-                _default_supernodal_adjoint_eval(cache, dy)
+                sol = _default_supernodal_adjoint_solve(cache, dy)
+                return sol.u, sol.retcode
             end
         elseif alg == Symbol(DefaultAlgorithmChoice.MKLLUFactorization)
             # Copy: these two back-solve in place, and `dy` is the caller's `cache.b`.
@@ -1530,10 +1537,11 @@ because a later solve on the same matrix can fall back to QR after this one used
     end
     alg_dispatch = Expr(:if, ex.args...)
     return quote
-        if fell_back_to_qr
+        u = if fell_back_to_qr
             _qr_fallback_adjoint_eval(cache, dy)
         else
             $alg_dispatch
         end
+        return u, ReturnCode.Success
     end
 end

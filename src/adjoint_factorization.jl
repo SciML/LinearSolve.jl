@@ -850,13 +850,15 @@ function _adjoint_solve(
         return defaultalg_adjoint_eval(cache, b, fell_back)
     end
     u, retcode = _adjoint_solve_result(cache, b, A; rhs_scale)
-    A isa AbstractMatrix && !issquare(A) && _check_pullback_retcode(retcode)
+    if _default_adjoint_uses_forward_factors(cache.alg) || (A isa AbstractMatrix && !issquare(A))
+        _check_pullback_retcode(retcode)
+    end
     return u
 end
 
 function _check_pullback_retcode(retcode)
     SciMLBase.successful_retcode(retcode) ||
-        error("Non-square pullback solve failed with return code $(retcode).")
+        error("Pullback solve failed with return code $(retcode).")
     return nothing
 end
 
@@ -910,7 +912,7 @@ function _adjoint_solve_result(cache::LinearCache, b, A = cache.A; rhs_scale = 1
             )
         end
     elseif _default_adjoint_uses_forward_factors(alg)
-        return defaultalg_adjoint_eval(cache, b), ReturnCode.Success
+        return _default_adjoint_solve_result(cache, b)
     elseif alg isa DefaultLinearSolver &&
             alg.alg == DefaultAlgorithmChoice.KrylovJL_CRAIGMR &&
             A isa AbstractMatrix && !issquare(A)

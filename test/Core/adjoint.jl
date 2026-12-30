@@ -72,6 +72,30 @@ b1 = rand(n);
     end
 end
 
+@testset "Default SupernodalLU adjoint failure" begin
+    n = 1001
+    trailing = spdiagm(
+        -1 => fill(-1.0, n - 2), 0 => fill(4.0, n - 1), 1 => fill(-1.0, n - 2),
+        5 => fill(0.5, n - 6)
+    )
+    i, j, v = findnz(trailing)
+    A = sparse(i .+ 1, j .+ 1, v, n, n)
+    b = [0.0; ones(n - 1)]
+    seed = ones(n)
+    cache = init(LinearProblem(A, b); verbose = false)
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.SupernodalLUFactorization
+    primal = solve!(cache)
+    @test primal.retcode === ReturnCode.Success
+    @test A * primal.u ≈ b
+    cache.b = seed
+    @test solve!(cache; adjoint = true).retcode === ReturnCode.Singular
+    @test solve(
+        LinearProblem(copy(A'), seed), SupernodalLUFactorization(); verbose = false
+    ).retcode === ReturnCode.Singular
+    @test_throws ErrorException LinearSolve._adjoint_solve(cache, seed)
+    @test_throws ErrorException LinearSolve._adjoint_solve(cache, seed; fell_back = false)
+end
+
 @testset "Adjoint setup failure and recovery" begin
     for (alg, bad) in (
             (GenericFactorization(lu), ones(2, 2)),

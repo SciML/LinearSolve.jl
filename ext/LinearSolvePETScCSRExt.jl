@@ -71,6 +71,14 @@ function PETScExt.to_petsc_mat(petsclib, A::SparseMatrixCSR{Bi}, pcache = nothin
     canonical = _to_petsc_canonical(A, PetscInt, PetscScalar)
     m, n = size(canonical)
 
+    if PETScExt._PETSC_V06
+        return PETSc.PetscMat(
+            petsclib, MPI.COMM_SELF,
+            getrowptr(canonical), getcolval(canonical), canonical.nzval;
+            ncols = n
+        )
+    end
+
     mat = LibPETSc.MatCreateSeqAIJWithArrays(
         petsclib, MPI.COMM_SELF,
         PetscInt(m), PetscInt(n),

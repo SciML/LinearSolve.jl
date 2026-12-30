@@ -37,7 +37,14 @@ end
 function _lhl_matrix(J, T)
     if issparsematrixcsc(J)
         csc = make_SparseMatrixCSC(J)
-        return convert(SparseArrays.SparseMatrixCSC{T, eltype(rowvals(csc))}, csc)
+        Ti = eltype(rowvals(csc))
+        # Retaining stored and cancelled zeros during Schur fill or diagonal
+        # insertion can exceed narrow CSC index types even when the input fits.
+        m, n = size(csc)
+        if isbitstype(Ti) && typemax(Ti) < typemax(Int) && Int128(m) * Int128(n) + 1 > typemax(Ti)
+            Ti = Int
+        end
+        return convert(SparseArrays.SparseMatrixCSC{T, Ti}, csc)
     end
     return convert(Matrix{T}, J)
 end
@@ -89,7 +96,7 @@ function _lhl_schur(J, mass)
         LinearAlgebra.opnorm(inv(F), Inf) * tol < 1 || return nothing
         ad = convert(typeof(ad), F \ Matrix(ad))
     end
-    S = J[d, d] - da * ad
+    S = _lhl_sparse_sub(J[d, d], da * ad)
     plan = LHLSchur{T, typeof(da)}(
         d, a, F, da, ad, zeros(T, length(d)), zeros(T, length(a))
     )
@@ -109,6 +116,11 @@ function _lhl_cancellation(J, m, γ, ::Type{T}) where {T}
     end
     return false
 end
+
+# SparseArrays subtraction drops stored and cancelled zeros, which breaks CSC
+# pattern reuse across numeric refreshes in diagonal-mass LHL solves.
+# The SparseMatrixCSC methods live in src/sparsearrays.jl.
+_lhl_sparse_sub(A, B) = A - B
 
 function _lhl_assembled(J, m, γ)
     return convert(typeof(J), J - Diagonal(convert.(eltype(J), m) ./ γ))
@@ -158,11 +170,21 @@ function _lhl_plan(J, m, γ, old = nothing)
     return _lhl_assembled(J, m, γ), nothing, T[], zero(T), true
 end
 
+@inline _lhl_same_mass(a, b) = a == b
+function _lhl_same_mass(a::Vector{T}, b::Vector{T}) where {T <: Union{Float32, Float64}}
+    length(a) == length(b) || return false
+    same = true
+    @inbounds @simd for i in eachindex(a, b)
+        same &= a[i] == b[i]
+    end
+    return same
+end
+
 function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     original = _lhl_jacobian(A)
     m, γ = A.mass_matrix.diag, A.gamma
     fresh = c.jac !== original || jacobian_stale(A)
-    changed = c.mass != m
+    changed = !_lhl_same_mass(c.mass, m)
     fresh || changed || c.gamma != γ || return c.ws
     T = eltype(c.residual)
     rebuild = fresh || c.assembled || (changed && (!isempty(c.scale) || length(m) != length(c.mass) || !_lhl_scalar(m)))
@@ -171,17 +193,28 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     invalid = c.jac === nothing
     c.jac = nothing
     if rebuild
-        J = _lhl_matrix(original, T)
-        S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective)
-        new_pattern = !_lhl_same_pattern(S, c.effective)
-        if invalid || new_pattern
-            c.ws = _lhl_reduction(S, alg)
+        if !invalid && !c.assembled && c.schur === nothing && isempty(c.scale) &&
+                issparsematrixcsc(original) && _lhl_scalar(m) &&
+                eltype(original) === T && length(m) == size(c.effective, 1) &&
+                _lhl_same_pattern(make_SparseMatrixCSC(original), c.effective) &&
+                !_lhl_cancellation(original, m, γ, T)
+            copyto!(nonzeros(c.effective), nonzeros(make_SparseMatrixCSC(original)))
+            _lhl_do_reduce!(c.ws, c.effective, alg)
+            c.μ = isempty(m) ? zero(T) : T(first(m))
+            _lhl_refresh_product!(c, A, alg, false)
         else
-            _lhl_do_reduce!(c.ws, S, alg)
+            J = _lhl_matrix(original, T)
+            S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective)
+            new_pattern = !_lhl_same_pattern(S, c.effective)
+            if invalid || new_pattern
+                c.ws = _lhl_reduction(S, alg)
+            else
+                _lhl_do_reduce!(c.ws, S, alg)
+            end
+            analyze = invalid || new_pattern || c.assembled || c.schur !== nothing
+            c.effective, c.schur, c.scale, c.μ, c.assembled = S, plan, scale, μ, assembled
+            _lhl_refresh_product!(c, A, alg, analyze)
         end
-        analyze = invalid || new_pattern || c.assembled || c.schur !== nothing
-        c.effective, c.schur, c.scale, c.μ, c.assembled = S, plan, scale, μ, assembled
-        _lhl_refresh_product!(c, A, alg, analyze)
     elseif changed
         c.μ = first(m)
     end
@@ -273,7 +306,9 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
     x = eltype(y) === eltype(c.residual) ? y : c.solution
     _lhl_diagonal_ldiv!(copyto!(x, b), c)
     r = c.residual
-    for _ in 1:alg.refine
+    # A chain in a reduced subsystem does not validate the full DAE.
+    steps = c.assembled || c.schur !== nothing ? alg.refine : _lhl_refinement(alg, c.ws)
+    for _ in 1:steps
         _lhl_residual!(r, c, A, x, b)
         _lhl_diagonal_ldiv!(r, c)
         x .+= r
@@ -283,9 +318,9 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
     # A callback may round either J*x or inv(gamma). Check its correction
     # against the matrix, including for constant diagonals. A failed
     # callback check alone is not evidence that the reduction is unsafe.
-    if !c.assembled && !isnothing(A.jacvec) && (alg.refine > 0 || !accurate)
+    if !c.assembled && !isnothing(A.jacvec) && (steps > 0 || !accurate)
         accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
-        if !accurate && alg.refine > 0
+        if !accurate && steps > 0
             _lhl_diagonal_ldiv!(r, c)
             x .+= r
             accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
@@ -300,7 +335,7 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
 end
 
 function _update_gamma!(cache::LinearCache, c::LHLDiagonalCache, A::WOperator)
-    if cache.isfresh || jacobian_stale(A) || c.jac !== _lhl_jacobian(A) || c.mass != A.mass_matrix.diag
+    if cache.isfresh || jacobian_stale(A) || c.jac !== _lhl_jacobian(A) || !_lhl_same_mass(c.mass, A.mass_matrix.diag)
         cache.isfresh = true
     else
         _lhl_sync!(c, A, cache.alg, false)

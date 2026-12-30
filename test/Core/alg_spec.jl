@@ -112,6 +112,11 @@ if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
         @test SciMLBase.alg_spec(MUMPSFactorization).distributed === true
         @test SciMLBase.alg_spec(QRFactorization).rectangular === true
         @test SciMLBase.alg_spec(LUFactorization).rectangular === false
+        for T in (LDLtFactorization, BunchKaufmanFactorization)
+            s = SciMLBase.alg_spec(T)
+            @test :symmetric in s.families
+            @test :symmetric_only in s.tags
+        end
     end
 else
     @testset "LinearSolve fallback without SciMLBase.alg_spec" begin

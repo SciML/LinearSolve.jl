@@ -93,7 +93,11 @@ else
             @time @safetestset "ComponentArrays" include("Core/componentarrays.jl")
             @time @safetestset "Adjoint Sensitivity" include("Core/adjoint.jl")
             @time @safetestset "ForwardDiff Overloads" include("Core/forwarddiff_overloads.jl")
-            @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            # JLArrays 0.5 runs on KernelAbstractions 0.10's PoCL backend, whose
+            # pocl_standalone_jll aborts in pthread_scheduler_init on 32-bit x86.
+            if Sys.WORD_SIZE == 64
+                @time @safetestset "ForwardDiff GPU Arrays" include("Core/forwarddiff_gpu.jl")
+            end
             @time @safetestset "Traits" include("Core/traits.jl")
             @time @safetestset "SLATE" include("Core/slate.jl")
             @time @safetestset "Algorithm Interface" include("Core/interface.jl")
@@ -102,14 +106,17 @@ else
             @time @safetestset "Butterfly Factorization" include("Core/butterfly.jl")
             @time @safetestset "Mixed Precision" include("Core/test_mixed_precision.jl")
             @time @safetestset "Resize" include("Core/resize.jl")
+            @time @safetestset "ILU(0) Preconditioner" include("Core/ilu0.jl")
+            @time @safetestset "Default Sparse ILU(0)-GMRES" include("Core/default_sparse_ilu0.jl")
             return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
         end,
         groups = Dict(
             "AppleAccelerate" => function ()
                 @time @safetestset "Apple Accelerate Refactorization Reuse" include("Core/lu_refactorization.jl")
                 @time @safetestset "Apple Accelerate Mixed Precision" include("Core/test_mixed_precision.jl")
-                activate_group_env(joinpath(@__DIR__, "qa"))
-                return @time @safetestset "Apple Accelerate Allocation QA" include("qa/allocations.jl")
+                activate_group_env(joinpath(@__DIR__, "AppleAccelerate"))
+                @time @safetestset "Apple Accelerate Allocation QA" include("qa/allocations.jl")
+                return @time @safetestset "Metal Mixed Precision" include("qa/metal.jl")
             end,
             # STRUMPACK runs in the base env: STRUMPACK_jll is a base test dep (the
             # Core suite also probes the STRUMPACK extension), so this group adds no
@@ -143,6 +150,7 @@ else
                     @time @safetestset "Static Arrays" include("AD/static_arrays.jl")
                     @time @safetestset "Caching Allocation Tests" include("AD/caching_allocation_tests.jl")
                     @time @safetestset "Enzyme Derivative Rules" include("AD/enzyme.jl")
+                    @time @safetestset "ReverseDiff LU cache" include("AD/reversediff_lu.jl")
                 end
                 return nothing
             end,
@@ -170,6 +178,45 @@ else
                     return @time @safetestset "Reactant CUDA callback" include("GPU/reactant.jl")
                 end
             ),
+            "ExternalSolvers" => (;
+                env = joinpath(@__DIR__, "ExternalSolvers"), body = function ()
+                    # Pardiso runs first so MKL_THREADING_LAYER is set before MKL binds.
+                    @time @safetestset "Pardiso" include("LinearSolvePardiso/pardiso.jl")
+                    @time @safetestset "CKTSO" include("LinearSolveCKTSO/cktso.jl")
+                    if !Base.Sys.iswindows()
+                        @time @safetestset "Ginkgo" include("LinearSolveGinkgo/ginkgo.jl")
+                    end
+                    @time @safetestset "HSL" include("LinearSolveHSL/hsl.jl")
+                    if Base.Sys.islinux()
+                        @time @safetestset "SLATE" include("LinearSolveSLATE/slate.jl")
+                    end
+                    return nothing
+                end
+            ),
+            "MPISolvers" => function ()
+                if !Base.Sys.iswindows()
+                    activate_group_env(joinpath(@__DIR__, "MPISolvers"))
+                    if Base.Sys.islinux() && HAS_EXTENSIONS
+                        @time @safetestset "LinearSolveHYPRE" include("LinearSolveHYPRE/hypretests.jl")
+                        @time @safetestset "LinearSolvePETSc" include("LinearSolvePETSc/petsctests.jl")
+                        @time @safetestset "LinearSolvePETScMPI" include("LinearSolvePETSc/petsctests_mpi.jl")
+                        @time @safetestset "LinearSolvePartitionedSolvers" include(
+                            "LinearSolvePartitionedSolvers/partitionedsolverstests.jl"
+                        )
+                        @time @safetestset "LinearSolvePartitionedSolversMPI" include(
+                            "LinearSolvePartitionedSolvers/partitionedsolverstests_mpi.jl"
+                        )
+                        @time @safetestset "LinearSolveSuperLUDIST" include(
+                            "LinearSolveSuperLUDIST/superludist.jl"
+                        )
+                    end
+                    if Base.Sys.islinux()
+                        @time @safetestset "MUMPS" include("LinearSolveMUMPS/mumps.jl")
+                    end
+                    @time @safetestset "Elemental" include("LinearSolveElemental/elemental.jl")
+                end
+                return nothing
+            end,
             "LinearSolvePardiso" => (;
                 env = joinpath(@__DIR__, "LinearSolvePardiso"), body = function ()
                     return @time @safetestset "Pardiso" include("LinearSolvePardiso/pardiso.jl")
@@ -271,11 +318,21 @@ else
                     "qa/supernodal_allocations.jl"
                 )
                 @time @safetestset "Quality Assurance" include("qa/qa.jl")
+                @time @safetestset "Metal Mixed Precision" include("qa/metal.jl")
             end
             return nothing
         end,
         # LinearSolveCUDA is an alias for the GPU group.
-        umbrellas = Dict("LinearSolveCUDA" => ["GPU"]),
+        umbrellas = Dict(
+            "LinearSolveCUDA" => ["GPU"],
+            # Preferences runs last so any preference mutations stay at the end.
+            "CoreII" => [
+                "LinearSolveSTRUMPACK",
+                "LinearSolvePureUMFPACK",
+                "DefaultsLoading",
+                "Preferences",
+            ],
+        ),
         # Curated All: the base-environment groups only (matching test_groups.toml's
         # "All runs every base-env group"). Dep-adding groups are excluded from All
         # and selectable by name.

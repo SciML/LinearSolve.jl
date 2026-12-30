@@ -116,7 +116,8 @@ else
                 @time @safetestset "Apple Accelerate Refactorization Reuse" include("Core/lu_refactorization.jl")
                 @time @safetestset "Apple Accelerate Mixed Precision" include("Core/test_mixed_precision.jl")
                 activate_group_env(joinpath(@__DIR__, "AppleAccelerate"))
-                return @time @safetestset "Apple Accelerate Allocation QA" include("qa/allocations.jl")
+                @time @safetestset "Apple Accelerate Allocation QA" include("qa/allocations.jl")
+                return @time @safetestset "Metal Mixed Precision" include("qa/metal.jl")
             end,
             # STRUMPACK runs in the base env: STRUMPACK_jll is a base test dep (the
             # Core suite also probes the STRUMPACK extension), so this group adds no
@@ -150,6 +151,7 @@ else
                     @time @safetestset "Static Arrays" include("AD/static_arrays.jl")
                     @time @safetestset "Caching Allocation Tests" include("AD/caching_allocation_tests.jl")
                     @time @safetestset "Enzyme Derivative Rules" include("AD/enzyme.jl")
+                    @time @safetestset "ReverseDiff LU cache" include("AD/reversediff_lu.jl")
                 end
                 return nothing
             end,
@@ -317,6 +319,7 @@ else
                     "qa/supernodal_allocations.jl"
                 )
                 @time @safetestset "Quality Assurance" include("qa/qa.jl")
+                @time @safetestset "Metal Mixed Precision" include("qa/metal.jl")
             end
             return nothing
         end,

@@ -1,4 +1,4 @@
-using LinearSolve, LinearAlgebra, Test
+using LinearSolve, LinearAlgebra, FastLapackInterface, Test
 
 @testset "LinearCache resize!" begin
     # Helper: create a cache with a given algorithm, resize it, and solve
@@ -57,6 +57,28 @@ using LinearSolve, LinearAlgebra, Test
 
     @testset "QRFactorization" begin
         test_resize(QRFactorization())
+    end
+
+    @testset "FastQRFactorization ColumnNorm" begin
+        for T in (Float64, ComplexF64)
+            alg = LinearSolve.FastQRFactorization(ColumnNorm())
+            A1 = T[1 4; 0 1]
+            b1 = T[9, 2]
+            cache = init(LinearProblem(copy(A1), copy(b1)), alg)
+            @test solve!(cache).u ≈ A1 \ b1
+
+            resize!(cache, 3)
+            A2 = zeros(T, 3, 3)
+            A2[1, 2] = 1
+            b2 = zeros(T, 3)
+            b2[1] = 1
+            cache.A = copy(A2)
+            cache.b = copy(b2)
+            cache.u = zeros(T, 3)
+            sol = solve!(cache)
+            @test sol.u ≈ T[0, 1, 0]
+            @test A2 * sol.u ≈ b2
+        end
     end
 
     @testset "SVDFactorization" begin

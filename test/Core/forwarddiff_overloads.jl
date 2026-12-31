@@ -869,9 +869,10 @@ end
 
 # https://github.com/SciML/LinearSolve.jl/issues/1368
 @testset "Symmetric and Hermitian matrices of duals" begin
-    P = rand(6, 6) + 6I  # not symmetric, so the two triangles give different matrices
-    E = rand(6, 6)
-    b = rand(6)
+    # Distinct triangles exercise both storage orders.
+    P = [sin(i + 2j) for i in 1:6, j in 1:6] + 6I
+    E = [cos(2i - j) for i in 1:6, j in 1:6]
+    b = Float64.(1:6)
     for S in (identity, sparse), W in (Symmetric, Hermitian), (u1, u2) in ((:U, :L), (:L, :U)),
             alg in (nothing, LUFactorization())
         function f(t)

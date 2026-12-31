@@ -818,6 +818,9 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 else
                     fact = lu!(cacheval, A, check = false)
                 end
+            elseif A isa Matrix && cacheval isa LU && eltype(cacheval) !== eltype(A)
+                # Out-of-place LU normalizes the factor scalar type.
+                fact = lu(A, _normalize_pivot(alg.pivot); check = false)
             elseif cache.alias_A && !issparsematrix(A) &&
                     !(A isa GPUArraysCore.AnyGPUArray) &&
                     ArrayInterface.can_setindex(typeof(A))
@@ -1007,7 +1010,12 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.lu_instance(_wrapper_standin(convert(AbstractMatrix, A)))
+    Amat = convert(AbstractMatrix, A)
+    luinst = ArrayInterface.lu_instance(_wrapper_standin(Amat))
+    if Amat isa Matrix && luinst isa LinearAlgebra.LU && eltype(luinst) !== eltype(Amat)
+        return lu(similar(Amat, 0, 0); check = false)
+    end
+    return luinst
 end
 
 function init_cacheval(
@@ -2509,7 +2517,7 @@ end
     NormalCholeskyFactorization(; pivot = nothing)
 
 A fast factorization which solves the normal equations `A' * A * u = A' * b` with a
-Cholesky factorization of `Symmetric(A' * A)`. Can be much faster than LU
+Cholesky factorization of `Hermitian(A' * A)`. Can be much faster than LU
 factorization, but squares the condition number of `A` and thus should only be
 applied to well-conditioned matrices.
 
@@ -2546,7 +2554,7 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return cholesky(Symmetric((A)' * A))
+    return cholesky(Hermitian((A)' * A))
 end
 
 function init_cacheval(
@@ -2602,9 +2610,9 @@ end
 
 function _normalchol_factorize!(fact, A, alg)
     return if issparsematrixcsc(A) || A isa GPUArraysCore.AnyGPUArray || A isa SMatrix
-        cholesky(Symmetric((A)' * A); check = false)
+        cholesky(Hermitian((A)' * A); check = false)
     else
-        cholesky(Symmetric((A)' * A), _normalize_pivot(alg.pivot); check = false)
+        cholesky(Hermitian((A)' * A), _normalize_pivot(alg.pivot); check = false)
     end
 end
 

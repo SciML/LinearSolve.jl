@@ -15,10 +15,8 @@ const KLU = LinearSolve.KLU
 
 # ParU return codes  (ParU_Info enum, see ParU.h)
 const PARU_SUCCESS = Int32(0)
-const PARU_OUT_OF_MEMORY = Int32(-1)
 const PARU_INVALID = Int32(-2)
 const PARU_SINGULAR = Int32(-3)
-const PARU_TOO_LARGE = Int32(-4)
 
 #-------------------------------------------------------------------------------
 # ParU's memory stays off Julia's GC accounting.

@@ -42,6 +42,27 @@ end
     test_interface(ParUFactorization(), prob1, prob2)
     test_interface(ParUFactorization(reuse_symbolic = false), prob1, prob2)
 
+    @testset "Matrix right-hand sides" begin
+        A = sparse([4.0 1.0; 2.0 3.0])
+        B = [1.0 3.0; 2.0 4.0]
+        alg = ParUFactorization()
+        cache = init(LinearProblem(A, B), alg)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ A \ B
+
+        cache.b = reverse(B; dims = 2)
+        @test solve!(cache).u ≈ A \ cache.b
+
+        cache.b = similar(B, size(B, 1), 0)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test size(sol.u) == size(cache.b)
+
+        singular = solve(LinearProblem(spzeros(size(A)...), B), alg; verbose = false)
+        @test !SciMLBase.successful_retcode(singular)
+    end
+
     @testset "Cache reuse with matrix update" begin
         cache = SciMLBase.init(prob1, ParUFactorization(); cache_kwargs...)
         y = solve!(cache)

@@ -304,6 +304,15 @@ function SciMLBase.solve!(
         )
     end
 
+    b = cache.b
+    if b isa AbstractMatrix
+        rows = size(b, 1)
+        expected_rows = size(A, 1)
+        rows == expected_rows || throw(
+            DimensionMismatch("ParU matrix RHS has $rows rows, expected $expected_rows")
+        )
+    end
+
     ctrl = paru_cache.control
 
     if cache.isfresh
@@ -382,7 +391,7 @@ function SciMLBase.solve!(
         )
     end
 
-    b = cache.b
+    nrhs = b isa AbstractMatrix ? Int64(size(b, 2)) : Int64(1)
     b_vec = paru_cache.b_vec
     x_vec = paru_cache.x_vec
     nb = length(b)
@@ -393,21 +402,24 @@ function SciMLBase.solve!(
     copyto!(b_vec, b)
     sym = paru_cache.sym
     num = paru_cache.num
-    info = _with_uncounted_suitesparse_allocator() do
-        if b isa AbstractMatrix
-            nrhs = Int64(size(b, 2))
-            nrhs == 0 && return PARU_SUCCESS
+    info = if nrhs == 0
+        PARU_SUCCESS
+    elseif b isa AbstractMatrix
+        _with_uncounted_suitesparse_allocator() do
             return ccall(
                 (:ParU_C_Solve_AXB, libparu), Int32,
                 (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
                 sym, num, nrhs, b_vec, x_vec, ctrl
             )
         end
-        return ccall(
-            (:ParU_C_Solve_Axb, libparu), Int32,
-            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
-            sym, num, b_vec, x_vec, ctrl
-        )
+    else
+        _with_uncounted_suitesparse_allocator() do
+            return ccall(
+                (:ParU_C_Solve_Axb, libparu), Int32,
+                (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
+                sym, num, b_vec, x_vec, ctrl
+            )
+        end
     end
     if info != PARU_SUCCESS
         @SciMLMessage("ParU solve failed (code $info)", cache.verbose, :solver_failure)

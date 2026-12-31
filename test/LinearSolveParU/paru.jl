@@ -36,6 +36,19 @@ function test_interface(alg, prob1, prob2)
     return @test A2 * y ≈ b2
 end
 
+struct AllocatorDepthRHS <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+    max_depth::Base.RefValue{Int}
+end
+
+Base.size(b::AllocatorDepthRHS) = size(b.data)
+function Base.size(b::AllocatorDepthRHS, dim::Integer)
+    ext = Base.get_extension(LinearSolve, :LinearSolveParUExt)
+    b.max_depth[] = max(b.max_depth[], ext.UNCOUNTED_DEPTH[])
+    return size(b.data, dim)
+end
+Base.getindex(b::AllocatorDepthRHS, i::Int, j::Int) = b.data[i, j]
+
 @testset "ParU Factorization" begin
     @test Base.get_extension(LinearSolve, :LinearSolveParUExt) !== nothing
 
@@ -53,6 +66,21 @@ end
 
         cache.b = reverse(B; dims = 2)
         @test solve!(cache).u ≈ A \ cache.b
+
+        cache.b = ones(size(B, 1) + 1, size(B, 2))
+        @test_throws DimensionMismatch solve!(cache)
+        cache.b = B
+        @test solve!(cache).u ≈ A \ B
+
+        column = B[:, 1:1]
+        tracked = AllocatorDepthRHS(column, Ref(-1))
+        tracked_cache = init(
+            LinearProblem(A, tracked; u0 = similar(column)), alg;
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        tracked.max_depth[] = -1
+        @test solve!(tracked_cache).u ≈ A \ column
+        @test tracked.max_depth[] == 0
 
         cache.b = similar(B, size(B, 1), 0)
         sol = solve!(cache)

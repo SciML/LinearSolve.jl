@@ -204,6 +204,40 @@ end
         @test_throws ArgumentError KLU.KLUFactorization(sparse(A / 1)).lnz
     end
 
+    @testset "KLU solve into a padded view" begin
+        KLU = LinearSolve.KLU
+        for T in (Float64, ComplexF64)
+            M = rand(T, 6, 6) + 6I
+            K = KLU.klu(sparse(M))
+            B0 = rand(T, 8, 3)
+            for (F, R) in ((K, M), (transpose(K), transpose(M)), (adjoint(K), M'))
+                B = copy(B0)
+                ldiv!(F, view(B, 1:6, :))
+                @test B[1:6, :] ≈ R \ B0[1:6, :]
+                @test B[7:8, :] == B0[7:8, :]
+
+                for cols in (2:-1:2, 3:-1:1, 3:-2:1), check in (true, false)
+                    B = copy(B0)
+                    KLU.solve!(F, view(B, 1:6, cols); check)
+                    @test B[1:6, cols] ≈ R \ B0[1:6, cols]
+                    @test B[7:8, :] == B0[7:8, :]
+                    rest = setdiff(1:3, cols)
+                    @test B[:, rest] == B0[:, rest]
+                end
+            end
+        end
+
+        M = rand(6, 6) + 6I
+        rhs = rand(6, 3)
+        store = fill(4.0, 8, 3)
+        sol = solve(
+            LinearProblem(sparse(M), rhs; u0 = view(store, 1:6, :)), KLUFactorization()
+        )
+        @test SciMLBase.successful_retcode(sol)
+        @test store[1:6, :] ≈ M \ rhs
+        @test all(==(4.0), store[7:8, :])
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)
@@ -394,6 +428,32 @@ end
         @test solve!(cache_sp).retcode == ReturnCode.Success
     end
 
+    @testset "Sparspak nonfinite solution return code" begin
+        A = spdiagm(-1 => ones(3), 1 => ones(3))
+        b = ones(4)
+        expected = [0.0, 1.0, 1.0, 0.0]
+        # Adding the diagonal for the positive control changes the sparsity pattern.
+        alg = SparspakFactorization(; reuse_symbolic = false)
+        cache = init(LinearProblem(A, b), alg)
+
+        for scale in (1, 2)
+            cache.b = scale * b
+            sol = solve!(cache)
+            if all(isfinite, sol.u)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ scale * expected
+            else
+                @test sol.retcode == ReturnCode.Failure
+            end
+        end
+
+        cache.A = A + 2I
+        cache.b = b
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ [0.4, 0.2, 0.2, 0.4]
+    end
+
     @testset "Sparspak Factorization (Float64x1)" begin
         A1 = sparse(A / 1) .|> Float64x1
         b1 = rand(n) .|> Float64x1
@@ -504,6 +564,44 @@ end
         test_interface(LinearSolve.FastQRFactorization(), prob1, prob2)
         # Column pivoting has its own workspace type.
         test_interface(LinearSolve.FastQRFactorization(ColumnNorm()), prob1, prob2)
+
+        @testset "Column-pivoted refactorization frees the pivot search" begin
+            for T in (Float64, ComplexF64)
+                alg = LinearSolve.FastQRFactorization(ColumnNorm())
+                A1 = T[1 4; 0 1; 0 0]
+                b1 = T[9, 2, 0]
+                cache = init(LinearProblem(copy(A1), copy(b1)), alg)
+                expected1 = qr(A1, ColumnNorm()) \ b1
+                @test solve!(cache).u ≈ expected1
+
+                A2 = T[0 1; 0 0; 0 0]
+                b2 = T[1, 0, 0]
+                cache.A = copy(A2)
+                cache.b = copy(b2)
+                sol = solve!(cache)
+                @test sol.u ≈ T[0, 1]
+                @test A2 * sol.u ≈ b2
+            end
+        end
+
+        @testset "Column-pivoted solve of an aliased strided view" begin
+            parent = Float64[
+                1 2 0 1
+                0 3 1 0
+                0 0 1 2
+                0 0 0 1
+            ]
+            Aview = view(parent, 1:3, 1:2)
+            @test strides(Aview) == (1, 4)
+            Aexpected = copy(Aview)
+            b = [1.0, 2.0, 3.0]
+            expected = qr(Aexpected, ColumnNorm()) \ b
+            cache = init(
+                LinearProblem(Aview, copy(b)), LinearSolve.FastQRFactorization(ColumnNorm());
+                alias = LinearAliasSpecifier(alias_A = true)
+            )
+            @test solve!(cache).u ≈ expected
+        end
     end
 
     @testset "FastQRFactorization refactor with column pivoting ($T)" for T in (Float64, ComplexF64)
@@ -1253,6 +1351,37 @@ end
             pd = Q * Q' + 20I
             @test solve(LinearProblem(Symmetric(pd), bind)).retcode == ReturnCode.Success
         end
+
+        @testset "Int32 indices" begin
+            rng = Random.MersenneTwister(1)
+            Q = sprand(rng, 30, 30, 0.1)
+            A = SparseMatrixCSC{Float64, Int32}(Q * Q' + 30I)
+            b = rand(rng, 30)
+            for W in (A, Symmetric(A), Hermitian(A))
+                sol = solve(LinearProblem(W, b), CHOLMODFactorization())
+                @test sol.retcode == ReturnCode.Success
+                @test A * sol.u ≈ b
+            end
+            sol = solve(LinearProblem(Symmetric(A), b))
+            @test sol.retcode == ReturnCode.Success
+            @test A * sol.u ≈ b
+
+            Ac = SparseMatrixCSC{ComplexF64, Int32}(Q * Q' + 30I + im * (Q - Q'))
+            sol = solve(LinearProblem(Hermitian(Ac), complex(b)), CHOLMODFactorization())
+            @test Ac * sol.u ≈ b
+
+            cache = init(LinearProblem(Symmetric(A), b), CHOLMODFactorization())
+            solve!(cache)
+            A2 = A + 5I
+            cache.A = Symmetric(A2)
+            @test A2 * solve!(cache).u ≈ b
+
+            # indefinite: `cholesky` fails and the `ldlt!` fallback solves it
+            Aind = SparseMatrixCSC{Float64, Int32}(sparse([2.0 1.0; 1.0 -3.0]))
+            sol = solve(LinearProblem(Symmetric(Aind), [1.0, 2.0]), CHOLMODFactorization())
+            @test sol.retcode == ReturnCode.Success
+            @test Aind * sol.u ≈ [1.0, 2.0]
+        end
     end
 
     @testset "Preconditioners" begin
@@ -1752,6 +1881,27 @@ end
     reinit!(cache; A = B1, b = b1)
     u = solve!(cache)
     @test norm(u - u0, Inf) < 1.0e-8
+end
+
+if Base.USE_GPL_LIBS
+    @testset "CholeskyFactorization on a transposed or adjoint sparse matrix" begin
+        S = sparse([4.0 1 0 0; 1 5 1 0; 0 1 3 1; 0 0 1 6])
+        H = sparse(ComplexF64[4 1im 0 0; -1im 5 1 0; 0 1 3 1im; 0 0 -1im 6])
+        for A in (S, SparseMatrixCSC{Float64, Int32}(S), Float32.(S), H, SparseArrays.fixed(S)),
+                wrap in (transpose, adjoint)
+
+            W = wrap(A)
+            b = ones(eltype(A), 4)
+            cache = init(LinearProblem(W, b), CholeskyFactorization())
+            @test solve!(cache).u ≈ Matrix(W) \ b
+            cache.b = 2b
+            @test solve!(cache).u ≈ Matrix(W) \ (2b)
+            A2 = copy(A)
+            nonzeros(A2) .*= 2
+            cache.A = wrap(A2)
+            @test solve!(cache).u ≈ Matrix(W) \ b
+        end
+    end
 end
 
 @testset "ParallelSolves" begin

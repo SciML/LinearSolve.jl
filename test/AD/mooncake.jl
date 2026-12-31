@@ -778,17 +778,40 @@ end
     end
 end
 
-@testset "ChainRules low-level solve pullback" begin
+@testset "ChainRules structured solve pullback" begin
+    ext = Base.get_extension(LinearSolve, :LinearSolveMooncakeExt)
     A = sparse([3.0 0.0; 1.0 2.0])
     b = [2.0, 1.0]
     prob, constructor_pullback = CRC.rrule(LinearProblem, A, b, SciMLBase.NullParameters())
-    _, solve_pullback = CRC.rrule(SciMLBase.__solve, prob, LUFactorization())
+    u = Matrix(A) \ b
+    @test ext._solve_structured(prob, LUFactorization()).u ≈ u
+    sol, solve_pullback = CRC.rrule(ext._solve_structured, prob, LUFactorization())
+    @test sol.u ≈ u
     du = [1.0, 2.0]
     _, dprob, _ = solve_pullback(du)
     _, dA, db, _ = constructor_pullback(dprob)
     λ = Matrix(A)' \ du
-    @test dA ≈ -λ * (Matrix(A) \ b)'
+    @test dA ≈ -λ * u'
     @test db ≈ λ
+end
+
+@testset "Mooncake sparse solve dispatch with a stored zero" begin
+    A = sparse([1, 2, 1, 2], [1, 1, 2, 2], [3.0, 1.0, 0.0, 2.0])
+    b = [2.0, 1.0]
+    du = [2.0, 1.0]
+    u = Matrix(A) \ b
+    λ = Matrix(A)' \ du
+    dA = -λ * u'
+
+    default_loss(A, b) = dot(du, solve(LinearProblem(A, b), nothing).u)
+    explicit_loss(A, b) = dot(du, solve(LinearProblem(A, b), LUFactorization(); reltol = 1.0e-10).u)
+    for loss in (default_loss, explicit_loss)
+        cache = Mooncake.prepare_gradient_cache(loss, A, b)
+        value, grad = Mooncake.value_and_gradient!!(cache, loss, A, b)
+        @test value ≈ dot(du, u)
+        @test grad[2].fields.nzval ≈ vec(dA)
+        @test grad[3] ≈ λ
+    end
 end
 
 @testset "LinearProblem with immutable storage" begin

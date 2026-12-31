@@ -23,10 +23,15 @@ const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 @from_chainrules MinimalCtx Tuple{
     typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
 } true ReverseMode
-@from_chainrules MinimalCtx Tuple{typeof(SciMLBase.__solve), StructuredProblem, SolveAlgorithm} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
     Type{<:LinearProblem}, Matrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
+
+function _solve_structured(prob::StructuredProblem, alg::SolveAlgorithm; kwargs...)
+    return SciMLBase.solve(prob, alg; kwargs...)
+end
+
+@from_chainrules MinimalCtx Tuple{typeof(_solve_structured), StructuredProblem, SolveAlgorithm} true ReverseMode
 
 struct StructuredProblemCotangent{A, D} <: ChainRulesCore.AbstractThunk
     primal_matrix::A
@@ -40,13 +45,7 @@ Base.propertynames(t::StructuredProblemCotangent, private::Bool = false) =
     propertynames(ChainRulesCore.unthunk(t), private)
 
 function ChainRulesCore.rrule(
-        ::typeof(SciMLBase.__solve), prob::LinearProblem, alg::SolveAlgorithm; kwargs...
-    )
-    return ChainRulesCore.rrule(SciMLBase.solve, prob, alg; kwargs...)
-end
-
-function ChainRulesCore.rrule(
-        ::typeof(SciMLBase.__solve), prob::StructuredProblem, alg::SolveAlgorithm; kwargs...
+        ::typeof(_solve_structured), prob::StructuredProblem, alg::SolveAlgorithm; kwargs...
     )
     sol, pullback = ChainRulesCore.rrule(SciMLBase.solve, prob, alg; kwargs...)
     function structured_pullback(dsol)
@@ -60,14 +59,14 @@ function Mooncake.rrule!!(
         ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
         alg::CoDual{Nothing}
     )
-    return Mooncake.rrule!!(zero_fcodual(SciMLBase.__solve), prob, alg)
+    return Mooncake.rrule!!(zero_fcodual(_solve_structured), prob, alg)
 end
 
 function Mooncake.rrule!!(
         ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
         alg::CoDual{<:SciMLLinearSolveAlgorithm}
     )
-    return Mooncake.rrule!!(zero_fcodual(SciMLBase.__solve), prob, alg)
+    return Mooncake.rrule!!(zero_fcodual(_solve_structured), prob, alg)
 end
 
 function Mooncake.rrule!!(
@@ -76,7 +75,7 @@ function Mooncake.rrule!!(
         alg::CoDual{Nothing}
     )
     return Mooncake.rrule!!(
-        kwcall, kwargs, zero_fcodual(SciMLBase.__solve), prob, alg
+        kwcall, kwargs, zero_fcodual(_solve_structured), prob, alg
     )
 end
 
@@ -86,7 +85,7 @@ function Mooncake.rrule!!(
         alg::CoDual{<:SciMLLinearSolveAlgorithm}
     )
     return Mooncake.rrule!!(
-        kwcall, kwargs, zero_fcodual(SciMLBase.__solve), prob, alg
+        kwcall, kwargs, zero_fcodual(_solve_structured), prob, alg
     )
 end
 

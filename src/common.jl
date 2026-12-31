@@ -1022,10 +1022,6 @@ function SciMLBase.solve(
     return solve!(cache)
 end
 
-function SciMLBase.__solve(prob::LinearProblem, alg, args...; kwargs...)
-    return SciMLBase.solve(prob, alg, args...; kwargs...)
-end
-
 function _solve_default!(cache::LinearCache)
     return solve!(cache, cache.alg)
 end

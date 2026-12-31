@@ -38,14 +38,18 @@ const _DenseStructuredWrapper = Union{
 # The factorizations of these have no cheap `*_instance` and the default solver builds its
 # cache slots at `init`, so type the slots from an empty wrapper instead of factorizing `A`.
 _wrapper_standin(A) = A
-_wrapper_standin(A::Symmetric{<:Number, <:Matrix}) = Symmetric(similar(parent(A), 0, 0))
-_wrapper_standin(A::Hermitian{<:Number, <:Matrix}) = Hermitian(similar(parent(A), 0, 0))
-_wrapper_standin(A::UpperTriangular{<:Any, <:Matrix}) = UpperTriangular(similar(parent(A), 0, 0))
-_wrapper_standin(A::LowerTriangular{<:Any, <:Matrix}) = LowerTriangular(similar(parent(A), 0, 0))
-function _wrapper_standin(A::UnitUpperTriangular{<:Any, <:Matrix})
+function _wrapper_standin(A::_DenseStructuredWrapper)
+    # Abstract storage can require the values to determine the factor type.
+    return isconcretetype(eltype(A)) ? _empty_wrapper(A) : A
+end
+_empty_wrapper(A::Symmetric) = Symmetric(similar(parent(A), 0, 0))
+_empty_wrapper(A::Hermitian) = Hermitian(similar(parent(A), 0, 0))
+_empty_wrapper(A::UpperTriangular) = UpperTriangular(similar(parent(A), 0, 0))
+_empty_wrapper(A::LowerTriangular) = LowerTriangular(similar(parent(A), 0, 0))
+function _empty_wrapper(A::UnitUpperTriangular)
     return UnitUpperTriangular(similar(parent(A), 0, 0))
 end
-function _wrapper_standin(A::UnitLowerTriangular{<:Any, <:Matrix})
+function _empty_wrapper(A::UnitLowerTriangular)
     return UnitLowerTriangular(similar(parent(A), 0, 0))
 end
 
@@ -1321,6 +1325,9 @@ function init_cacheval(
         Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    if A isa _DenseStructuredWrapper && !isconcretetype(eltype(A))
+        return qr(A, alg.pivot)
+    end
     return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
@@ -1629,8 +1636,11 @@ function init_cacheval(
     )
     A = convert(AbstractMatrix, A)
     # Julia 1.10's `hetrf!` rejects an empty complex matrix; `Symmetric` factorizes to the same type.
-    standin = A isa Hermitian{<:Complex} ? Symmetric(similar(parent(A), 0, 0)) :
+    standin = if A isa Hermitian{<:Complex} && isconcretetype(eltype(A))
+        Symmetric(similar(parent(A), 0, 0))
+    else
         _wrapper_standin(A)
+    end
     return ArrayInterface.bunchkaufman_instance(standin)
 end
 

@@ -1186,6 +1186,22 @@ end
     end
 end
 
+@testset "structured wrappers with abstract scalar storage" begin
+    A = Real[4.0f0 1.0f0; 1.0f0 3.0f0]
+    b = Float32[7, -1]
+    for (M, alg) in (
+            (Symmetric(A), QRFactorization(ColumnNorm(), false)),
+            (Hermitian(A), LUFactorization()),
+        )
+        @test LinearSolve._wrapper_standin(M) === M
+        if VERSION >= v"1.14.0-"
+            sol = solve(LinearProblem(M, b), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Float32[2, -1]
+        end
+    end
+end
+
 @testset "complex Hermitian default and BunchKaufman solves" begin
     rng = Random.MersenneTwister(1)
     n = 6

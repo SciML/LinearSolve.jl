@@ -52,6 +52,27 @@ function generic_lu_solve_allocations(cache, Awork, A)
     return @allocated solve!(cache)
 end
 
+function simplelu_consuming_solves(cache, n)
+    total = zero(eltype(cache.u))
+    for _ in 1:n
+        total += solve!(cache).u[1]
+    end
+    return total
+end
+
+function simplelu_mixed_warm_allocations(cache)
+    simplelu_consuming_solves(cache, 10)
+    return @allocated simplelu_consuming_solves(cache, 1000)
+end
+
+@testset "SimpleLU mixed-precision warm solves are allocation-free" begin
+    cache = init(
+        LinearProblem(reshape(Float32[3], 1, 1), [2.0]), SimpleLUFactorization()
+    )
+    @test simplelu_mixed_warm_allocations(cache) == 0
+    @test eltype(cache.u) === Float64
+end
+
 @testset "Wrapped LU refactorization reuses matrix storage" begin
     n = 128
     A = rand(n, n) + n * I

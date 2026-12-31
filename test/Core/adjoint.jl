@@ -250,6 +250,27 @@ end
     end
 end
 
+@testset "SimpleLU adjoint after reinit with the previous result" begin
+    alg = SimpleLUFactorization()
+    A = [2.0 1.0; 0.0 4.0]
+    expected_forward = A \ [4.0, 8.0]
+    @testset "alias = $alias" for alias in (true, false)
+        cache = init(LinearProblem(A, [4.0, 8.0]), alg; alias)
+        rhs = solve!(cache).u
+        @test rhs ≈ expected_forward
+        rhs_snapshot = copy(rhs)
+        expected = adjoint(A) \ rhs_snapshot
+        LinearSolve.reinit!(cache; b = rhs)
+        for _ in 1:2
+            sol = solve!(cache; adjoint = true)
+            @test sol.retcode == ReturnCode.Success
+            @test rhs == rhs_snapshot
+            @test sol.u ≈ expected
+            @test sol.u === cache.u
+        end
+    end
+end
+
 @testset "Uncached factorization adjoint fallback" begin
     diagonal = rand(n) .+ 1
     A_diagonal = Diagonal(diagonal)

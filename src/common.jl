@@ -1063,6 +1063,8 @@ function _batch_buffer!(cache, src)
     return u
 end
 
+_adjoint_output_buffer!(cache, alg, src) = _batch_buffer!(cache, src)
+
 function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
     alg = cache.alg
     b = cache.b
@@ -1079,7 +1081,7 @@ function _solve_adjoint!(cache::LinearCache, args...; kwargs...)
         end
     end
     u, retcode = _adjoint_solve_result(cache, b)
-    copyto!(_batch_buffer!(cache, u), u)
+    copyto!(_adjoint_output_buffer!(cache, alg, u), u)
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing; retcode
     )

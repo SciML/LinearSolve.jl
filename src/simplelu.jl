@@ -209,6 +209,17 @@ function _init_u0(::SimpleLUFactorization, A, b, _)
     return zeros(promote_type(eltype(A), eltype(b)), size(A, 2))
 end
 
+function _simplelu_output_buffer!(cache)
+    u = cache.u
+    if Base.mightalias(u, cache.A) || Base.mightalias(u, cache.b)
+        u = similar(u)
+        cache.u = u
+    end
+    return u
+end
+
+_adjoint_output_buffer!(cache, ::SimpleLUFactorization, _) = _simplelu_output_buffer!(cache)
+
 function update_cacheval!(cache, cacheval::LUSolver{T}, name::Symbol, x) where {T}
     if (name === :A || name === :b) && Base.mightalias(cache.u, x) && cache.u isa Vector
         n = name === :A ? size(x, 2) : length(x)
@@ -227,11 +238,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::SimpleLUFactorization; kwargs
     end
     cache.cacheval.b .= cache.b
     y = simplelu_solve!(cache.cacheval)
-    u = if Base.mightalias(cache.u, cache.A) || Base.mightalias(cache.u, cache.b)
-        copy(y)
-    else
-        copyto!(cache.u, y)
-    end
+    u = copyto!(_simplelu_output_buffer!(cache), y)
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing;
         retcode = ReturnCode.Success

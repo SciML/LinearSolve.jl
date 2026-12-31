@@ -2,7 +2,9 @@ using LinearSolve, Test
 using SparseArrays, LinearAlgebra
 using Krylov
 using Random
+using StaticArrays
 
+Random.seed!(1234)
 m, n = 13, 3
 
 A = rand(m, n)
@@ -321,6 +323,7 @@ end
 
 
 @testset "LS family preconditioning" begin
+    Random.seed!(1234)
     m, n = 30, 10
     A = randn(m, n)
     b = randn(m)
@@ -374,4 +377,78 @@ end
     sol = solve(LinearProblem(Al, bl), KrylovJL(KrylovAlg = Krylov.cg_lanczos!))
     @test SciMLBase.successful_retcode(sol)
     @test sol.u ≈ Al \ bl rtol = 1.0e-6
+end
+
+@testset "NormalCholeskyFactorization reuses its buffers" begin
+    function refactor_solve!(cache, A, b)
+        cache.A = A
+        cache.b = b
+        return solve!(cache)
+    end
+    allocs_refactor(cache, A, b) = @allocated refactor_solve!(cache, A, b)
+    allocs_solve(cache) = @allocated solve!(cache)
+    for T in (Float64, ComplexF64), pivot in (NoPivot(), RowMaximum())
+        A = rand(T, 40, 6)
+        b = rand(T, 40)
+        cache = init(
+            LinearProblem(copy(A), copy(b)), NormalCholeskyFactorization(; pivot)
+        )
+        @test solve!(cache).u ≈ A \ b
+        for _ in 1:3
+            A = rand(T, 40, 6)
+            b = rand(T, 40)
+            sol = refactor_solve!(cache, copy(A), copy(b))
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ A \ b
+        end
+    end
+
+    A = rand(40, 6)
+    b = rand(40)
+    for T in (Float64, ComplexF64)
+        At = T.(A)
+        bt = T.(b)
+        cache = init(LinearProblem(copy(At), copy(bt)), NormalCholeskyFactorization())
+        solve!(cache)
+        refactor_solve!(cache, At, bt)
+        @test allocs_refactor(cache, At, bt) == 0
+        @test allocs_solve(cache) == 0
+    end
+
+    # LAPACK's positive-pivot test misses NaN, so a NaN in `A` must still be reported.
+    for T in (Float64, ComplexF64)
+        An = T.(A)
+        An[2, 2] = NaN
+        @test solve(
+            LinearProblem(An, T.(b)), NormalCholeskyFactorization(); verbose = false
+        ).retcode == ReturnCode.Failure
+    end
+
+    A = rand(5, 5) + 5I
+    b = rand(5)
+    bc = copy(b)
+    cache = init(
+        LinearProblem(A, b; u0 = b), NormalCholeskyFactorization();
+        alias = LinearAliasSpecifier(alias_b = true)
+    )
+    @test cache.u === cache.b
+    @test solve!(cache).u ≈ A \ bc
+
+    cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
+    @test solve!(cache).retcode == ReturnCode.Singular
+end
+
+@testset "NormalCholeskyFactorization on complex non-strided A" begin
+    M = ComplexF64[i == j ? 4 + i : 0.1 * (i + 2j) + 0.3im * (i - j) for i in 1:5, j in 1:5]
+    b = ComplexF64.(1:5)
+    for A in (Tridiagonal(M), UpperTriangular(M), M', sparse(Tridiagonal(M)), SMatrix{5, 5}(M)),
+            pivot in (NoPivot(), RowMaximum())
+
+        sol = solve(LinearProblem(A, b), NormalCholeskyFactorization(; pivot))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ Matrix(A) \ b
+    end
+    # a static `b` takes the direct static solve instead of the cache
+    sol = solve(LinearProblem(SMatrix{5, 5}(M), SVector{5}(b)), NormalCholeskyFactorization())
+    @test sol.u ≈ M \ b
 end

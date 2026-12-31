@@ -65,14 +65,12 @@ unanalyzable_mods = (
     LinearSolve.NonstructuralZeros, LinearSolve.WarmStart, LinearSolve.KLU,
 )
 
-# SciMLLogging names pulled in by the @verbosity_specifier macro expansion, plus
-# @set! reached by extensions via LinearSolve.@set! — both look stale to EI because
-# their only uses are through macro-generated / downstream-extension code.
+# SciMLLogging names pulled in by the @verbosity_specifier macro expansion look
+# stale to EI because their only uses are through macro-generated code.
 sciml_logging_macro_imports = (
     :AbstractVerbositySpecifier, :AbstractVerbosityPreset,
     :None, :Minimal, :Standard, :Detailed, :All,
 )
-extension_imports = (Symbol("@set!"),)
 
 # Algorithm types the BandedMatrices / FastAlmostBandedMatrices extensions reference
 # only from inside `for alg in (...) @eval ... end` loops. They must be imported for
@@ -140,15 +138,21 @@ linearsolve_internal_accesses = (
     :NONPERSISTENT_ZERO_FRACTION, :PERSISTENT_ZERO_FRACTION_THRESHOLD,
     :PrecompileTools, :SciMLLinearSolveAlgorithm, :SupernodalLU,
     :_SLATE_JLL_LIBPATH, :_SPARSE_LU_FALLBACK_ALGORITHMS, :_SPARSE_ONLY_ALGORITHMS,
-    :__is_extension_loaded, :__nonstructural_zeros, :_adjoint_factorization_solve,
-    :_adjoint_krylov_solve, :_adjoint_precs, :_adjoint_solve, :_can_reuse_cache_factorization,
+    :__is_extension_loaded, :__nonstructural_zeros, Symbol("_add_nonsquare_pullback!"),
+    :_adjoint_factorization_solve,
+    :_adjoint_krylov_solve, :_adjoint_operand, :_adjoint_precs, :_adjoint_solve,
+    :_can_reuse_cache_factorization,
     :_check_matrix_support, :_check_preconditioner_support, :_check_residual_safety,
+    :_lu_from_scratch, Symbol("_solve_lu!"), Symbol("_solve_lu_once!"),
+    :_default_adjoint_uses_forward_factors,
     :_custom_adjoint_factorization_solve, :_custom_cache_factorization,
     :_custom_can_reuse_adjoint_factorization, Symbol("_direct_lu_factorize!"),
-    Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv,
-    :_init_cacheval,
-    :_isidentity_struct, Symbol("_ldiv!"), :_select_eigenpairs, :_sym_givens,
-    :cudss_loaded, :default_alias_A, :default_num_eigenpairs, :default_tol,
+    Symbol("_direct_lu_solve!"), Symbol("_fast_sym_givens!"), :_has_ldiv, :_gmres_blocksize,
+    :_has_ldiv, :_init_cacheval,
+    :_isidentity_struct, Symbol("_ldiv!"), :_original_A, :_qr_fallback_adjoint_eval, :_select_eigenpairs,
+    Symbol("_solve_default!"), :_snapshot_forward_solver, :_sym_givens, :_used_sparse_qr_fallback,
+    :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
+    :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
     :handle_sparsematrixcsc_lu, :init_cacheval, :init_sparse_reduction, :is_cusparse,
     :is_cusparse_csc, :is_cusparse_csr, :is_underdetermined, :issparsematrix,
@@ -163,6 +167,7 @@ linearsolve_internal_accesses = (
     Symbol("_panel_upper_trsm!"), Symbol("_unit_lower_solve!"),
     Symbol("_upper_solve!"), :nperturbed, :snlu, Symbol("snlu!"),
     Symbol("solve!"),
+    :chain_plan, :chain_pattern_matches, Symbol("chain_refactor!"), Symbol("chain_solve!"),
 )
 
 # Non-public names of stdlib / backend packages accessed with a qualified path,
@@ -172,13 +177,15 @@ linearsolve_internal_accesses = (
 external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
-    :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    # Base.Broadcast
+    :broadcasted, :instantiate,
     # LinearAlgebra (+ .BLAS / .LAPACK)
     :AdjointFactorization, :BlasFloat, :BlasInt, :PivotingStrategy, :QRCompactWY,
     :QRIteration, :TransposeFactorization, :_check_lu_success, Symbol("_ipiv_rows!"),
     :checknonsingular, :generic_lufact!, :lupivottype, :lutype, :get_config,
     :get_num_threads, :set_num_threads, :chkfinite, :chklapackerror, :chktrans,
-    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"),
+    Symbol("geqp3!"), Symbol("geqrt!"), Symbol("getrf!"), Symbol("potrf!"), Symbol("laic1!"),
     # SparseArrays (+ .SPQR)
     :AbstractSparseMatrixCSC, :CHOLMOD, :SPQR, :UMFPACK, :getcolptr, :QRSparse,
     # AMDGPU (+ .rocBLAS / .rocSOLVER)
@@ -233,7 +240,7 @@ run_qa(
         no_stale_explicit_imports = (;
             allow_unanalyzable = unanalyzable_mods,
             ignore = (
-                sciml_logging_macro_imports..., extension_imports...,
+                sciml_logging_macro_imports...,
                 eval_generated_imports...,
             ),
         ),
@@ -247,7 +254,8 @@ run_qa(
         all_explicit_imports_via_owners = (;
             ignore = (
                 Symbol("@blasfunc"), :AbstractSciMLOperator, :ArrayInterface,
-                :UMFPACK_OK, :chkstride1, :init, :inv, :solve, Symbol("solve!"),
+                :UMFPACK_OK, :chkstride1, :init,
+                :inv, :solve, Symbol("solve!"),
             ),
         ),
         # CUDACore and cuSPARSE are reached through cuSOLVER / CUDSS, which are the

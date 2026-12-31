@@ -227,15 +227,10 @@ singular = LS.solve(LS.LinearProblem(LS.LowRankUpdatedMatrix(Asing, usg, vsg), r
 singular.retcode
 ```
 
-Here `A + u v^{*}` is `diag(0, 1, 1, 1)`, genuinely singular. The solve logs the failure and
-returns a non-success retcode rather than dividing by a near-zero pivot and handing back a
-plausible-looking vector. Check `sol.retcode` for the same reason you would with any other
-factorization: a singular system is a fact about your problem, and the solver's job is to
-say so.
-
-The same reporting covers the case where `A` is fine but the update is not. `A` and the
-capacitance matrix are factorized separately, so a failure of either one produces the same
-non-success retcode.
+Here `A + u v^{*}` is `diag(0, 1, 1, 1)`. The base factorization succeeds and the
+capacitance matrix is singular, so the solve returns `ReturnCode.Singular`.
+If the base factorization fails, the solve returns `ReturnCode.Failure` because
+the updated matrix may still be invertible.
 
 ## Limits
 

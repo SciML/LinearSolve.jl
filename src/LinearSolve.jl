@@ -41,7 +41,6 @@ using SciMLStructures: SciMLStructures
 using SciMLLogging: SciMLLogging, @SciMLMessage, verbosity_to_int,
     AbstractVerbositySpecifier, AbstractVerbosityPreset,
     Silent, InfoLevel, WarnLevel, MessageLevel, None, Minimal, Standard, Detailed, All
-using Setfield: Setfield, @set!
 using DocStringExtensions: DocStringExtensions
 using EnumX: EnumX
 using Markdown: Markdown
@@ -370,6 +369,7 @@ EnumX.@enumx DefaultAlgorithmChoice begin
     MetalLUFactorization
     SparseColumnPivotedQRFactorization
     LHLFactorization
+    KrylovJL_GMRES_ILU0
 end
 
 # Autotune preference constants - loaded once at package import time
@@ -401,6 +401,8 @@ function is_algorithm_available(alg::DefaultAlgorithmChoice.T)
         return true  # SparseColumnPivotedQR is a hard dependency, always available
     elseif alg === DefaultAlgorithmChoice.LHLFactorization
         return true  # LHLFactorization.jl is a hard dependency, always available
+    elseif alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
+        return true  # Built-in pure-Julia ILU(0) + Krylov.jl, always available
     else
         # For extension-dependent algorithms not explicitly handled above,
         # we cannot easily check availability without trying to use them.
@@ -810,6 +812,8 @@ is_cusparse_csc(A) = false
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+include("ilu0.jl")
+include("default_sparse_ilu0.jl")
 if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
     include("alg_specs.jl")
 end
@@ -865,6 +869,7 @@ export LHLFactorization, lhl_for_newton, update_gamma!
 end
 
 export LinearSolveFunction, DirectLdiv!, show_algorithm_choices, InvPreconditioner
+export ILU0Preconditioner, ilu0, ilu0!, ILU0Precs
 
 export KrylovJL, KrylovJL_CG, KrylovJL_MINRES, KrylovJL_GMRES,
     KrylovJL_BICGSTAB, KrylovJL_LSMR, KrylovJL_CRAIGMR, KrylovJL_FGMRES, WarmStart,

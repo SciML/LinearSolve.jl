@@ -883,6 +883,9 @@ function SciMLBase.reinit!(
     return nothing
 end
 
+_primal_tolerance(tol) = tol
+_primal_tolerance(tol::Dual) = _primal_tolerance(ForwardDiff.value(tol))
+
 @inline function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
     # If the property is A or b, also update it in the LinearCache
     if sym === :A
@@ -896,7 +899,14 @@ end
     elseif hasfield(DualLinearCache, sym)
         setfield!(dc, sym, val)
     elseif hasfield(LinearSolve.LinearCache, sym)
-        setproperty!(dc.linear_cache, sym, val)
+        cache = dc.linear_cache
+        # Built-in floats cannot store Duals. A nested or custom tolerance field
+        # may be able to, so let its usual conversion handle the supplied value.
+        if (sym === :abstol || sym === :reltol) && cache isa LinearSolve.LinearCache &&
+                fieldtype(typeof(cache), sym) <: Union{Float16, Float32, Float64, BigFloat}
+            val = _primal_tolerance(val)
+        end
+        setproperty!(cache, sym, val)
     end
     return nothing
 end
@@ -926,6 +936,12 @@ get_dual_type(x) = nothing
 partial_vals(x::Dual{T, V, P}) where {T, V <: AbstractFloat, P} = ForwardDiff.partials(x)
 partial_vals(x::Dual{T, V, P}) where {T, V <: Dual, P} = ForwardDiff.partials(x)
 partial_vals(x::AbstractArray{<:Dual}) = map(ForwardDiff.partials, x)
+# `map` keeps the `Symmetric` wrapper on Julia 1.14, which rejects non-`Number` elements
+function partial_vals(x::Union{Symmetric{<:Dual}, Hermitian{<:Dual}})
+    D = eltype(x)
+    P = Partials{ForwardDiff.npartials(D), ForwardDiff.valtype(D)}
+    return map!(ForwardDiff.partials, similar(x, P, size(x)), x)
+end
 partial_vals(x) = nothing
 partial_vals!(out, x) = map!(partial_vals, out, x) # Update in-place
 # `map` over a sparse `Symmetric`/`Hermitian` visits all n^2 entries and stores every `Partials`

@@ -75,6 +75,13 @@ dual_prob = LinearProblem(A, b)
     end
     JET.@test_opt solve(prob, DiagonalFactorization())
     JET.@test_opt solve(prob, SimpleLUFactorization())
+
+    mixed_cache = init(
+        LinearProblem(reshape(Float32[3], 1, 1), [2.0]), SimpleLUFactorization()
+    )
+    solve!(mixed_cache)
+    @test (@inferred solve!(mixed_cache)).u === mixed_cache.u
+    @test eltype(mixed_cache.u) === Float64
     # JET.@test_opt solve(prob_spd, NormalCholeskyFactorization())
     # JET.@test_opt solve(prob, NormalBunchKaufmanFactorization())
 

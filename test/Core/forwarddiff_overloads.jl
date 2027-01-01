@@ -5,6 +5,7 @@ using LinearAlgebra
 using Random
 using SciMLBase: SciMLBase
 using SparseArrays
+using StaticArrays
 using BandedMatrices
 using ComponentArrays
 using Sparspak
@@ -62,6 +63,161 @@ end
     b_dual = [ForwardDiff.Dual(1.0, 1.0), ForwardDiff.Dual(2.0, 0.0)]
     sol = solve(LinearProblem(A_dual, b_dual), LUFactorization())
     @test dual_isapprox(sol.u, A_dual \ b_dual; rtol = 1.0e-9)
+end
+
+struct SimpleLUReadOnlyGuess <: AbstractVector{Float64}
+    values::Vector{Float64}
+end
+
+Base.size(guess::SimpleLUReadOnlyGuess) = size(guess.values)
+Base.getindex(guess::SimpleLUReadOnlyGuess, i::Int) = guess.values[i]
+
+@testset "SimpleLUFactorization writes the solution buffer" begin
+    alg = SimpleLUFactorization()
+    A = [4.0 1.0; 1.0 3.0]
+    b = [1.0, 2.0]
+    u0 = fill(7.0, 2)
+    cache = init(LinearProblem(A, b; u0 = copy(u0)), alg)
+    sol = solve!(cache)
+    @test sol.u === cache.u
+    @test cache.u ≈ A \ b
+
+    dual_A = ForwardDiff.Dual.(A, [1.0 0.0; 0.0 1.0])
+    dual_b = ForwardDiff.Dual.(b, [0.0, 1.0])
+    new_b = ForwardDiff.Dual.([3.0, 1.0], [0.5, -0.5])
+    dual_u0 = ForwardDiff.Dual.(u0, 0.0)
+    for (matrix, rhs, updated_rhs) in (
+            (dual_A, b, ForwardDiff.value.(new_b)),
+            (A, dual_b, new_b),
+            (dual_A, dual_b, new_b),
+        )
+        prob = LinearProblem(matrix, rhs; u0 = copy(dual_u0))
+        expected = matrix \ rhs
+        @test dual_isapprox(solve(prob, alg).u, expected; rtol = sqrt(eps(Float64)))
+        dual_cache = init(prob, alg)
+        @test dual_isapprox(solve!(dual_cache).u, expected; rtol = sqrt(eps(Float64)))
+        dual_cache.b = updated_rhs
+        @test dual_isapprox(
+            solve!(dual_cache).u, matrix \ updated_rhs; rtol = sqrt(eps(Float64))
+        )
+    end
+
+    A_complex = reshape(ComplexF64[2 + im], 1, 1)
+    b_real = [1.0]
+    expected_complex = ComplexF64[(2 - im) / 5]
+    sol_complex = solve(LinearProblem(A_complex, b_real), alg)
+    @test eltype(sol_complex.u) === ComplexF64
+    @test sol_complex.u ≈ expected_complex
+    cache_complex = init(LinearProblem(A_complex, b_real; u0 = [0.0]), alg)
+    sol_complex_cached = solve!(cache_complex)
+    @test sol_complex_cached.u === cache_complex.u
+    @test eltype(sol_complex_cached.u) === ComplexF64
+    @test sol_complex_cached.u ≈ expected_complex
+
+    A_f64 = reshape([3.0], 1, 1)
+    b_f32 = Float32[1.0]
+    sol_f64 = solve(LinearProblem(A_f64, b_f32), alg)
+    @test eltype(sol_f64.u) === Float64
+    @test abs(A_f64[1, 1] * sol_f64.u[1] - 1.0) < 1.0e-15
+    cache_f64 = init(LinearProblem(A_f64, b_f32; u0 = Float32[0.0]), alg)
+    sol_f64_cached = solve!(cache_f64)
+    @test sol_f64_cached.u === cache_f64.u
+    @test eltype(sol_f64_cached.u) === Float64
+    @test abs(A_f64[1, 1] * sol_f64_cached.u[1] - 1.0) < 1.0e-15
+
+    @testset "Initial guess $(typeof(guess))" for guess in (
+            SVector(0.0, 0.0), view(zeros(2), [1, 1]), SimpleLUReadOnlyGuess(zeros(2)),
+        )
+        prob = LinearProblem(A, b; u0 = guess)
+        @test A * solve(prob, alg).u ≈ b
+        guess_cache = init(prob, alg)
+        guess_sol = solve!(guess_cache)
+        @test guess_sol.u === guess_cache.u
+        @test A * guess_sol.u ≈ b
+        @test iszero(guess)
+    end
+
+    A_diag = [2.0 0.0; 0.0 4.0]
+    b_orig = [2.0, 8.0]
+    expected_diag = A_diag \ b_orig
+
+    @testset "Initial RHS overlap with alias = $alias" for alias in (true, false)
+        b_alias = copy(b_orig)
+        c_alias = init(LinearProblem(A_diag, b_alias; u0 = b_alias), alg; alias)
+        for _ in 1:2
+            sol = solve!(c_alias)
+            @test b_alias == b_orig
+            @test sol.u ≈ expected_diag
+            @test sol.u === c_alias.u
+        end
+    end
+
+    storage = [2.0, 8.0, 0.0]
+    c_view = init(LinearProblem(A_diag, view(storage, 1:2); u0 = view(storage, 2:3)), alg)
+    s1 = solve!(c_view)
+    s2 = solve!(c_view)
+    @test storage[1:2] == b_orig
+    @test s1.u ≈ expected_diag
+    @test s2.u ≈ expected_diag
+    @test s1.u === c_view.u
+
+    c_warm = init(LinearProblem(A_diag, copy(b_orig)), alg)
+    solve!(c_warm)
+    rhs_warm = copy(c_warm.u)
+    expected_warm = A_diag \ rhs_warm
+    c_warm.b = c_warm.u
+    s1 = solve!(c_warm)
+    s2 = solve!(c_warm)
+    @test c_warm.b == rhs_warm
+    @test s1.u ≈ expected_warm
+    @test s2.u ≈ expected_warm
+    @test s1.u === c_warm.u
+
+    storage_warm = [2.0, 8.0, 0.0, 0.0]
+    c_vw = init(
+        LinearProblem(A_diag, view(storage_warm, 1:2); u0 = view(storage_warm, 3:4)), alg
+    )
+    solve!(c_vw)
+    c_vw.b = view(storage_warm, 2:3)
+    rhs_vw = copy(c_vw.b)
+    expected_vw = A_diag \ rhs_vw
+    s1 = solve!(c_vw)
+    s2 = solve!(c_vw)
+    @test c_vw.b == rhs_vw
+    @test s1.u ≈ expected_vw
+    @test s2.u ≈ expected_vw
+
+    c_vw.b = view(c_vw.u, 1:2)
+    rhs_vw = copy(c_vw.b)
+    expected_vw = A_diag \ rhs_vw
+    for _ in 1:2
+        sol = solve!(c_vw)
+        @test c_vw.b == rhs_vw
+        @test sol.u ≈ expected_vw
+        @test sol.u === c_vw.u
+    end
+
+    buf_A = [2.0, 0.0, 0.0, 4.0]
+    A_orig_buf = copy(buf_A)
+    c_A = init(LinearProblem(reshape(buf_A, 2, 2), copy(b_orig); u0 = view(buf_A, 1:2)), alg)
+    s1 = solve!(c_A)
+    s2 = solve!(c_A)
+    @test buf_A == A_orig_buf
+    @test s1.u ≈ expected_diag
+    @test s2.u ≈ expected_diag
+    @test s1.u === c_A.u
+
+    c_A1 = init(LinearProblem(reshape([2.0], 1, 1), [6.0]), alg)
+    solve!(c_A1)
+    A1_val = copy(c_A1.u)
+    expected_A1 = [6.0 / A1_val[1]]
+    c_A1.A = reshape(c_A1.u, 1, 1)
+    s1 = solve!(c_A1)
+    s2 = solve!(c_A1)
+    @test c_A1.A == reshape(A1_val, 1, 1)
+    @test s1.u ≈ expected_A1
+    @test s2.u ≈ expected_A1
+    @test s1.u === c_A1.u
 end
 
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])

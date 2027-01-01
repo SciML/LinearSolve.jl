@@ -226,6 +226,53 @@ end
     end
 end
 
+@testset "SimpleLU cached adjoint with mixed element types" begin
+    alg = SimpleLUFactorization()
+    @testset "Complex RHS" begin
+        A = reshape([2.0], 1, 1)
+        cache = init(LinearProblem(A, ComplexF64[1]), alg)
+        solve!(cache)
+        cache.b = ComplexF64[2 + 4im]
+        sol = solve!(cache; adjoint = true)
+        @test sol.u == ComplexF64[1 + 2im]
+        @test sol.u === cache.u
+    end
+
+    @testset "Wider RHS" begin
+        A = reshape(Float32[3], 1, 1)
+        cache = init(LinearProblem(A, [2.0]), alg)
+        solve!(cache)
+        cache.b = [1.0]
+        sol = solve!(cache; adjoint = true)
+        @test eltype(sol.u) === Float64
+        @test abs(Float64(A[1, 1]) * sol.u[1] - cache.b[1]) < 1.0e-15
+        @test sol.u === cache.u
+    end
+end
+
+@testset "SimpleLU reinit with the previous result" begin
+    alg = SimpleLUFactorization()
+    A = [2.0 1.0; 0.0 4.0]
+    expected_forward = A \ [4.0, 8.0]
+    @testset "alias = $alias" for alias in (true, false)
+        @testset "adjoint = $use_adjoint" for use_adjoint in (false, true)
+            cache = init(LinearProblem(A, [4.0, 8.0]), alg; alias)
+            rhs = solve!(cache).u
+            @test rhs ≈ expected_forward
+            rhs_snapshot = copy(rhs)
+            expected = use_adjoint ? adjoint(A) \ rhs_snapshot : A \ rhs_snapshot
+            LinearSolve.reinit!(cache; b = rhs)
+            for _ in 1:2
+                sol = solve!(cache; adjoint = use_adjoint)
+                @test sol.retcode == ReturnCode.Success
+                @test rhs == rhs_snapshot
+                @test sol.u ≈ expected
+                @test sol.u === cache.u
+            end
+        end
+    end
+end
+
 @testset "Uncached factorization adjoint fallback" begin
     diagonal = rand(n) .+ 1
     A_diagonal = Diagonal(diagonal)

@@ -249,6 +249,21 @@ function LinearSolve.init_cacheval(
 end
 
 @static if Base.USE_GPL_LIBS
+    @static if VERSION >= v"1.14.0-DEV.0"
+        function LinearSolve.init_cacheval(
+                alg::LUFactorization,
+                A::Union{Symmetric{T, SparseMatrixCSC{T, Ti}}, Hermitian{T, SparseMatrixCSC{T, Ti}}},
+                b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+                verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+            ) where {T <: BLASELTYPES, Ti <: Union{Int32, Int64}}
+            # Julia's sparse wrapper LU promotes single precision to UMFPACK's types.
+            Tv = T <: Real ? Float64 : ComplexF64
+            Tv === Float64 && Ti === Int64 && return PREALLOCATED_UMFPACK
+            return SparseArrays.UMFPACK.UmfpackLU(
+                SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
+            )
+        end
+    end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{Float64, Int64}, b, u,
             Pl, Pr,
@@ -1760,6 +1775,34 @@ function LinearSolve.init_cacheval(
         assumptions::OperatorAssumptions
     )
     return nothing
+end
+
+# CHOLMOD needs a `SparseMatrixCSC`, so a wrapped one is factorized as the matrix it
+# stands for, and the slot is typed from a 1x1 of that type without factorizing `A`
+@static if Base.USE_GPL_LIBS
+    function LinearSolve.init_cacheval(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{T, <:AbstractSparseMatrixCSC},
+                Transpose{T, <:AbstractSparseMatrixCSC},
+            }, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        ) where {T <: BLASELTYPES}
+        Ti = eltype(rowvals(parent(A)))
+        return cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    function LinearSolve.do_factorization(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+                Transpose{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+            }, b, u
+        )
+        Ti = eltype(rowvals(parent(A)))
+        return LinearSolve.do_factorization(alg, SparseMatrixCSC{eltype(A), Ti}(A), b, u)
+    end
 end
 
 LinearSolve.PrecompileTools.@compile_workload begin

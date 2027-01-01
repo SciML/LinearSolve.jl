@@ -1,11 +1,8 @@
 using Pkg
 using SafeTestsets
 using SciMLTesting
-const LONGER_TESTS = false
 
 const GROUP = current_group(default = "All")
-
-const HAS_EXTENSIONS = true
 
 # Note on the dependency direction: LinearSolve is an "inverted-leaf" monorepo.
 # The root LinearSolve package does NOT depend on its lib/* sublibraries;
@@ -150,6 +147,7 @@ else
                     @time @safetestset "Static Arrays" include("AD/static_arrays.jl")
                     @time @safetestset "Caching Allocation Tests" include("AD/caching_allocation_tests.jl")
                     @time @safetestset "Enzyme Derivative Rules" include("AD/enzyme.jl")
+                    @time @safetestset "ReverseDiff LU cache" include("AD/reversediff_lu.jl")
                 end
                 return nothing
             end,
@@ -195,7 +193,7 @@ else
             "MPISolvers" => function ()
                 if !Base.Sys.iswindows()
                     activate_group_env(joinpath(@__DIR__, "MPISolvers"))
-                    if Base.Sys.islinux() && HAS_EXTENSIONS
+                    if Base.Sys.islinux()
                         @time @safetestset "LinearSolveHYPRE" include("LinearSolveHYPRE/hypretests.jl")
                         @time @safetestset "LinearSolvePETSc" include("LinearSolvePETSc/petsctests.jl")
                         @time @safetestset "LinearSolvePETScMPI" include("LinearSolvePETSc/petsctests_mpi.jl")
@@ -258,14 +256,14 @@ else
                 return nothing
             end,
             "LinearSolveHYPRE" => function ()
-                if Base.Sys.islinux() && HAS_EXTENSIONS
+                if Base.Sys.islinux()
                     activate_group_env(joinpath(@__DIR__, "LinearSolveHYPRE"))
                     @time @safetestset "LinearSolveHYPRE" include("LinearSolveHYPRE/hypretests.jl")
                 end
                 return nothing
             end,
             "LinearSolvePartitionedSolvers" => function ()
-                if Base.Sys.islinux() && HAS_EXTENSIONS
+                if Base.Sys.islinux()
                     activate_group_env(joinpath(@__DIR__, "LinearSolvePartitionedSolvers"))
                     @time @safetestset "LinearSolvePartitionedSolvers" include(
                         "LinearSolvePartitionedSolvers/partitionedsolverstests.jl"
@@ -277,7 +275,7 @@ else
                 return nothing
             end,
             "LinearSolvePETSc" => function ()
-                if Base.Sys.islinux() && HAS_EXTENSIONS
+                if Base.Sys.islinux()
                     activate_group_env(joinpath(@__DIR__, "LinearSolvePETSc"))
                     @time @safetestset "LinearSolvePETSc" include("LinearSolvePETSc/petsctests.jl")
                     @time @safetestset "LinearSolvePETScMPI" include("LinearSolvePETSc/petsctests_mpi.jl")
@@ -285,7 +283,7 @@ else
                 return nothing
             end,
             "LinearSolveSuperLUDIST" => function ()
-                if Base.Sys.islinux() && HAS_EXTENSIONS
+                if Base.Sys.islinux()
                     activate_group_env(joinpath(@__DIR__, "LinearSolveSuperLUDIST"))
                     @time @safetestset "LinearSolveSuperLUDIST" include("LinearSolveSuperLUDIST/superludist.jl")
                 end

@@ -1384,6 +1384,83 @@ end
         end
     end
 
+    @static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+        @testset "single-precision sparse wrapper LU" begin
+            function triangle_matrix(::Type{T}, ::Type{Ti}, uplo) where {T, Ti}
+                n = 6
+                rows = Ti[]
+                cols = Ti[]
+                vals = T[]
+                for i in 1:n
+                    push!(rows, Ti(i))
+                    push!(cols, Ti(i))
+                    push!(vals, T(4 + i / 10))
+                end
+                for i in 1:(n - 1)
+                    z = T <: Real ? T(-0.25 - i / 100) :
+                        T(-0.25 - i / 100 + im * (0.05 + i / 100))
+                    if uplo === :U
+                        push!(rows, Ti(i))
+                        push!(cols, Ti(i + 1))
+                    else
+                        push!(rows, Ti(i + 1))
+                        push!(cols, Ti(i))
+                    end
+                    push!(vals, z)
+                end
+                return sparse(rows, cols, vals, n, n)
+            end
+
+            function triangle_rhs(::Type{T}, n; reverse_order = false) where {T}
+                b = Vector{T}(undef, n)
+                for i in 1:n
+                    j = reverse_order ? n + 1 - i : i
+                    b[i] = T <: Real ? T(j) : T(j + im * (n + 1 - j) / 3)
+                end
+                return b
+            end
+
+            for W in (Symmetric, Hermitian), uplo in (:U, :L),
+                    T in (Float32, ComplexF32), Ti in (Int32, Int64)
+                A = triangle_matrix(T, Ti, uplo)
+                n = size(A, 1)
+                b = triangle_rhs(T, n)
+                wrapped = W(A, uplo)
+                cache = init(LinearProblem(wrapped, copy(b)), LUFactorization())
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+
+                F = lu(wrapped, check = false)
+                rtol = 100 * eps(real(T))
+                @test eltype(sol.u) === T
+                @test isapprox(sol.u, F \ b; rtol)
+
+                cacheval = LinearSolve.@get_cacheval(cache, :LUFactorization)
+                factor = hasproperty(cacheval, :fact) ? cacheval.fact : cacheval
+                workspace = hasproperty(cacheval, :workspace) ? cacheval.workspace : nothing
+                @test typeof(factor) === typeof(F)
+
+                b2 = triangle_rhs(T, n; reverse_order = true)
+                cache.b = copy(b2)
+                sol2 = solve!(cache)
+                @test sol2.retcode == ReturnCode.Success
+                @test isapprox(sol2.u, F \ b2; rtol)
+
+                cacheval2 = LinearSolve.@get_cacheval(cache, :LUFactorization)
+                factor2 = hasproperty(cacheval2, :fact) ? cacheval2.fact : cacheval2
+                @test factor2 === factor
+                workspace === nothing || @test cacheval2.workspace === workspace
+
+                A2 = 2A
+                wrapped2 = W(A2, uplo)
+                cache.A = wrapped2
+                sol3 = solve!(cache)
+                @test sol3.retcode == ReturnCode.Success
+                @test isapprox(sol3.u, lu(wrapped2, check = false) \ b2; rtol)
+            end
+        end
+    end
+
     @testset "Preconditioners" begin
         @testset "Vector Diagonal Preconditioner" begin
             x = rand(n, n)

@@ -681,6 +681,8 @@ _is_structure_rhs(b) = !(b isa AbstractArray) && SciMLStructures.isscimlstructur
 Wraps the flat `LinearCache` a structured right-hand side is actually solved on,
 keeping the caller's container and the `repack` that rebuilds it. See
 [`_is_structure_rhs`](@ref).
+
+Initial guesses for structured right-hand sides are supported for square systems.
 """
 mutable struct StructureLinearCache{C, B, U, R}
     cache::C
@@ -696,13 +698,19 @@ function SciMLBase.init(prob::LinearProblem, alg::SciMLLinearSolveAlgorithm, arg
         buffer, repack, _ = SciMLStructures.canonicalize(
             SciMLStructures.Tunable(), prob.b
         )
-        # `u0` can be the flat vector the solve runs on, or a container like `b`.
-        u0 = if prob.u0 === nothing
+        u0 = if prob.u0 === nothing || !issquare(prob.A)
             zero(buffer)
-        elseif prob.u0 isa AbstractArray
-            prob.u0
         else
-            first(SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.u0))
+            guess = if prob.u0 isa AbstractArray
+                prob.u0
+            else
+                first(SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.u0))
+            end
+            n = length(buffer)
+            length(guess) == n ||
+                throw(DimensionMismatch(lazy"Expected an initial guess of length $n, got $(length(guess))."))
+            storage = similar(buffer)
+            copyto!(storage, firstindex(storage), guess, firstindex(guess), n)
         end
         flat = LinearProblem(prob.A, buffer; u0, p = prob.p)
         return StructureLinearCache(

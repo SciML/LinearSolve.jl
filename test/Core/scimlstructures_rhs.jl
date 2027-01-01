@@ -50,6 +50,33 @@ end
 
 flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
 
+mutable struct AliasedParameters{T}
+    values::Vector{T}
+end
+
+SS.isscimlstructure(::AliasedParameters) = true
+SS.ismutablescimlstructure(::AliasedParameters) = true
+SS.hasportion(::SS.Tunable, ::AliasedParameters) = true
+SS.canonicalize(::SS.Tunable, p::AliasedParameters) =
+    (p.values, AliasedParameters ∘ collect, true)
+SS.replace(::SS.Tunable, ::AliasedParameters, values) = AliasedParameters(collect(values))
+function SS.replace!(::SS.Tunable, p::AliasedParameters, values)
+    copyto!(p.values, values)
+    return p
+end
+
+struct TypedParameters{T}
+    values::NTuple{2, T}
+end
+
+SS.isscimlstructure(::TypedParameters) = true
+SS.ismutablescimlstructure(::TypedParameters) = false
+SS.hasportion(::SS.Tunable, ::TypedParameters) = true
+SS.canonicalize(::SS.Tunable, p::TypedParameters{T}) where {T} =
+    (collect(p.values), TypedParameters{T} ∘ Tuple, false)
+SS.replace(::SS.Tunable, ::TypedParameters{T}, values) where {T} =
+    TypedParameters{T}(Tuple(values))
+
 @testset "SciMLStructures right-hand side (#1208)" begin
     Random.seed!(1208)
     n = 5
@@ -118,6 +145,48 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
             sol = solve!(cache)
             @test sol.iters == 0
             @test flatten(sol.u) ≈ x
+        end
+    end
+
+    @testset "an aliased u0 preserves the right-hand side" begin
+        matrix = [2.0 0.0; 0.0 4.0]
+        rhs = [2.0, 8.0]
+        expected = matrix \ rhs
+        alg = KrylovJL_GMRES(warm_start = WarmStart.Previous)
+        for alias in (LinearAliasSpecifier(), LinearAliasSpecifier(alias_b = false)),
+                make_guess in (AliasedParameters, values -> view(values, :))
+            b = AliasedParameters(copy(rhs))
+            cache = init(LinearProblem(matrix, b; u0 = make_guess(b.values)), alg; alias)
+            for _ in 1:2
+                sol = solve!(cache)
+                @test sol.retcode == LinearSolve.ReturnCode.Success
+                @test flatten(sol.u) ≈ expected
+                @test flatten(b) == rhs
+                @test flatten(cache.b) == cache.cache.b == rhs
+            end
+        end
+    end
+
+    @testset "u0 preserves solution precision" begin
+        matrix = [3.0 0.0; 0.0 7.0]
+        b = TypedParameters((2.0, 8.0))
+        rhs = flatten(b)
+        alg = KrylovJL_GMRES(warm_start = WarmStart.Previous)
+        for u0 in (Float32[1, 1], TypedParameters((1.0f0, 1.0f0)))
+            prob = LinearProblem(matrix, b; u0)
+            for sol in (solve(prob), solve(prob, alg; reltol = 1.0e-12, abstol = 0.0))
+                @test sol.retcode == LinearSolve.ReturnCode.Success
+                @test sol.u isa typeof(b)
+                @test norm(matrix * flatten(sol.u) - rhs) / norm(rhs) <= 1.0e-12
+            end
+        end
+    end
+
+    @testset "u0 matches the flattened length" begin
+        matrix = [3.0 0.0; 0.0 7.0]
+        b = TypedParameters((2.0, 8.0))
+        for u0 in ([1.0], [1.0, 1.0, 1.0])
+            @test_throws DimensionMismatch init(LinearProblem(matrix, b; u0), LUFactorization())
         end
     end
 

@@ -956,3 +956,36 @@ end
         @test fresh_db ≈ db
     end
 end
+
+@testset "Krylov cache uses the current matrix after staged replacement" begin
+    function krylov_loss(cache, rhs)
+        cache.b = rhs
+        return sum(solve!(cache).u)
+    end
+    function differentiate_krylov_cache(cache, rhs)
+        rule = Mooncake.build_rrule(krylov_loss, cache, rhs)
+        return Mooncake.value_and_pullback!!(rule, 1.0, krylov_loss, cache, rhs)
+    end
+
+    b = [2.0, -1.0]
+    B = [2.0 1.0; 4.0 3.0]
+    C = [3.0 -1.0; 1.0 4.0]
+    cache = init(
+        LinearProblem([4.0 1.0; 2.0 3.0], copy(b)), KrylovJL_GMRES();
+        sensealg = LinearSolveAdjoint(; linsolve = LUFactorization())
+    )
+    differentiate_krylov_cache(cache, copy(b))
+    cache.A = copy(B)
+    copyto!(cache.A, C)
+    solve!(cache)
+
+    value, (_, _, db) = differentiate_krylov_cache(cache, copy(b))
+    @test value ≈ sum(C \ b)
+    @test db ≈ C' \ ones(2)
+
+    cache.A = copy(C)
+    solve!(cache)
+    value, (_, _, db) = differentiate_krylov_cache(cache, copy(b))
+    @test value ≈ sum(C \ b)
+    @test db ≈ C' \ ones(2)
+end

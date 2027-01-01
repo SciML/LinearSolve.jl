@@ -492,8 +492,7 @@ end
 
 # ── Extensible sparse dispatch ───────────────────────────────────────────────
 #
-# These functions are overloaded by LinearSolvePETScCSRExt to add CSR support.
-# They abstract over the sparse format so build_ksp! and solve! don't need
+# These methods abstract over the sparse format so build_ksp! and solve! don't need
 # hardcoded `isa SparseMatrixCSC` checks.
 
 function store_sparse_pattern!(pcache, A::SparseMatrixCSC)

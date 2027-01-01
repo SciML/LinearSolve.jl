@@ -309,7 +309,7 @@ function SciMLBase.solve!(
         rows = size(b, 1)
         expected_rows = size(A, 1)
         rows == expected_rows || throw(
-            DimensionMismatch("ParU matrix RHS has $rows rows, expected $expected_rows")
+            DimensionMismatch(lazy"ParU matrix RHS has $rows rows, expected $expected_rows")
         )
     end
 
@@ -428,7 +428,16 @@ function SciMLBase.solve!(
         )
     end
 
-    u = LinearSolve._batch_buffer!(cache, b)
+    u = cache.u
+    if u isa AbstractMatrix && b isa AbstractMatrix
+        dims = size(b)
+        if size(u) != dims
+            dest = similar(u, dims)
+            dest isa typeof(u) || throw(DimensionMismatch("cannot resize the solution buffer"))
+            cache.u = dest
+            u = dest
+        end
+    end
     copyto!(u, x_vec)
     return SciMLBase.build_linear_solution(
         alg, u, nothing, nothing; retcode = ReturnCode.Success

@@ -50,6 +50,33 @@ end
 
 flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
 
+mutable struct AliasedParameters{T}
+    values::Vector{T}
+end
+
+SS.isscimlstructure(::AliasedParameters) = true
+SS.ismutablescimlstructure(::AliasedParameters) = true
+SS.hasportion(::SS.Tunable, ::AliasedParameters) = true
+SS.canonicalize(::SS.Tunable, p::AliasedParameters) =
+    (p.values, AliasedParameters ∘ collect, true)
+SS.replace(::SS.Tunable, ::AliasedParameters, values) = AliasedParameters(collect(values))
+function SS.replace!(::SS.Tunable, p::AliasedParameters, values)
+    copyto!(p.values, values)
+    return p
+end
+
+struct TypedParameters{T}
+    values::NTuple{2, T}
+end
+
+SS.isscimlstructure(::TypedParameters) = true
+SS.ismutablescimlstructure(::TypedParameters) = false
+SS.hasportion(::SS.Tunable, ::TypedParameters) = true
+SS.canonicalize(::SS.Tunable, p::TypedParameters{T}) where {T} =
+    (collect(p.values), TypedParameters{T} ∘ Tuple, false)
+SS.replace(::SS.Tunable, ::TypedParameters{T}, values) where {T} =
+    TypedParameters{T}(Tuple(values))
+
 @testset "SciMLStructures right-hand side (#1208)" begin
     Random.seed!(1208)
     n = 5
@@ -102,6 +129,74 @@ flatten(x) = first(SS.canonicalize(SS.Tunable(), x))
         A2 = rand(N, N) + 2N * I
         cache.A = A2
         @test flatten(solve!(cache).u) ≈ A2 \ flatten(p2) rtol = 1.0e-5
+    end
+
+    # `u0` seeds the flat cache, as it does for an array `b`, so a solve that starts
+    # from `cache.u` (here GMRES with `WarmStart.Previous`) starts from it. It can be
+    # given as the flat vector the solve runs on or in the caller's container type.
+    @testset "u0 is the initial guess" begin
+        q = params()
+        x = A \ flatten(q)
+        alg = KrylovJL_GMRES(warm_start = WarmStart.Previous)
+        for u0 in (copy(x), SS.replace(SS.Tunable(), params(), copy(x)))
+            cache = init(LinearProblem(A, q; u0), alg)
+            @test cache.cache.u == x
+            # Started from the solution, there is nothing left to iterate.
+            sol = solve!(cache)
+            @test sol.iters == 0
+            @test flatten(sol.u) ≈ x
+        end
+    end
+
+    @testset "an aliased u0 preserves the right-hand side" begin
+        matrix = [2.0 0.0; 0.0 4.0]
+        rhs = [2.0, 8.0]
+        expected = matrix \ rhs
+        alg = KrylovJL_GMRES(warm_start = WarmStart.Previous)
+        for alias in (LinearAliasSpecifier(), LinearAliasSpecifier(alias_b = false)),
+                make_guess in (AliasedParameters, values -> view(values, :))
+            b = AliasedParameters(copy(rhs))
+            cache = init(LinearProblem(matrix, b; u0 = make_guess(b.values)), alg; alias)
+            for _ in 1:2
+                sol = solve!(cache)
+                @test sol.retcode == LinearSolve.ReturnCode.Success
+                @test flatten(sol.u) ≈ expected
+                @test flatten(b) == rhs
+                @test flatten(cache.b) == cache.cache.b == rhs
+            end
+        end
+    end
+
+    @testset "u0 preserves solution precision" begin
+        matrix = [3.0 0.0; 0.0 7.0]
+        b = TypedParameters((2.0, 8.0))
+        rhs = flatten(b)
+        alg = KrylovJL_GMRES(warm_start = WarmStart.Previous)
+        for u0 in (Float32[1, 1], TypedParameters((1.0f0, 1.0f0)))
+            prob = LinearProblem(matrix, b; u0)
+            for sol in (solve(prob), solve(prob, alg; reltol = 1.0e-12, abstol = 0.0))
+                @test sol.retcode == LinearSolve.ReturnCode.Success
+                @test sol.u isa typeof(b)
+                @test norm(matrix * flatten(sol.u) - rhs) / norm(rhs) <= 1.0e-12
+            end
+        end
+    end
+
+    @testset "u0 uses the promoted right-hand side type" begin
+        matrix = [3 0; 0 7]
+        b = TypedParameters((2, 8))
+        guess = Float32[0.5, 1.5]
+        cache = init(LinearProblem(matrix, b; u0 = guess), LUFactorization())
+        @test cache.cache.u == guess
+        @test eltype(cache.cache.u) === Float64
+    end
+
+    @testset "u0 matches the flattened length" begin
+        matrix = [3.0 0.0; 0.0 7.0]
+        b = TypedParameters((2.0, 8.0))
+        for u0 in ([1.0], [1.0, 1.0, 1.0])
+            @test_throws DimensionMismatch init(LinearProblem(matrix, b; u0), LUFactorization())
+        end
     end
 
     @testset "the cache exposes the flat problem it solves" begin

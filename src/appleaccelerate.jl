@@ -38,7 +38,6 @@ AppleAccelerateLUFactorization(; residualsafety::Bool = false) = AppleAccelerate
 
 # To make Enzyme happy, this has to be static
 @static if !Sys.isapple()
-    const AA_IS_AVAILABLE = false
     __appleaccelerate_isavailable() = false
 else
     @static if Libdl.dlopen(libacc; throw_error = false) === nothing

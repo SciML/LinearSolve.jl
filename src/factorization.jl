@@ -663,7 +663,7 @@ end
 
 @noinline function _throw_generic_lu_dim_mismatch(x, b, m::Int, n::Int)
     m == n || throw(DimensionMismatch("matrix is not square: dimensions are ($m, $n)"))
-    if x isa AbstractVector && b isa AbstractVector
+    return if x isa AbstractVector && b isa AbstractVector
         throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(m)×$(n)"))
     else
         throw(DimensionMismatch("size(b) = $(size(b)), size(x) = $(size(x)), but the factorization is $(m)×$(n)"))

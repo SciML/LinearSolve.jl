@@ -249,6 +249,21 @@ function LinearSolve.init_cacheval(
 end
 
 @static if Base.USE_GPL_LIBS
+    @static if VERSION >= v"1.14.0-DEV.0"
+        function LinearSolve.init_cacheval(
+                alg::LUFactorization,
+                A::Union{Symmetric{T, SparseMatrixCSC{T, Ti}}, Hermitian{T, SparseMatrixCSC{T, Ti}}},
+                b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+                verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+            ) where {T <: BLASELTYPES, Ti <: Union{Int32, Int64}}
+            # Julia's sparse wrapper LU promotes single precision to UMFPACK's types.
+            Tv = T <: Real ? Float64 : ComplexF64
+            Tv === Float64 && Ti === Int64 && return PREALLOCATED_UMFPACK
+            return SparseArrays.UMFPACK.UmfpackLU(
+                SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
+            )
+        end
+    end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{Float64, Int64}, b, u,
             Pl, Pr,
@@ -1301,17 +1316,69 @@ end
     function LinearSolve.init_cacheval(
             alg::CHOLMODFactorization,
             A::Union{
-                SparseMatrixCSC{T, Int}, Symmetric{T, SparseMatrixCSC{T, Int}},
-                Hermitian{T, SparseMatrixCSC{T, Int}},
+                SparseMatrixCSC{T, Ti}, Symmetric{T, SparseMatrixCSC{T, Ti}},
+                Hermitian{T, SparseMatrixCSC{T, Ti}},
             }, b, u,
             Pl, Pr,
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {
-            T <:
-            BLASELTYPES,
+            T <: BLASELTYPES, Ti <: Union{Int32, Int},
         }
-        cholesky(sparse(reshape([one(T)], 1, 1)))
+        cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these
+    # are built on first use and `__init__` discards any built during precompilation.
+    const PREALLOCATED_CHOLMOD_SLOT_F64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}}(nothing)
+    const PREALLOCATED_CHOLMOD_SLOT_C64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{ComplexF64, Int}}}(nothing)
+
+    function _cholmod_placeholder(slot, ::Type{T}) where {T}
+        F = slot[]
+        F === nothing || return F
+        return slot[] = cholesky(sparse(reshape([one(T)], 1, 1)))
+    end
+
+    const PREALLOCATED_SPQR_F64 = qr(sparse(reshape([1.0], 1, 1)))
+    const PREALLOCATED_SPQR_C64 = qr(sparse(reshape([1.0 + 0im], 1, 1)))
+
+    for (T, cholmod, spqr) in (
+            (:Float64, :PREALLOCATED_CHOLMOD_SLOT_F64, :PREALLOCATED_SPQR_F64),
+            (:ComplexF64, :PREALLOCATED_CHOLMOD_SLOT_C64, :PREALLOCATED_SPQR_C64),
+        )
+        @eval begin
+            function LinearSolve.init_cacheval(
+                    alg::CholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::NormalCholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::QRFactorization, A::SparseMatrixCSC{$T, Int}, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return $spqr
+            end
+        end
     end
 end # @static if Base.USE_GPL_LIBS
 
@@ -1694,6 +1761,34 @@ function LinearSolve.init_cacheval(
         assumptions::OperatorAssumptions
     )
     return nothing
+end
+
+# CHOLMOD needs a `SparseMatrixCSC`, so a wrapped one is factorized as the matrix it
+# stands for, and the slot is typed from a 1x1 of that type without factorizing `A`
+@static if Base.USE_GPL_LIBS
+    function LinearSolve.init_cacheval(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{T, <:AbstractSparseMatrixCSC},
+                Transpose{T, <:AbstractSparseMatrixCSC},
+            }, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        ) where {T <: BLASELTYPES}
+        Ti = eltype(rowvals(parent(A)))
+        return cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    function LinearSolve.do_factorization(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+                Transpose{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+            }, b, u
+        )
+        Ti = eltype(rowvals(parent(A)))
+        return LinearSolve.do_factorization(alg, SparseMatrixCSC{eltype(A), Ti}(A), b, u)
+    end
 end
 
 LinearSolve.PrecompileTools.@compile_workload begin

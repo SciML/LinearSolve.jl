@@ -1,5 +1,7 @@
 using LinearSolve, LinearAlgebra, SparseArrays, Test
+using ForwardDiff: ForwardDiff
 using SciMLBase: SciMLBase
+using SciMLOperators: MatrixOperator
 # Loading the backends of the extension-provided algorithms brings their
 # `solve!` methods into scope so they are covered by the sweep below.
 using AlgebraicMultigrid, IterativeSolvers, KrylovKit, RecursiveFactorization
@@ -48,6 +50,9 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::GenericMatVecAlg;
         alg, cache.u, nothing, cache; retcode = SciMLBase.ReturnCode.Success
     )
 end
+
+LinearSolve.update_tolerances_internal!(cache, ::GenericMatVecAlg, abstol, reltol) =
+    (abstol, reltol)
 
 @testset "Every algorithm satisfies the SciMLLinearSolveAlgorithm interface" begin
     # The deliberately non-compliant fixtures above live in this module.
@@ -210,6 +215,27 @@ end
     @test_throws ErrorException LinearSolve.update_tolerances!(
         init(prob, LUFactorization()); abstol = 1.0e-10
     )
+end
+
+@testset "ForwardDiff tolerances reach the algorithm hook unchanged" begin
+    alg = GenericMatVecAlg()
+    b = [ForwardDiff.Dual{:tol}(1.0, 1.0)]
+    tol = ForwardDiff.Dual{:tol}(1.0f-5, 2.0f0)
+
+    # A matrix-free LinearCache can store the Dual, including its partial.
+    op = MatrixOperator(Diagonal([2.0]))
+    cache = init(LinearProblem(op, b), alg)
+    @test LinearSolve.update_tolerances!(cache; reltol = tol) === (nothing, tol)
+    @test cache.reltol === ForwardDiff.Dual{:tol}(Float64(1.0f-5), 2.0)
+
+    # Nested split caches store the primal, without changing the hook's input.
+    a = ForwardDiff.Dual{:tol}(2.0f0, 1.0f0)
+    A = reshape([ForwardDiff.Dual{:outer}(a, zero(a))], 1, 1)
+    split_cache = init(LinearProblem(A, [one(only(A))]), alg)
+    nested_tol = ForwardDiff.Dual{:outer}(tol, zero(tol))
+    @test LinearSolve.update_tolerances!(split_cache; reltol = nested_tol) ===
+        (nothing, nested_tol)
+    @test split_cache.reltol === 1.0f-5
 end
 
 @testset "Missing required methods give actionable errors" begin

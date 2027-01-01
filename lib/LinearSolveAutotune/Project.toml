@@ -1,7 +1,7 @@
 name = "LinearSolveAutotune"
 uuid = "67398393-80e8-4254-b7e4-1b9a36a3c5b6"
 authors = ["SciML"]
-version = "1.14.2"
+version = "1.14.3"
 
 [deps]
 Base64 = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
@@ -61,7 +61,7 @@ SciMLBase = "3"
 Statistics = "1"
 SafeTestsets = "0.1"
 Test = "1"
-blis_jll = "0.9.0"
+blis_jll = "0.9.0, 2.0"
 gh_cli_jll = "2"
 SciMLTesting = "2.10"
 julia = "1.10"

@@ -107,6 +107,9 @@ mutable struct ParUCache
     # Checked before attempting to solve so that a null `num` pointer is never
     # passed to ParU_C_Solve_Axb after a failed factorization.
     last_factorize_info::Int32
+    # Reusable input/output buffers for ParU_C_Solve_Axb so warm solve! allocates nothing.
+    b_vec::Vector{Float64}
+    x_vec::Vector{Float64}
 
     function ParUCache()
         @static if !Base.USE_GPL_LIBS
@@ -122,7 +125,7 @@ mutable struct ParUCache
         if info != PARU_SUCCESS
             error("ParU_C_InitControl failed with code $info")
         end
-        cache = new(C_NULL, C_NULL, ctrl_ref[], Int64[], Int64[], 0, PARU_INVALID)
+        cache = new(C_NULL, C_NULL, ctrl_ref[], Int64[], Int64[], 0, PARU_INVALID, Float64[], Float64[])
         finalizer(_paru_free_cache!, cache)
         return cache
     end
@@ -379,9 +382,15 @@ function SciMLBase.solve!(
         )
     end
 
-    # ParU_C_Solve_Axb(Sym, Num, b, x, Control) — separate input/output buffers
-    b_vec = Vector{Float64}(cache.b)
-    x_vec = similar(b_vec)
+    # ParU_C_Solve_Axb(Sym, Num, b, x, Control) — separate reusable input/output buffers
+    b_vec = paru_cache.b_vec
+    x_vec = paru_cache.x_vec
+    nb = length(cache.b)
+    if length(b_vec) != nb
+        resize!(b_vec, nb)
+        resize!(x_vec, nb)
+    end
+    copyto!(b_vec, cache.b)
     sym = paru_cache.sym
     num = paru_cache.num
     info = _with_uncounted_suitesparse_allocator() do
@@ -398,7 +407,7 @@ function SciMLBase.solve!(
         )
     end
 
-    cache.u .= x_vec
+    copyto!(cache.u, x_vec)
     return SciMLBase.build_linear_solution(
         alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
     )

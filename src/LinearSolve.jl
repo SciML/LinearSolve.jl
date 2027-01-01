@@ -10,15 +10,15 @@ using ArrayInterface: ArrayInterface
 # algorithm object) and `using LHLFactorization` would shadow it.
 module LHLFactorizationBindings
     using LHLFactorization: LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
-        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced
+        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active
     const bindings = (
         LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!,
-        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced,
+        lhl_ldivH!, lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,
     )
 end
 const (
     LHLWorkspace, lhl_reduce!, lhl_shift!, lhl_ldiv!, lhl_refine!, lhl_ldivH!,
-    lhl_refineH!, lhl, lhl!, lhl_isreduced,
+    lhl_refineH!, lhl, lhl!, lhl_isreduced, lhl_chain_active,
 ) =
     LHLFactorizationBindings.bindings
 using Base: Bool, convert, copyto!, adjoint, transpose, /, \, require_one_based_indexing
@@ -41,7 +41,6 @@ using SciMLStructures: SciMLStructures
 using SciMLLogging: SciMLLogging, @SciMLMessage, verbosity_to_int,
     AbstractVerbositySpecifier, AbstractVerbosityPreset,
     Silent, InfoLevel, WarnLevel, MessageLevel, None, Minimal, Standard, Detailed, All
-using Setfield: Setfield, @set!
 using DocStringExtensions: DocStringExtensions
 using EnumX: EnumX
 using Markdown: Markdown
@@ -370,6 +369,7 @@ EnumX.@enumx DefaultAlgorithmChoice begin
     MetalLUFactorization
     SparseColumnPivotedQRFactorization
     LHLFactorization
+    KrylovJL_GMRES_ILU0
 end
 
 # Autotune preference constants - loaded once at package import time
@@ -401,6 +401,8 @@ function is_algorithm_available(alg::DefaultAlgorithmChoice.T)
         return true  # SparseColumnPivotedQR is a hard dependency, always available
     elseif alg === DefaultAlgorithmChoice.LHLFactorization
         return true  # LHLFactorization.jl is a hard dependency, always available
+    elseif alg === DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0
+        return true  # Built-in pure-Julia ILU(0) + Krylov.jl, always available
     else
         # For extension-dependent algorithms not explicitly handled above,
         # we cannot easily check availability without trying to use them.
@@ -604,17 +606,6 @@ include("SupernodalLU/SupernodalLU.jl")
 include("init.jl")
 include("adjoint.jl") # LinearSolveAdjoint struct definition only; rrules are in ChainRulesCore ext
 
-## Deprecated, remove in July 2025
-
-@static if isdefined(SciMLBase, :DiffEqArrayOperator)
-    function defaultalg(
-            A::SciMLBase.DiffEqArrayOperator, b,
-            assump::OperatorAssumptions{Bool}
-        )
-        defaultalg(A.A, b, assump)
-    end
-end
-
 @inline function _notsuccessful(
         F::LinearAlgebra.QRCompactWY{
             T, A,
@@ -797,10 +788,21 @@ useblis(x) = false
 usecuda(x) = false
 usemetal(x) = false
 
+const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
+error_no_cudss_lu(A) = nothing
+cudss_loaded(A) = false
+cudss_lu_instance(A) = nothing
+is_cusparse(A) = false
+is_cusparse_csr(A) = false
+
+is_cusparse_csc(A) = false
+
 # Formerly ext/LinearSolveSparseArraysExt.jl; kept as one excisable unit, see its
 # header. Order matters both ways: after the traits above, which its own workload
 # calls, and before the workload below, which it would otherwise invalidate.
 include("sparsearrays.jl")
+include("ilu0.jl")
+include("default_sparse_ilu0.jl")
 if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :LinearAlgSpec)
     include("alg_specs.jl")
 end
@@ -820,17 +822,38 @@ PrecompileTools.@compile_workload begin
     sol = solve(LinearProblem(Ablocked, bblocked), GenericLUFactorization())
 end
 
-const ALREADY_WARNED_CUDSS = Ref{Bool}(false)
-error_no_cudss_lu(A) = nothing
-cudss_loaded(A) = false
-is_cusparse(A) = false
-is_cusparse_csr(A) = false
-
-is_cusparse_csc(A) = false
+PrecompileTools.@compile_workload begin
+    A = rand(4, 4)
+    b = rand(4)
+    solve(LinearProblem(MatrixOperator(A), b))
+    solve(LinearProblem(MatrixOperator(A), b), KrylovJL_GMRES())
+end
 
 PrecompileTools.@compile_workload begin
     Asparse = SparseArrays.sprand(4, 4, 0.3) + I
     solve(LinearProblem(Asparse, rand(4)))
+end
+
+PrecompileTools.@compile_workload begin
+    T = SparseArrays.sparse(SymTridiagonal(fill(4.0, 4), fill(-1.0, 3)))
+    solve(LinearProblem(Symmetric(T), rand(4)))
+end
+
+PrecompileTools.@compile_workload begin
+    T = SparseArrays.sparse(Tridiagonal(fill(-1.0 + 0.5im, 3), fill(4.0 + 0im, 4), fill(-1.0 + 0.2im, 3)))
+    solve(LinearProblem(T, rand(ComplexF64, 4)))
+end
+
+PrecompileTools.@compile_workload begin
+    m = 32
+    T = SparseArrays.sparse(SymTridiagonal(fill(4.0, m), fill(-1.0, m - 1)))
+    A = kron(SparseArrays.sparse(I, m, m), T) + kron(T - 4I, SparseArrays.sparse(I, m, m))
+    solve(LinearProblem(A, rand(m * m)))
+end
+
+PrecompileTools.@compile_workload begin
+    T = SparseArrays.sparse(SymTridiagonal(fill(4.0, 4), fill(-1.0, 3)))
+    solve(LinearProblem(T, rand(4)), KrylovJL_GMRES())
 end
 
 # These fail to precompile if moved into the first workload above.
@@ -858,9 +881,13 @@ export LUFactorization, SVDFactorization, QRFactorization, GenericFactorization,
     HSLMA57Factorization, HSLMA97Factorization,
     CKTSOFactorization
 
-export LHLFactorization, update_gamma!
+export LHLFactorization, lhl_for_newton, update_gamma!
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Expr(:public, :supports_diagonal_mass_matrix))
+end
 
 export LinearSolveFunction, DirectLdiv!, show_algorithm_choices, InvPreconditioner
+export ILU0Preconditioner, ilu0, ilu0!, ILU0Precs
 
 export KrylovJL, KrylovJL_CG, KrylovJL_MINRES, KrylovJL_GMRES,
     KrylovJL_BICGSTAB, KrylovJL_LSMR, KrylovJL_CRAIGMR, KrylovJL_FGMRES, WarmStart,

@@ -3,6 +3,7 @@ using ForwardDiff
 using Test
 using LinearAlgebra
 using Random
+using SciMLBase: SciMLBase
 using SparseArrays
 using BandedMatrices
 using ComponentArrays
@@ -32,6 +33,25 @@ function dual_isapprox(x, y; rtol)
         reduce(hcat, collect.(ForwardDiff.partials.(x))),
         reduce(hcat, collect.(ForwardDiff.partials.(y))); rtol
     )
+end
+
+@testset "Update tolerances on a split ForwardDiff cache" begin
+    function endpoint(p)
+        prob = LinearProblem(reshape([p], 1, 1), [one(p)])
+        cache = init(prob; abstol = oftype(p, 1.0e-8), reltol = oftype(p, 1.0e-6))
+        @test cache.reltol === 1.0e-6
+        LinearSolve.update_tolerances!(cache; reltol = oftype(p, 1.0e-9))
+        @test cache.reltol === 1.0e-9
+        @test cache.abstol === 1.0e-8
+        LinearSolve.update_tolerances!(cache; abstol = oftype(p, 1.0e-10))
+        @test cache.abstol === 1.0e-10
+        @test cache.reltol === 1.0e-9
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        return only(sol.u)
+    end
+    @test endpoint(2.0) ≈ 0.5
+    @test ForwardDiff.derivative(endpoint, 2.0) ≈ -0.25
 end
 
 @testset "ForwardDiff square-system initialization" begin
@@ -862,6 +882,23 @@ end
         @test ForwardDiff.derivative(f, 0.0) ≈ ForwardDiff.derivative(t -> sum(W(P + 2t * E, u2) \ b), 0.0)
     end
 
+    @static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+        for W in (Symmetric, Hermitian), (u1, u2) in ((:U, :L), (:L, :U))
+            A = W(sparse(ForwardDiff.Dual.(P, E)), u1)
+            cache = init(LinearProblem(A, b), LUFactorization())
+            primal = getfield(cache, :linear_cache)
+            @test parent(primal.A) isa SparseMatrixCSC
+            initial_type = typeof(primal.cacheval)
+            @test initial_type === typeof(LinearSolve.PREALLOCATED_UMFPACK)
+            solve!(cache)
+            @test typeof(primal.cacheval) === initial_type
+            cache.A = W(sparse(ForwardDiff.Dual.(P + 2E, 2E)), u2)
+            result = solve!(cache).u
+            @test typeof(primal.cacheval) === initial_type
+            @test ForwardDiff.value.(result) ≈ W(P + 2E, u2) \ b
+        end
+    end
+
     # the other triangle is never assigned
     for W in (Symmetric, Hermitian), uplo in (:U, :L)
         function g(t)
@@ -1184,4 +1221,16 @@ end
     cache = init(LinearProblem(dA, db), LUFactorization())
     @test all(isempty, getfield(cache, :partials_A_list))
     @test all(isempty, getfield(cache, :partials_b_list))
+end
+
+@testset "LHL diagonal mass RHS derivative" begin
+    M = Diagonal([2.0, 0, 3])
+    b = [1.0, 2, 3]
+    for J in ([-4.0 1 0; 1 -3 1; 0 1 -5], sparse([-4.0 1 0; 1 -3 1; 0 1 -5]))
+        derivative = ForwardDiff.jacobian(b) do rhs
+            W = LinearSolve.SciMLOperators.WOperator{true}(M, 0.5, J, zero(rhs))
+            solve(LinearProblem(W, rhs), LHLFactorization()).u
+        end
+        @test (J - 2M) * derivative ≈ I
+    end
 end

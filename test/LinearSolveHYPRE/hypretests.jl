@@ -1,10 +1,29 @@
+using LinearAlgebra
+using libblastrampoline_jll: libblastrampoline
+
+function has_lp64_dgels()
+    target = ccall(
+        (:lbt_get_forward, libblastrampoline), Ptr{Cvoid}, (Cstring, Int32, Int32),
+        "dgels_", 32, 0
+    )
+    return target != ccall((:lbt_get_default_func, libblastrampoline), Ptr{Cvoid}, ())
+end
+
 # ParaSails calls LP64 LAPACK through libblastrampoline.
-import OpenBLAS32_jll
+if !has_lp64_dgels()
+    import OpenBLAS32_jll
+    if !has_lp64_dgels()
+        ccall(
+            (:lbt_forward, libblastrampoline), Int32, (Cstring, Int32, Int32, Cstring),
+            OpenBLAS32_jll.libopenblas, 0, 0, C_NULL
+        )
+    end
+end
+
 using HYPRE
 using HYPRE.LibHYPRE: HYPRE_BigInt,
     HYPRE_Complex, HYPRE_IJMatrixGetValues,
     HYPRE_IJVectorGetValues, HYPRE_Int
-using LinearAlgebra
 using LinearSolve
 using MPI
 using Random: MersenneTwister
@@ -46,28 +65,6 @@ function failure_prob()
 end
 
 is_parasails_precond(Pl) = Pl isa HYPRE.ParaSails || (Pl isa DataType && Pl <: HYPRE.ParaSails)
-
-function parasails_is_usable()
-    n = 20
-    A = spdiagm(-1 => -ones(n - 1), 0 => 4.0 .* ones(n), 1 => -ones(n - 1))
-    b = ones(n)
-    x = zeros(n)
-    A_h = HYPREMatrix(A)
-    b_h = HYPREVector(b)
-    x_h = HYPREVector(x)
-    parasails = HYPRE.ParaSails(; Params = (0.1, 1), Filter = 0.05, Sym = 0)
-    pcg = HYPRE.PCG(; Tol = 1.0e-6, MaxIter = 20, Precond = parasails)
-
-    try
-        redirect_stderr(devnull) do
-            HYPRE.solve!(pcg, x_h, A_h, b_h)
-        end
-        return true
-    catch err
-        err isa HYPRE.LibHYPRE.HYPREError || rethrow()
-        return false
-    end
-end
 
 function generate_probs(alg; Pl = LinearAlgebra.I)
     rng = MersenneTwister(1234)
@@ -219,22 +216,14 @@ test_interface(HYPREAlgorithm(HYPRE.ILU), Pl = HYPRE.BoomerAMG)
 test_interface(HYPREAlgorithm(HYPRE.ILU()))
 test_interface(HYPREAlgorithm(HYPRE.ILU()), Pl = HYPRE.BoomerAMG)
 # HYPRE.ParaSails
-# ParaSails setup may call LP64 LAPACK symbols from HYPRE. Some CI images only have an
-# ILP64 BLAS/LAPACK backend forwarded through libblastrampoline, so first check whether
-# HYPRE itself can set up PCG+ParaSails in this process.
-if parasails_is_usable()
-    test_interface(
-        HYPREAlgorithm(HYPRE.PCG),
-        Pl = HYPRE.ParaSails(; Params = (0.1, 1), Filter = 0.05, Sym = 0)
-    )
-    test_interface(
-        HYPREAlgorithm(HYPRE.PCG()),
-        Pl = HYPRE.ParaSails(; Params = (0.1, 1), Filter = 0.05, Sym = 0)
-    )
-else
-    @test_skip "HYPRE ParaSails requires an LP64 LAPACK backend in this HYPRE build"
-    @test_skip "HYPRE ParaSails requires an LP64 LAPACK backend in this HYPRE build"
-end
+test_interface(
+    HYPREAlgorithm(HYPRE.PCG),
+    Pl = HYPRE.ParaSails(; Params = (0.1, 1), Filter = 0.05, Sym = 0)
+)
+test_interface(
+    HYPREAlgorithm(HYPRE.PCG()),
+    Pl = HYPRE.ParaSails(; Params = (0.1, 1), Filter = 0.05, Sym = 0)
+)
 # HYPRE.PCG
 test_interface(HYPREAlgorithm(HYPRE.PCG))
 test_interface(HYPREAlgorithm(HYPRE.PCG), Pl = HYPRE.BoomerAMG)

@@ -1,3 +1,5 @@
+# ParaSails calls LP64 LAPACK through libblastrampoline.
+import OpenBLAS32_jll
 using HYPRE
 using HYPRE.LibHYPRE: HYPRE_BigInt,
     HYPRE_Complex, HYPRE_IJMatrixGetValues,

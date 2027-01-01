@@ -752,9 +752,15 @@ end
 _lu_ldiv!(cacheval, x, F, b) = _smart_lu_ldiv!(x, F, b)
 
 function _lu_ldiv!(cacheval::_PromotedUMFPACKLUCache, x, F, b)
-    if cacheval.fact !== F || (eltype(x) === eltype(F) && eltype(b) === eltype(F))
+    if x isa SVector || cacheval.fact !== F || (eltype(x) === eltype(F) && eltype(b) === eltype(F))
         return _smart_lu_ldiv!(x, F, b)
     end
+    size(b, 1) == size(F, 1) || throw(
+        DimensionMismatch(lazy"UmfpackLU is $(size(F, 1))×$(size(F, 2)) but the right-hand side has $(size(b, 1)) rows")
+    )
+    size(x) == size(b) || throw(
+        DimensionMismatch(lazy"output has size $(size(x)) but the right-hand side has size $(size(b))")
+    )
     work, out = _promoted_umfpack_workspaces!(cacheval, b, eltype(F))
     copyto!(work, b)
     ldiv!(out, F, work)

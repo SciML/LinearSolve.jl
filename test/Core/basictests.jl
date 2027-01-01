@@ -3,7 +3,7 @@ using SciMLOperators: SciMLOperators, MatrixOperator, FunctionOperator, WOperato
     cache_operator
 using RecursiveFactorization, Sparspak, FastLapackInterface
 using IterativeSolvers, KrylovKit, MKL_jll
-using Test
+using Test, StaticArrays
 import CliqueTrees, Random
 
 # Try to load BLIS extension
@@ -1385,6 +1385,31 @@ end
     end
 
     @static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+        @testset "Sparse wrapper LU vector destinations" begin
+            A = Symmetric(sparse(Float32[4 1 0; 1 5 1; 0 1 6]), :U)
+            b = Float32[1, 2, 3]
+            alg = LUFactorization()
+            oversized = fill(99.0, 4)
+            cache = init(LinearProblem(A, b; u0 = oversized), alg)
+            @test_throws DimensionMismatch solve!(cache)
+            @test cache.u == fill(99.0, 4)
+
+            sol = solve(LinearProblem(A, b; u0 = zeros(3)), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Matrix{Float64}(A) \ b
+
+            Ac = Hermitian(sparse(ComplexF32[4 1 + im 0; 0 5 1 - im; 0 0 6]), :U)
+            for (W, rhs, T) in ((A, b, Float64), (Ac, complex.(b, 1.0f0), ComplexF64))
+                ref = Matrix{T}(W) \ rhs
+                u0 = SVector{3}(reverse(rhs))
+                @testset "Immutable output with $(typeof(input))" for input in (rhs, SVector{3}(rhs))
+                    sol = solve(LinearProblem(W, input; u0), alg)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ ref
+                end
+            end
+        end
+
         @testset "single-precision sparse wrapper LU" begin
             function triangle_matrix(::Type{T}, ::Type{Ti}, uplo) where {T, Ti}
                 n = 6

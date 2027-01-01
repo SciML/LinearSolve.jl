@@ -132,6 +132,38 @@ end
     end
 end
 
+@static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+    @testset "Promoted sparse wrapper LU destination shape" begin
+        A = Symmetric(sparse(Float32[4 1 0; 1 5 1; 0 1 6]), :U)
+        Ac = Hermitian(sparse(ComplexF32[4 1 + im 0; 0 5 1 - im; 0 0 6]), :U)
+        B = Float32[1 4; 2 5; 3 6]
+        for (W, rhs, T) in ((A, B, Float64), (Ac, complex.(B, 1.0f0), ComplexF64))
+            cache = init(LinearProblem(W, rhs), LUFactorization())
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            reference = Matrix{T}(W)
+            rtol = 5 * eps(Float32)
+            @test sol.u ≈ reference \ rhs rtol = rtol
+            u = copy(cache.u)
+            cacheval = LinearSolve.@get_cacheval(cache, :LUFactorization)
+            work, out = cacheval.workspace, cacheval.output
+
+            cache.b = 2 .* rhs[:, 1:1]
+            @test_throws DimensionMismatch solve!(cache)
+            @test cache.u == u
+            @test cacheval.workspace === work
+            @test cacheval.output === out
+
+            cache.b = reverse(rhs; dims = 1)
+            sol = solve!(cache)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ reference \ cache.b rtol = rtol
+            @test cacheval.workspace === work
+            @test cacheval.output === out
+        end
+    end
+end
+
 @testset "Singular A returns failure retcode without throwing" begin
     A = zeros(n, n)
     B = rand(n, k)

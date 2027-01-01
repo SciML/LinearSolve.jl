@@ -88,6 +88,9 @@ sol = LS.solve(prob, LS.KrylovJL_GMRES()) # Choosing algorithms is done the same
 sol.u
 ```
 
+Mooncake differentiates sparse solves with respect to stored CSC values.
+To differentiate an entry that can pass through zero, keep that entry in a fixed CSC sparsity pattern.
+
 Similarly structure matrix types, like banded matrices, can be provided using special matrix
 types. While any `AbstractMatrix` type should be compatible via the general Julia interfaces,
 LinearSolve.jl specifically tests with the following cases:

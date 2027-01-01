@@ -6,14 +6,141 @@ using LinearSolve: LinearSolve, SciMLLinearSolveAlgorithm, init, solve!, LinearP
     LinearCache, LinearSolveAdjoint,
     OperatorAssumptions, defaultalg
 using SciMLBase: SciMLBase
+using ChainRulesCore: ChainRulesCore
+using LinearAlgebra: Diagonal, Hermitian, LowerTriangular, Symmetric, Tridiagonal,
+    UpperTriangular
+using SparseArrays: SparseMatrixCSC, nzrange, rowvals
+
+const StructuredMatrix = Union{
+    Diagonal, Symmetric, Hermitian, UpperTriangular, LowerTriangular, Tridiagonal,
+    SparseMatrixCSC,
+}
+
+const StructuredProblem = LinearProblem{<:Any, <:Any, <:StructuredMatrix}
+const SolveAlgorithm = Union{Nothing, SciMLLinearSolveAlgorithm}
 
 @from_chainrules MinimalCtx Tuple{typeof(SciMLBase.solve), LinearProblem, Nothing} true ReverseMode
 @from_chainrules MinimalCtx Tuple{
     typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
 } true ReverseMode
 @from_chainrules MinimalCtx Tuple{
-    Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
+    Type{<:LinearProblem}, Matrix, AbstractVector, SciMLBase.NullParameters,
 } true ReverseMode
+
+function _solve_structured(prob::StructuredProblem, alg::SolveAlgorithm; kwargs...)
+    return SciMLBase.solve(prob, alg; kwargs...)
+end
+
+@from_chainrules MinimalCtx Tuple{typeof(_solve_structured), StructuredProblem, SolveAlgorithm} true ReverseMode
+
+struct StructuredProblemCotangent{A, D} <: ChainRulesCore.AbstractThunk
+    primal_matrix::A
+    problem_tangent::D
+end
+
+ChainRulesCore.unthunk(t::StructuredProblemCotangent) = getfield(t, :problem_tangent)
+Base.getproperty(t::StructuredProblemCotangent, name::Symbol) =
+    getproperty(ChainRulesCore.unthunk(t), name)
+Base.propertynames(t::StructuredProblemCotangent, private::Bool = false) =
+    propertynames(ChainRulesCore.unthunk(t), private)
+
+function ChainRulesCore.rrule(
+        ::typeof(_solve_structured), prob::StructuredProblem, alg::SolveAlgorithm; kwargs...
+    )
+    sol, pullback = ChainRulesCore.rrule(SciMLBase.solve, prob, alg; kwargs...)
+    function structured_pullback(dsol)
+        df, dprob, dalg = pullback(dsol)
+        return df, StructuredProblemCotangent(prob.A, dprob), dalg
+    end
+    return sol, structured_pullback
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{Nothing}
+    )
+    return Mooncake.rrule!!(zero_fcodual(_solve_structured), prob, alg)
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SciMLLinearSolveAlgorithm}
+    )
+    return Mooncake.rrule!!(zero_fcodual(_solve_structured), prob, alg)
+end
+
+function Mooncake.rrule!!(
+        kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{Nothing}
+    )
+    return Mooncake.rrule!!(
+        kwcall, kwargs, zero_fcodual(_solve_structured), prob, alg
+    )
+end
+
+function Mooncake.rrule!!(
+        kwcall::CoDual{typeof(Core.kwcall)}, kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(SciMLBase.solve)}, prob::CoDual{<:StructuredProblem},
+        alg::CoDual{<:SciMLLinearSolveAlgorithm}
+    )
+    return Mooncake.rrule!!(
+        kwcall, kwargs, zero_fcodual(_solve_structured), prob, alg
+    )
+end
+
+function _add_cotangent!(fA, A::Union{Symmetric, Hermitian}, G)
+    D = fA.data.data
+    for j in axes(D, 2)
+        for i in (A.uplo == 'U' ? (1:(j - 1)) : ((j + 1):size(D, 1)))
+            D[i, j] += G[i, j] + (A isa Hermitian ? conj(G[j, i]) : G[j, i])
+        end
+        D[j, j] += A isa Hermitian ? real(G[j, j]) : G[j, j]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::Union{UpperTriangular, LowerTriangular}, G)
+    D = fA.data.data
+    for j in axes(D, 2), i in (A isa UpperTriangular ? (1:j) : (j:size(D, 1)))
+        D[i, j] += G[i, j]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::Diagonal, G)
+    for i in eachindex(fA.data.diag)
+        fA.data.diag[i] += G[i, i]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::Tridiagonal, G)
+    (; dl, d, du) = fA.data
+    for i in eachindex(d)
+        d[i] += G[i, i]
+    end
+    for i in eachindex(dl)
+        dl[i] += G[i + 1, i]
+        du[i] += G[i, i + 1]
+    end
+    return nothing
+end
+
+function _add_cotangent!(fA, A::SparseMatrixCSC, G)
+    nz = fA.data.nzval
+    rows = rowvals(A)
+    for j in axes(A, 2), k in nzrange(A, j)
+        nz[k] += G[rows[k], j]
+    end
+    return nothing
+end
+
+function Mooncake.increment_and_get_rdata!(f, r, t::StructuredProblemCotangent)
+    _add_cotangent!(f.data.A, getfield(t, :primal_matrix), t.A)
+    f.data.b .+= t.b
+    return r
+end
 
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
     f.data.A .+= t.A

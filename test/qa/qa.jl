@@ -178,6 +178,8 @@ external_internal_accesses = (
     # Base / Base.Experimental
     Symbol("@_inline_meta"), :Experimental, :RefValue, :USE_BLAS64, :USE_GPL_LIBS,
     :mightalias, :return_types, :structdiff, :typename, Symbol("@max_methods"),
+    # Mooncake's keyword rules dispatch on this Core primitive.
+    :kwcall,
     # Base.Broadcast
     :broadcasted, :instantiate,
     # LinearAlgebra (+ .BLAS / .LAPACK)

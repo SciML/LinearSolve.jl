@@ -6,6 +6,22 @@ using SciMLOperators: MatrixOperator
 # `solve!` methods into scope so they are covered by the sweep below.
 using AlgebraicMultigrid, IterativeSolvers, KrylovKit, RecursiveFactorization
 
+struct ExternalLU <: SciMLBase.AbstractLinearAlgorithm end
+
+function SciMLBase.__solve(prob::SciMLBase.AbstractLinearProblem, alg::ExternalLU; scale = 1.0)
+    u = scale .* (prob.A \ prob.b)
+    return SciMLBase.build_linear_solution(
+        alg, u, nothing, nothing; retcode = SciMLBase.ReturnCode.Success
+    )
+end
+
+@testset "External algorithm solve hook" begin
+    prob = LinearProblem([3.0 1.0; 0.0 2.0], [5.0, 4.0])
+    @test solve(prob, LUFactorization()).u == [1.0, 2.0]
+    @test SciMLBase.__solve(prob, ExternalLU()).u == [1.0, 2.0]
+    @test SciMLBase.__solve(prob, ExternalLU(); scale = 2.0).u == [2.0, 4.0]
+end
+
 # `solve!` for these lives in a package extension whose backend is not a test
 # dependency of the Core group. Their traits must still resolve without the
 # backend -- that is what the trait sweep checks -- and their `solve!` is

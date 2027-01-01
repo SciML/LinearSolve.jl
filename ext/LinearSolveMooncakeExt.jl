@@ -85,9 +85,17 @@ end
 const _SAVED_A_LOCK = ReentrantLock()
 const _SAVED_A = WeakKeyDict{LinearCache, Any}()
 
+_preserves_matrix(::LinearSolve.AbstractKrylovSubspaceMethod) = true
+function _preserves_matrix(alg::LinearSolve.DefaultLinearSolver)
+    return alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES ||
+        alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_CRAIGMR ||
+        alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_LSMR
+end
+_preserves_matrix(alg) = false
+
 function LinearSolve._cache_A_updated!(cache::LinearCache, A)
     lock(_SAVED_A_LOCK) do
-        if haskey(_SAVED_A, cache)
+        if haskey(_SAVED_A, cache) && !_preserves_matrix(cache.alg)
             _SAVED_A[cache] = convert(typeof(cache.A), copy(A))
         end
     end
@@ -128,7 +136,8 @@ function Mooncake.rrule!!(
 
     (; A, b, sensealg) = cache
     was_fresh = cache.isfresh
-    A_saved = if was_fresh
+    preserves_A = _preserves_matrix(alg)
+    A_saved = if preserves_A || was_fresh
         convert(typeof(A), copy(A))
     else
         saved = lock(_SAVED_A_LOCK) do
@@ -157,7 +166,7 @@ function Mooncake.rrule!!(
     end
 
     sol = zero_fcodual(solve!(cache))
-    if was_fresh && !cache.isfresh
+    if was_fresh && !cache.isfresh && !preserves_A
         lock(_SAVED_A_LOCK) do
             _SAVED_A[cache] = convert(typeof(A_saved), copy(A_saved))
         end

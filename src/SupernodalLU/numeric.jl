@@ -195,53 +195,12 @@ end
 
 # ---- dense diagonal-block factorization via LinearSolve ------------------
 # Supernodes at or above the dense-cache threshold own a dense `LinearCache`
-# over a view of their diagonal block (built in `_snlu_build`), so the block
+# for their diagonal block (built in `_snlu_build`), so the block
 # getrf runs through LinearSolve's own dense `init`/`solve!` machinery and
 # automatically uses whatever the dense default resolves to (RFLU when
 # RecursiveFactorization is loaded, MKL/LAPACK/generic otherwise).  Blocks
 # below the threshold — and non-BLAS element types — use the built-in
-# static-perturbation kernel directly.  `scratch` backs up the block so a
-# below-ε‖A‖ pivot can fall back to that kernel in every case.
-
-@inline function _backup_block!(scratch::Vector{Tv}, W::Matrix{Tv}, np::Int) where {Tv}
-    length(scratch) < np * np && resize!(scratch, np * np)
-    k = 0
-    @inbounds for c in 1:np, r in 1:np
-        k += 1
-        scratch[k] = W[r, c]
-    end
-    return nothing
-end
-
-@inline function _restore_block!(W::Matrix{Tv}, scratch::Vector{Tv}, np::Int) where {Tv}
-    k = 0
-    @inbounds for c in 1:np, r in 1:np
-        k += 1
-        W[r, c] = scratch[k]
-    end
-    return nothing
-end
-
-# Accept an optimistically-factored block iff every pivot clears the static
-# threshold; otherwise restore it and rerun the perturbing kernel.
-@inline function _accept_or_perturb!(
-        W::Matrix{Tv}, np::Int, epsv, ipiv::AbstractVector{Int},
-        scratch::Vector{Tv}
-    ) where {Tv}
-    ok = true
-    @inbounds for j in 1:np
-        if !(abs(W[j, j]) >= epsv)
-            ok = false
-            break
-        end
-    end
-    ok && return 0
-    _restore_block!(W, scratch, np)
-    @inbounds for j in 1:np
-        ipiv[j] = j
-    end
-    return _block_lu!(W, np, epsv, ipiv)
-end
+# static-perturbation kernel directly.
 
 # Factor supernode s's diagonal block: through the supernode's dense
 # LinearSolve cache when it has one, else the built-in kernel.
@@ -251,9 +210,7 @@ end
 # pivot clears ε‖A‖.  So the panel itself stays pristine on the reject path —
 # the static-perturbation kernel then reruns on the untouched block, and no
 # separate backup copy is needed.
-function _dense_block_factor!(
-        F, s::Int, np::Int, epsv, ipiv::AbstractVector{Int}, scratch
-    )
+function _dense_block_factor!(F, s::Int, np::Int, epsv, ipiv::AbstractVector{Int})
     Ws = F.W[s]
     i = F.bcacheidx[s]
     i == 0 && return _block_lu!(Ws, np, epsv, ipiv)
@@ -566,7 +523,7 @@ function _process_supernode!(
         for a in 1:np
             ipv[a] = a
         end
-        npert = _dense_block_factor!(F, s, np, epsv, ipv, buf)
+        npert = _dense_block_factor!(F, s, np, epsv, ipv)
         _apply_ipiv!(Zs, ipv, np, nu)
         # fold the block row swaps (sequential, LAPACK-style) into prow; the
         # touched range c1:c2 belongs exclusively to this supernode

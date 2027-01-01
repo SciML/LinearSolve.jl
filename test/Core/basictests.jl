@@ -1420,6 +1420,17 @@ end
                 return b
             end
 
+            function conversion_allocation_delta(cache, F, n)
+                solve!(cache)
+                work = Vector{eltype(F)}(undef, n)
+                out = similar(work)
+                fill!(work, one(eltype(F)))
+                ldiv!(out, F, work)
+                backend = @allocated ldiv!(out, F, work)
+                total = @allocated solve!(cache)
+                return total, backend
+            end
+
             for W in (Symmetric, Hermitian), uplo in (:U, :L),
                     T in (Float32, ComplexF32), Ti in (Int32, Int64)
                 A = triangle_matrix(T, Ti, uplo)
@@ -1440,6 +1451,8 @@ end
                 workspace = hasproperty(cacheval, :workspace) ? cacheval.workspace : nothing
                 output = hasproperty(cacheval, :output) ? cacheval.output : nothing
                 @test typeof(factor) === typeof(F)
+                conversion_total, backend_total = conversion_allocation_delta(cache, factor, n)
+                @test conversion_total <= backend_total + 128
 
                 b2 = triangle_rhs(T, n; reverse_order = true)
                 cache.b = copy(b2)

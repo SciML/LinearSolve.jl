@@ -159,6 +159,16 @@ end
     # These are tested in their respective extension test suites
 end
 
+@static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+    @testset "JET test for promoted sparse wrapper LU conversion" begin
+        A32 = Symmetric(sparse(Float32[4 1 0; 1 4 1; 0 1 3]), :U)
+        b32 = Float32[1, 2, 3]
+        cache32 = init(LinearProblem(A32, copy(b32)), LUFactorization())
+        solve!(cache32)
+        JET.@test_opt target_modules = (LinearSolve,) solve!(cache32)
+    end
+end
+
 @testset "JET Tests for Krylov Methods" begin
     # KrylovJL methods that pass JET tests
     # JET.@test_opt solve(prob_spd, KrylovJL_CG())

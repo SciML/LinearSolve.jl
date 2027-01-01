@@ -32,6 +32,24 @@ mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     residual::Vector{T}
     solution::Vector{T}
     product::Union{Nothing, LHLProduct{T}}
+
+    function LHLDiagonalCache{WS, J, T, M, D, G}(
+            ws, jac, mass, gamma, effective, plan, scale, μ, assembled, residual, solution, product
+        ) where {WS, J, T, M, D, G}
+        return new(ws, jac, mass, gamma, effective, plan, scale, μ, assembled, residual, solution, product)
+    end
+end
+
+function LHLDiagonalCache(
+        ws::WS, jac::J, mass::D, gamma::G, effective::M,
+        plan::Union{Nothing, LHLSchur{T, M}}, scale::Vector{T}, μ::T,
+        assembled::Bool, residual::Vector{T}, solution::Vector{T},
+        product::Union{Nothing, LHLProduct{T}}
+    ) where {WS, J, T, M, D, G}
+    jac === nothing && throw(ArgumentError(lazy"an empty diagonal LHL cache requires the Jacobian type"))
+    return LHLDiagonalCache{WS, J, T, M, D, G}(
+        ws, jac, mass, gamma, effective, plan, scale, μ, assembled, residual, solution, product
+    )
 end
 
 function _lhl_matrix(J, T)

@@ -448,19 +448,22 @@ function __promote_int_arrays(A, b, u0)
     b_int = b isa AbstractArray && _integer_like_eltype(eltype(b))
     u_int = u0 isa AbstractArray && _integer_like_eltype(eltype(u0))
     (a_int || b_int || u_int) || return (A, b, u0)
-    TA = A isa AbstractArray ? eltype(A) : eltype(b)
-    Tb = b isa AbstractArray ? eltype(b) : TA
-    T = if isconcretetype(TA) && isconcretetype(Tb)
-        Tj = promote_type(TA, Tb)
-        _integer_like_eltype(Tj) ? float(Tj) : Tj
-    else
-        (TA <: Complex || Tb <: Complex) ? ComplexF64 : Float64
-    end
+    T = __promoted_int_eltype(A, b)
     return (
         a_int ? convert(AbstractArray{T}, A) : A,
         b_int ? convert(AbstractArray{T}, b) : b,
         u_int ? convert(AbstractArray{T}, u0) : u0,
     )
+end
+
+function __promoted_int_eltype(A, b)
+    TA = A isa AbstractArray ? eltype(A) : eltype(b)
+    Tb = b isa AbstractArray ? eltype(b) : TA
+    if isconcretetype(TA) && isconcretetype(Tb)
+        T = promote_type(TA, Tb)
+        return _integer_like_eltype(T) ? float(T) : T
+    end
+    return (TA <: Complex || Tb <: Complex) ? ComplexF64 : Float64
 end
 
 _integer_like_eltype(::Type{<:Integer}) = true
@@ -713,7 +716,11 @@ function SciMLBase.init(prob::LinearProblem, alg::SciMLLinearSolveAlgorithm, arg
             n = length(buffer)
             length(guess) == n ||
                 throw(DimensionMismatch(lazy"Expected an initial guess of length $n, got $(length(guess))."))
-            storage = similar(buffer)
+            storage = if __wants_int_promotion(alg) && _integer_like_eltype(eltype(buffer))
+                similar(buffer, __promoted_int_eltype(prob.A, buffer))
+            else
+                similar(buffer)
+            end
             copyto!(storage, firstindex(storage), guess, firstindex(guess), n)
         end
         flat = LinearProblem(prob.A, buffer; u0, p = prob.p)

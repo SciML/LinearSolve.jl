@@ -182,6 +182,15 @@ SS.replace(::SS.Tunable, ::TypedParameters{T}, values) where {T} =
         end
     end
 
+    @testset "u0 uses the promoted right-hand side type" begin
+        matrix = [3 0; 0 7]
+        b = TypedParameters((2, 8))
+        guess = Float32[0.5, 1.5]
+        cache = init(LinearProblem(matrix, b; u0 = guess), LUFactorization())
+        @test cache.cache.u == guess
+        @test eltype(cache.cache.u) === Float64
+    end
+
     @testset "u0 matches the flattened length" begin
         matrix = [3.0 0.0; 0.0 7.0]
         b = TypedParameters((2.0, 8.0))

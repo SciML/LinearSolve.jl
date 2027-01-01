@@ -108,6 +108,8 @@ function _standard_cache_factorization(cacheval)
         return cacheval
     elseif cacheval isa _GenericLUFactorizationCache
         return cacheval.fact
+    elseif cacheval isa _PromotedUMFPACKLUCache
+        return cacheval.fact
     elseif cacheval isa Tuple && !isempty(cacheval) && first(cacheval) isa Factorization
         return first(cacheval)
     else
@@ -155,6 +157,9 @@ _can_reuse_cache_factorization(::_AdjointFactorizationReuse, alg, cacheval) = fa
 _custom_can_reuse_adjoint_factorization(::AbstractFactorization, cacheval) = false
 _custom_adjoint_factorization_solve(::AbstractFactorization, cacheval, A, b) = nothing
 _cached_factorization_adjoint_solve(factorization, b) = factorization' \ b
+function _cached_factorization_adjoint_solve(cacheval::_PromotedUMFPACKLUCache, b)
+    return _cached_factorization_adjoint_solve(cacheval.fact, b)
+end
 _is_basic_qr(factorization) = false
 _basic_qr_active_cols(alg, cacheval) = nothing
 

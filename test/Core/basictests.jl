@@ -1438,6 +1438,7 @@ end
                 cacheval = LinearSolve.@get_cacheval(cache, :LUFactorization)
                 factor = hasproperty(cacheval, :fact) ? cacheval.fact : cacheval
                 workspace = hasproperty(cacheval, :workspace) ? cacheval.workspace : nothing
+                output = hasproperty(cacheval, :output) ? cacheval.output : nothing
                 @test typeof(factor) === typeof(F)
 
                 b2 = triangle_rhs(T, n; reverse_order = true)
@@ -1450,6 +1451,7 @@ end
                 factor2 = hasproperty(cacheval2, :fact) ? cacheval2.fact : cacheval2
                 @test factor2 === factor
                 workspace === nothing || @test cacheval2.workspace === workspace
+                output === nothing || @test cacheval2.output === output
 
                 A2 = 2A
                 wrapped2 = W(A2, uplo)
@@ -1457,6 +1459,10 @@ end
                 sol3 = solve!(cache)
                 @test sol3.retcode == ReturnCode.Success
                 @test isapprox(sol3.u, lu(wrapped2, check = false) \ b2; rtol)
+
+                cacheval3 = LinearSolve.@get_cacheval(cache, :LUFactorization)
+                workspace === nothing || @test cacheval3.workspace === workspace
+                output === nothing || @test cacheval3.output === output
             end
         end
     end

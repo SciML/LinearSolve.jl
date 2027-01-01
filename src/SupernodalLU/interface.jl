@@ -204,7 +204,7 @@ function _snlu_assemble(
         Matrix{Tv}(undef, n, 0),
         Vector{Tv}(undef, n), Vector{Tv}(undef, n), Vector{Tv}(undef, n),
         threaded,
-        bcaches, bcacheidx
+        bcaches, bcacheidx, nothing
     )
     _build_vpos!(F, A)
     _factor_core!(F)

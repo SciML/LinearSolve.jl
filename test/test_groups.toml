@@ -36,17 +36,7 @@ versions = ["lts", "1", "pre"]
 os = ["macos-latest"]
 num_threads = 2
 
-[LinearSolveSTRUMPACK]
-versions = ["lts", "1", "pre"]
-runner = "self-hosted"
-num_threads = 2
-
-[DefaultsLoading]
-versions = ["lts", "1", "pre"]
-runner = "self-hosted"
-num_threads = 2
-
-[Preferences]
+[CoreII]
 versions = ["lts", "1", "pre"]
 runner = "self-hosted"
 num_threads = 2
@@ -66,58 +56,12 @@ versions = ["1"]
 runner = "self-hosted"
 num_threads = 2
 
-[LinearSolveHYPRE]
+[ExternalSolvers]
 versions = ["lts", "1"]
 runner = "self-hosted"
 num_threads = 2
 
-[LinearSolvePartitionedSolvers]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolvePETSc]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolveSuperLUDIST]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolveMUMPS]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolvePardiso]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolveCKTSO]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-# SLATE_jll ships Linux builds only, so this group runs where the binary exists.
-[LinearSolveSLATE]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolveHSL]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolveGinkgo]
-versions = ["lts", "1"]
-runner = "self-hosted"
-num_threads = 2
-
-[LinearSolveElemental]
+[MPISolvers]
 versions = ["lts", "1"]
 runner = "self-hosted"
 num_threads = 2
@@ -127,18 +71,10 @@ versions = ["1", "pre"]
 runner = "self-hosted"
 num_threads = 2
 
-[LinearSolvePureUMFPACK]
-versions = ["lts", "1", "pre"]
-
-# juliac links the trimmed executable with gcc/clang, so Trim is the one group
-# that needs a runner with a C compiler. `ubuntu-latest` does not give that:
-# SciML's self-hosted pool advertises the same label, so the job is routed by
-# whichever pool has capacity, and a persistent runner without gcc fails the
-# link ("could not find a compiler, looked for gcc and clang" -- #977). Pin a
-# versioned GitHub-hosted label, which the self-hosted pool does not advertise.
+# juliac links the trimmed executable with gcc/clang, so Trim needs a runner with a C
+# compiler.
 [Trim]
 versions = ["1.12", "1"]
-runner = "ubuntu-24.04"
 
 # GPU folds the former bespoke GPU.yml: a dep-adding CUDA group on a
 # self-hosted GPU runner.

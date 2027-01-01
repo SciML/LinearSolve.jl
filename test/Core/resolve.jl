@@ -222,6 +222,40 @@ b = [1.0, 2.0]
     end
 end
 
+if Base.USE_GPL_LIBS
+    @testset "sparse QR and Cholesky caches start from shared placeholders" begin
+        algs = (QRFactorization(), CholeskyFactorization(), NormalCholeskyFactorization())
+        for T in (Float64, ComplexF64), alg in algs
+            A1 = sparse(T[4 1; 1 3])
+            A2 = sparse(T[2 1; 1 5])
+            b = T[1, 2]
+            cache1 = init(LinearProblem(A1, b), alg)
+            cache2 = init(LinearProblem(A2, b), alg)
+            placeholder = cache1.cacheval
+            @test cache2.cacheval === placeholder
+            @test sprint(show, MIME"text/plain"(), placeholder) isa String
+            @test solve!(cache1).u ≈ Matrix(A1) \ b
+            @test solve!(cache2).u ≈ Matrix(A2) \ b
+            cache1.b = 2b
+            @test solve!(cache1).u ≈ Matrix(A1) \ 2b
+            @test size(placeholder) == (1, 1)
+            @test placeholder \ T[1] ≈ T[1]
+        end
+
+        for T in (Float64, ComplexF64)
+            prob = LinearProblem(sparse(T[4 1; 1 3]), T[1, 2])
+            cacheval1 = init(prob).cacheval
+            cacheval2 = init(prob).cacheval
+            for slot in (
+                    :QRFactorization, :QRFactorizationPivoted,
+                    :CholeskyFactorization, :NormalCholeskyFactorization,
+                )
+                @test getfield(cacheval1, slot) === getfield(cacheval2, slot)
+            end
+        end
+    end
+end
+
 # `check_pattern = false` goes straight to `lu!`, which must not be handed the module-level
 # UMFPACK placeholder that every `Float64` cache starts with.
 if Base.USE_GPL_LIBS

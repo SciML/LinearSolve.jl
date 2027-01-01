@@ -37,12 +37,11 @@ function _safe_add!(dst::AbstractArray, src::AbstractArray)
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.Symmetric, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= dst.uplo == 'U' ? LinearAlgebra.triu(src) : LinearAlgebra.tril(src)
     return dst
 end
 
@@ -57,42 +56,38 @@ function _safe_add!(dst::LinearAlgebra.Hermitian, src::AbstractArray)
 end
 
 function _safe_add!(dst::LinearAlgebra.UpperTriangular, src::LinearAlgebra.UpperTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.UpperTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.triu(src)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.LowerTriangular, src::LinearAlgebra.LowerTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.LowerTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.tril(src)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitUpperTriangular, src::LinearAlgebra.UnitUpperTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitUpperTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.triu(src, 1)
     return dst
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitLowerTriangular, src::LinearAlgebra.UnitLowerTriangular)
-    parent(dst) .+= parent(src)
-    return dst
+    return _safe_add!(dst, parent(src))
 end
 
 function _safe_add!(dst::LinearAlgebra.UnitLowerTriangular, src::AbstractArray)
-    parent(dst) .+= src
+    parent(dst) .+= LinearAlgebra.tril(src, -1)
     return dst
 end
 
@@ -198,7 +193,7 @@ end
 """
     _sparse_outer_sub!(dA, z, y)
 
-Compute `dA .-= z * transpose(y)` in a sparsity-preserving manner.
+Compute `dA .-= z * adjoint(y)` in a sparsity-preserving manner.
 
 For sparse matrices, only accumulates gradients into existing non-zero positions.
 This is mathematically correct for sparse matrix AD: gradients are only meaningful
@@ -212,7 +207,7 @@ function _sparse_outer_sub!(dA::SparseMatrixCSC, z::AbstractVector, y::AbstractV
     # Non-allocating loop over CSC structure
     # This is efficient and cache-friendly (column-major order)
     @inbounds for col in 1:size(dA, 2)
-        y_col = y[col]
+        y_col = conj(y[col])
         for idx in colptr[col]:(colptr[col + 1] - 1)
             vals[idx] -= z[rows[idx]] * y_col
         end
@@ -235,7 +230,7 @@ function _sparse_outer_sub!(dA::AbstractSparseMatrixCSC, z::AbstractVector, y::A
 
     # Vectorized update - works on GPU via broadcasting
     # vals[i] -= z[rows[i]] * y[col_indices[i]]
-    vals .-= z[rows] .* y[col_indices]
+    vals .-= z[rows] .* conj.(y[col_indices])
 
     return dA
 end
@@ -282,7 +277,7 @@ function _expand_colptr_to_col_indices(
 end
 
 function _sparse_outer_sub!(dA::AbstractArray, z::AbstractVector, y::AbstractVector)
-    dA .-= z * transpose(y)
+    dA .-= z .* adjoint(y)
     return dA
 end
 
@@ -299,22 +294,22 @@ function _sparse_outer_sub!(
     @assert length(z) == n
     @assert length(y) == n
 
-    if dA.uplo == :U
+    if dA.uplo == 'U'
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj = conj(y[j])
             for i in 1:(j - 1)
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj + zj * conj(y[i])
             end
             A_parent[j, j] -= zj * yj
         end
     else
         @inbounds for j in 1:n
             zj = z[j]
-            yj = y[j]
+            yj = conj(y[j])
             A_parent[j, j] -= zj * yj
             for i in (j + 1):n
-                A_parent[i, j] -= z[i] * yj + zj * y[i]
+                A_parent[i, j] -= z[i] * yj + zj * conj(y[i])
             end
         end
     end
@@ -364,7 +359,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in 1:j
             A_parent[i, j] -= z[i] * yj
         end
@@ -379,7 +374,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in j:n
             A_parent[i, j] -= z[i] * yj
         end
@@ -395,7 +390,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in 1:(j - 1)
             A_parent[i, j] -= z[i] * yj
         end
@@ -410,7 +405,7 @@ function _sparse_outer_sub!(
     A_parent = parent(dA)
     n = size(A_parent, 1)
     @inbounds for j in 1:n
-        yj = y[j]
+        yj = conj(y[j])
         for i in (j + 1):n
             A_parent[i, j] -= z[i] * yj
         end
@@ -423,7 +418,7 @@ function _sparse_outer_sub!(
     )
     # Only the diagonal entries are free parameters.
     @inbounds for i in eachindex(dA.diag)
-        dA.diag[i] -= z[i] * y[i]
+        dA.diag[i] -= z[i] * conj(y[i])
     end
     return dA
 end
@@ -759,6 +754,11 @@ function EnzymeRules.augmented_primal(
         ::Type{RT}, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
+    # Only strided and CSC matrices get the non-square correction.
+    A = linsolve.val.A
+    nonsquare = !LinearSolve.issquare(A) && A isa Union{StridedMatrix, SparseMatrixCSC}
+    A_ns = nonsquare ? LinearSolve._original_A(linsolve.val) : A
+    b_ns = nonsquare ? copy(linsolve.val.b) : linsolve.val.b
     res = func.val(linsolve.val; kwargs...)
 
     dres = if EnzymeRules.width(config) == 1
@@ -807,12 +807,12 @@ function EnzymeRules.augmented_primal(
 
     # No copy: the `setproperty!` rules above rewind the cache as the tape unwinds, so by
     # the time this solve's reverse runs the live cache is back to what this solve saw.
-    cache = (copy(res.u), resvals, linsolve.val, dAs, dbs)
+    cache = (copy(res.u), resvals, linsolve.val, dAs, dbs, nonsquare, A_ns, b_ns)
 
     _res = EnzymeRules.needs_primal(config) ? res : nothing
     _dres = EnzymeRules.needs_shadow(config) ? dres : nothing
 
-    return EnzymeRules.AugmentedReturn(_res, _dres, cache)
+    return EnzymeRules.augmented_rule_return_type(config, RT)(_res, _dres, cache)
 end
 
 function EnzymeRules.reverse(
@@ -820,7 +820,7 @@ function EnzymeRules.reverse(
         ::Type{RT}, cache, linsolve::EnzymeCore.Annotation{LP};
         kwargs...
     ) where {RT, LP <: LinearSolve.LinearCache}
-    y, dys, _linsolve, dAs, dbs = cache
+    y, dys, _linsolve, dAs, dbs, nonsquare, A_ns, b_ns = cache
 
     @assert !(linsolve isa Const)
     @assert !(linsolve isa Active)
@@ -849,6 +849,9 @@ function EnzymeRules.reverse(
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
         _sparse_outer_sub!(dA, z, y)
+        if nonsquare
+            LinearSolve._add_nonsquare_pullback!(dA, _linsolve, A_ns, b_ns, y, z, dy)
+        end
         db .+= z
         dy .= eltype(dy)(0)
     end

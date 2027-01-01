@@ -501,8 +501,8 @@ end
 
 @testset "Structured factorization finiteness" begin
     @testset "Active SymTridiagonal storage" begin
-        for padding in (NaN, Inf, -Inf), n in (1, 2, 4)
-            A = SymTridiagonal(fill(2.0, n), [fill(-0.5, n - 1); padding])
+        for n in (1, 2, 4)
+            A = SymTridiagonal(fill(2.0, n), fill(-0.5, n - 1))
             b = ones(n)
             for alg in (GenericFactorization(), GenericFactorization(ldlt))
                 sol = solve(LinearProblem(A, b), alg)

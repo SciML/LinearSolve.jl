@@ -132,7 +132,11 @@ function LinearSolve.defaultalg(
     # (near-)singular matrix falls back to the generic column-pivoted sparse QR via
     # the default polyalgorithm's sparse-LU fallback chain.
     return if assump.issq
-        LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KLUFactorization)
+        if A isa SparseMatrixCSC{<:BLASELTYPES} && LinearSolve._use_sparse_ilu0_gmres(A, b)
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0)
+        else
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KLUFactorization)
+        end
     else
         error("Generic number sparse factorization for non-square is not currently handled")
     end
@@ -245,13 +249,31 @@ function LinearSolve.init_cacheval(
 end
 
 @static if Base.USE_GPL_LIBS
+    @static if VERSION >= v"1.14.0-DEV.0"
+        function LinearSolve.init_cacheval(
+                alg::LUFactorization,
+                A::Union{Symmetric{T, SparseMatrixCSC{T, Ti}}, Hermitian{T, SparseMatrixCSC{T, Ti}}},
+                b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+                verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+            ) where {T <: BLASELTYPES, Ti <: Union{Int32, Int64}}
+            # Julia's sparse wrapper LU promotes single precision to UMFPACK's types.
+            Tv = T <: Real ? Float64 : ComplexF64
+            Tv === Float64 && Ti === Int64 && return PREALLOCATED_UMFPACK
+            return SparseArrays.UMFPACK.UmfpackLU(
+                SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
+            )
+        end
+    end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{Float64, Int64}, b, u,
             Pl, Pr,
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         )
-        PREALLOCATED_UMFPACK
+        if LinearSolve.is_cusparse(A)
+            return LinearSolve.cudss_lu_instance(A)
+        end
+        return PREALLOCATED_UMFPACK
     end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{T, Int64}, b, u,
@@ -260,7 +282,7 @@ end
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {T <: UMFPACKELTYPES}
         if LinearSolve.is_cusparse(A)
-            LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+            LinearSolve.cudss_lu_instance(A)
         else
             SparseArrays.UMFPACK.UmfpackLU(
                 SparseMatrixCSC{T, Int64}(
@@ -276,7 +298,7 @@ end
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {T <: UMFPACKELTYPES}
         if LinearSolve.is_cusparse(A)
-            LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+            LinearSolve.cudss_lu_instance(A)
         else
             SparseArrays.UMFPACK.UmfpackLU(
                 SparseMatrixCSC{T, Int32}(
@@ -296,7 +318,7 @@ function LinearSolve.init_cacheval(
         verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
     ) where {T <: BLASELTYPES}
     if LinearSolve.is_cusparse(A)
-        return LinearSolve.cudss_loaded(A) ? ArrayInterface.lu_instance(A) : nothing
+        return LinearSolve.cudss_lu_instance(A)
     else
         return nothing
     end
@@ -1025,34 +1047,95 @@ function _snlu_rowwise_error(F, y::AbstractVector, b::AbstractVector, r::Abstrac
     return maximum(i -> iszero(r[i]) ? zero(real(eltype(r))) : abs(r[i]) / real(den[i]), eachindex(r))
 end
 
+function _snlu_try_chain!(cache, alg, A, F)
+    chain = F.chain
+    if cache.isfresh
+        if chain === nothing && alg.reuse_symbolic && !pattern_changed(F, A)
+            return :stock
+        end
+        if chain === nothing || !alg.reuse_symbolic || !SNLU.chain_pattern_matches(chain, getcolptr(A), rowvals(A))
+            chain = SNLU.chain_plan(A)
+            F.chain = chain
+        end
+        chain === nothing && return :fallback
+        chain.active = try
+            SNLU.chain_refactor!(chain, nonzeros(A), alg.matching === false)
+        catch error
+            error isa LinearAlgebra.SingularException || rethrow()
+            false
+        end
+        chain.active || return :fallback
+    end
+    (chain === nothing || !chain.active) && return :stock
+    full = chain.full
+    factor = full !== nothing && full.active ? full : chain
+    if SNLU.chain_solve!(cache.u, factor, nonzeros(A), cache.b)
+        cache.isfresh = false
+        return :success
+    end
+    chain.active = false
+    return :fallback
+end
+
 function SciMLBase.solve!(
         cache::LinearSolve.LinearCache, alg::SupernodalLUFactorization; kwargs...
     )
-    A = cache.A
-    A = LinearSolve.reduce_operand!(cache.sparse_reduction, A, cache.isfresh)
+    try_chain = alg.ordering === :block_tridiagonal
+    red = cache.sparse_reduction
+    # Residual checks use slots in the factored CSC pattern. A new RHS
+    # must keep that layout without advancing the reduction again.
+    A = if try_chain && !cache.isfresh && red isa SparseReduction && red.active
+        red.reduced
+    else
+        LinearSolve.reduce_operand!(red, cache.A, cache.isfresh)
+    end
     A = convert(AbstractMatrix, A)
     reused = false
     As = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
-    if cache.isfresh
+    ordering = try_chain ? :natural : alg.ordering
+    matching = alg.matching
+    needs_stock_factors = false
+    if try_chain && As isa SparseMatrixCSC{Float64} &&
+            cache.u isa Vector{Float64} && cache.b isa Vector{Float64} &&
+            alg.matching !== true && !alg.threaded && alg.dense_alg === nothing
+        F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
+        result = _snlu_try_chain!(cache, alg, As, F)
+        if result === :success
+            return SciMLBase.build_linear_solution(alg, cache.u, nothing, nothing; retcode = ReturnCode.Success)
+        end
+        if F.chain !== nothing
+            # Avoid fill between fields, and scale before static pivoting so
+            # small independent equations survive a rejected block solve.
+            F.chain.step == 1 && (ordering = :amd)
+            matching === :auto && (matching = true)
+        end
+        needs_stock_factors = result === :fallback
+    end
+    if cache.isfresh || needs_stock_factors
         cacheval = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
         if alg.reuse_symbolic && size(cacheval) == size(As) &&
                 length(cacheval.Vpos) == nnz(As) &&
                 !_reduction_changed(cache.sparse_reduction) &&
-                !(alg.check_pattern && pattern_changed(cacheval, As))
+                !((try_chain || alg.check_pattern) && pattern_changed(cacheval, As))
             # numeric-only refactorization: reuses the analysis, matching, and
             # all numeric storage (allocation-free)
             fact = SNLU.snlu!(cacheval, As)
-            reused = true
-        else
+            # Old matching scales can perturb a new pivot even when this RHS
+            # is zero on that row. Refresh once before solving any RHS.
+            reused = matching !== true || !fact.matched || iszero(SNLU.nperturbed(fact))
+        end
+        if !reused
             # `check = false`: static pivoting never aborts — numerically
             # singular systems surface through the finiteness check below.
             fact = SNLU.snlu(
-                As; ordering = alg.ordering, matching = alg.matching,
+                As; ordering, matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
+            # A numeric block failure leaves its pattern plan available for the next matrix.
+            fact.chain = cacheval.chain
+            cache.cacheval = fact
         end
-        cache.cacheval = fact
         cache.isfresh = false
     end
     F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
@@ -1067,10 +1150,11 @@ function SciMLBase.solve!(
         if _snlu_backward_error(F, y, cache.b) >
                 size(As, 2) * eps(real(eltype(As)))
             fact = SNLU.snlu(
-                As; ordering = alg.ordering, matching = alg.matching,
+                As; ordering, matching,
                 eps_pivot = alg.eps_pivot, threaded = alg.threaded,
                 dense_alg = alg.dense_alg, check = false
             )
+            fact.chain = F.chain
             cache.cacheval = fact
             F = LinearSolve.@get_cacheval(cache, :SupernodalLUFactorization)
             y, rejected = _snlu_solve!(cache.u, F, cache.b)
@@ -1095,8 +1179,9 @@ function SciMLBase.solve!(
         end
         if ok
             r = _snlu_residual!(F, y, cache.b)
+            check_rows = rejected || F.chain !== nothing
             ok = LinearAlgebra.norm(r) <= limit &&
-                (!rejected || _snlu_rowwise_error(F, y, cache.b, r) <= 1.0e-6)
+                (!check_rows || _snlu_rowwise_error(F, y, cache.b, r) <= 1.0e-6)
         end
     end
     return if ok
@@ -1234,6 +1319,13 @@ function LinearSolve._custom_adjoint_factorization_solve(
     return adjoint(factorization) \ b
 end
 
+function LinearSolve._basic_qr_active_cols(
+        ::SparseColumnPivotedQRFactorization,
+        F::SCPQR.SparseColumnPivotedQRFactorization
+    )
+    return F.q_eff[1:LinearAlgebra.rank(F)]
+end
+
 # SparseColumnPivotedQR's ldiv! only accepts vector right-hand sides; batched
 # (matrix) right-hand sides solve column-by-column against the one factorization.
 function LinearSolve._ldiv!(
@@ -1284,17 +1376,69 @@ end
     function LinearSolve.init_cacheval(
             alg::CHOLMODFactorization,
             A::Union{
-                SparseMatrixCSC{T, Int}, Symmetric{T, SparseMatrixCSC{T, Int}},
-                Hermitian{T, SparseMatrixCSC{T, Int}},
+                SparseMatrixCSC{T, Ti}, Symmetric{T, SparseMatrixCSC{T, Ti}},
+                Hermitian{T, SparseMatrixCSC{T, Ti}},
             }, b, u,
             Pl, Pr,
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {
-            T <:
-            BLASELTYPES,
+            T <: BLASELTYPES, Ti <: Union{Int32, Int},
         }
-        cholesky(sparse(reshape([one(T)], 1, 1)))
+        cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these
+    # are built on first use and `__init__` discards any built during precompilation.
+    const PREALLOCATED_CHOLMOD_SLOT_F64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}}(nothing)
+    const PREALLOCATED_CHOLMOD_SLOT_C64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{ComplexF64, Int}}}(nothing)
+
+    function _cholmod_placeholder(slot, ::Type{T}) where {T}
+        F = slot[]
+        F === nothing || return F
+        return slot[] = cholesky(sparse(reshape([one(T)], 1, 1)))
+    end
+
+    const PREALLOCATED_SPQR_F64 = qr(sparse(reshape([1.0], 1, 1)))
+    const PREALLOCATED_SPQR_C64 = qr(sparse(reshape([1.0 + 0im], 1, 1)))
+
+    for (T, cholmod, spqr) in (
+            (:Float64, :PREALLOCATED_CHOLMOD_SLOT_F64, :PREALLOCATED_SPQR_F64),
+            (:ComplexF64, :PREALLOCATED_CHOLMOD_SLOT_C64, :PREALLOCATED_SPQR_C64),
+        )
+        @eval begin
+            function LinearSolve.init_cacheval(
+                    alg::CholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::NormalCholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::QRFactorization, A::SparseMatrixCSC{$T, Int}, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return $spqr
+            end
+        end
     end
 end # @static if Base.USE_GPL_LIBS
 
@@ -1466,7 +1610,30 @@ end
         λ[F.prow, :] = v
         return λ
     end
+
+    _is_basic_qr(::SparseArrays.SPQR.QRSparse) = true
+    _cached_factorization_adjoint_solve(F::SparseArrays.SPQR.QRSparse, b) =
+        _spqr_adjoint_solve(F, b)
+    function _basic_qr_active_cols(::QRFactorization, F::SparseArrays.SPQR.QRSparse)
+        rnk = LinearAlgebra.rank(F)
+        return isempty(F.pcol) ? collect(1:rnk) : F.pcol[1:rnk]
+    end
 end # @static if Base.USE_GPL_LIBS
+
+function LinearSolve._outer_add!(
+        dA::SparseArrays.SparseMatrixCSC, u::AbstractVector, v::AbstractVector
+    )
+    rows = SparseArrays.rowvals(dA)
+    vals = SparseArrays.nonzeros(dA)
+    colptr = SparseArrays.getcolptr(dA)
+    @inbounds for col in 1:size(dA, 2)
+        vc = conj(v[col])
+        for idx in colptr[col]:(colptr[col + 1] - 1)
+            vals[idx] += u[rows[idx]] * vc
+        end
+    end
+    return dA
+end
 
 function LinearSolve.pattern_changed(
         fact::Nothing,
@@ -1502,16 +1669,89 @@ function LinearSolve.use_klulike_sparse_structure(A::AbstractSparseMatrixCSC, b)
         (size(b, 1) <= 10_000 && length(nonzeros(A)) / length(A) < 2.0e-4)
 end
 
+const _ILU0_GMRES_HIGH_FILL_MIN_SIZE = 1_024
+const _ILU0_GMRES_LARGE_MIN_SIZE = 15_000
+const _ILU0_GMRES_HIGH_FILL_BW_RATIO = 1.0
+const _ILU0_GMRES_LARGE_BW_RATIO = 0.4
+# Moderate-bandwidth 2D stencils need a meaningful diagonal-dominance margin before
+# ILU(0)-GMRES beats SupernodalLU on both first solve and same-pattern refactorization
+# (weakly shifted 2D FD with ratio ~1.0025 takes >100 iterations vs ~40 at >=1.02).
+const _ILU0_GMRES_LARGE_DD_FACTOR = 1.02
+const _ILU0_GMRES_MIN_AVG_DEG = 3.5
+const _ILU0_GMRES_MAX_DENSITY = 0.02
+
+_use_sparse_ilu0_gmres(A, b) = false
+
+function _use_sparse_ilu0_gmres(
+        A::SparseMatrixCSC{<:BLASELTYPES, Ti}, b::StridedVector{<:BLASELTYPES}
+    ) where {Ti <: Integer}
+    m, n = size(A)
+    m == n || return false
+    n >= _ILU0_GMRES_HIGH_FILL_MIN_SIZE || return false
+    nnzA = nnz(A)
+    Float64(nnzA) >= _ILU0_GMRES_MIN_AVG_DEG * n || return false
+    Float64(nnzA) <= _ILU0_GMRES_MAX_DENSITY * Float64(n) * Float64(n) || return false
+
+    colptr = getcolptr(A)
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    all_zero = true
+    @inbounds for k in eachindex(nz)
+        if !iszero(nz[k])
+            all_zero = false
+            break
+        end
+    end
+    bw_sum = Int64(0)
+    offdiag_cnt = 0
+    dd_cols = 0
+    @inbounds for j in 1:n
+        has_diag = false
+        diag_abs = zero(real(eltype(nz)))
+        off_abs = zero(real(eltype(nz)))
+        for p in Int(colptr[j]):(Int(colptr[j + 1]) - 1)
+            r = Int(rv[p])
+            if r == j
+                if !all_zero && iszero(nz[p])
+                    return false
+                end
+                diag_abs = abs(nz[p])
+                has_diag = true
+            else
+                bw_sum += abs(r - j)
+                offdiag_cnt += 1
+                off_abs += abs(nz[p])
+            end
+        end
+        has_diag || return false
+        if diag_abs > oftype(diag_abs, _ILU0_GMRES_LARGE_DD_FACTOR) * off_abs
+            dd_cols += 1
+        end
+    end
+    offdiag_cnt > 0 || return false
+    mean_bw = bw_sum / offdiag_cnt
+    bw_ratio = mean_bw / sqrt(Float64(n))
+    return bw_ratio >= _ILU0_GMRES_HIGH_FILL_BW_RATIO ||
+        (
+        n >= _ILU0_GMRES_LARGE_MIN_SIZE &&
+            bw_ratio >= _ILU0_GMRES_LARGE_BW_RATIO &&
+            (all_zero || dd_cols * 2 >= n)
+    )
+end
+
 function LinearSolve.defaultalg(
         A::AbstractSparseMatrixCSC{<:Union{Float64, ComplexF64}, Ti}, b,
         assump::OperatorAssumptions{Bool}
     ) where {Ti}
     klulike = LinearSolve.use_klulike_sparse_structure(A, b)
     return if assump.issq
-        # Less structure → PureKLU; more structure → the supernodal LU.  Both
-        # are pure Julia, so the sparse LU default does not depend on
-        # Base.USE_GPL_LIBS.
-        if klulike
+        # Less structure → PureKLU; more structure → SupernodalLU; large / high-fill
+        # square CPU CSC with BLAS eltypes → ILU(0)-preconditioned GMRES (with
+        # SupernodalLU fallback). All are pure Julia, so the sparse default does not
+        # depend on Base.USE_GPL_LIBS.
+        if A isa SparseMatrixCSC && LinearSolve._use_sparse_ilu0_gmres(A, b)
+            LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0)
+        elseif klulike
             LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.KLUFactorization)
         else
             LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.SupernodalLUFactorization)
@@ -1583,6 +1823,34 @@ function LinearSolve.init_cacheval(
     return nothing
 end
 
+# CHOLMOD needs a `SparseMatrixCSC`, so a wrapped one is factorized as the matrix it
+# stands for, and the slot is typed from a 1x1 of that type without factorizing `A`
+@static if Base.USE_GPL_LIBS
+    function LinearSolve.init_cacheval(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{T, <:AbstractSparseMatrixCSC},
+                Transpose{T, <:AbstractSparseMatrixCSC},
+            }, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        ) where {T <: BLASELTYPES}
+        Ti = eltype(rowvals(parent(A)))
+        return cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    function LinearSolve.do_factorization(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+                Transpose{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+            }, b, u
+        )
+        Ti = eltype(rowvals(parent(A)))
+        return LinearSolve.do_factorization(alg, SparseMatrixCSC{eltype(A), Ti}(A), b, u)
+    end
+end
+
 LinearSolve.PrecompileTools.@compile_workload begin
     A = sprand(4, 4, 0.3) + I
     b = rand(4)
@@ -1610,16 +1878,18 @@ end
 #     caching is assumed (the inner solver re-analyzes when the pattern changes).
 #     Best when the zeros are inconsistent (wobble too much for a stable union).
 #
-# In `auto` mode the reduction starts in union caching and switches to per-solve
-# dropzeros if the union bloats past `NONPERSISTENT_ZERO_FRACTION` (the zeros turned out
-# not to be persistent). `active` / `cache_union` are runtime fields (not types),
-# so `init_sparse_reduction` returns a concrete type either way — type-stable.
+# In `auto` mode the reduction starts in union caching and deactivates (`active = false`,
+# returning to the full stored pattern to preserve symbolic reuse) if the union bloats
+# past `NONPERSISTENT_ZERO_FRACTION` (the zeros turned out not to be persistent). Per-solve
+# dropzeros is used for explicit `NonstructuralZeros.Present` (or if `auto` sees a
+# caller-driven stored pattern change). `active` / `cache_union` are runtime fields (not
+# types), so `init_sparse_reduction` returns a concrete type either way — type-stable.
 mutable struct SparseReduction{Tv, Ti}
     active::Bool
     # `Auto` waits for values that reflect the matrix's actual zero fraction.
     pending::Bool
     cache_union::Bool             # true: union caching; false: per-solve dropzeros
-    auto::Bool                    # may switch union -> per-solve on bloat
+    auto::Bool                    # may deactivate on bloat or fall back on pattern change
     nstart_zeros::Int             # # stored entries zero on the starting matrix
     colptr::Vector{Ti}            # full stored pattern (reference, for validation)
     rowval::Vector{Ti}
@@ -1628,9 +1898,10 @@ mutable struct SparseReduction{Tv, Ti}
     reduced::SparseMatrixCSC{Tv, Ti}
     nanalyze::Int
     nrefactor::Int
-    # Tracks whether the most recent per-solve dropzeros changed the pattern of
-    # `reduced`, including a change that leaves nnz the same. Symbolic reuse is only
-    # valid while that pattern holds, so the sparse solvers read this to invalidate.
+    # Tracks whether the most recent reduction step changed the operand's pattern
+    # (activation, union growth, per-solve pattern change, or deactivation), including
+    # a change that leaves nnz the same. Symbolic reuse is only valid while that
+    # pattern holds, so the sparse solvers read this to invalidate.
     structure_changed::Bool
 end
 
@@ -1640,32 +1911,46 @@ _same_structure(A::SparseMatrixCSC, B::SparseMatrixCSC) =
     size(A) == size(B) && nnz(A) == nnz(B) &&
     getcolptr(A) == getcolptr(B) && rowvals(A) == rowvals(B)
 
+# Only called with the dimensions of a valid CSC and its freshly packed
+# subset. As in SpecializedDeepcopy, keep sparse constructor diagnostics
+# out of the compiled KLU path. Fall back if the storage layout changes.
+@generated function _reduced_csc(
+        fields::Tuple{Int, Int, Vector{Ti}, Vector{Ti}, Vector{Tv}}
+    ) where {Ti, Tv}
+    T = SparseMatrixCSC{Tv, Ti}
+    if fieldnames(T) == (:m, :n, :colptr, :rowval, :nzval) &&
+            fieldtypes(T) == fieldtypes(fields)
+        return Expr(:splatnew, T, :fields)
+    end
+    return :(SparseMatrixCSC(fields...))
+end
+
 function _persistent_reduced(
         A::AbstractSparseMatrixCSC{Tv, Ti}, colptr::Vector{Ti}, rowval, mask,
         nzval::AbstractVector{Tv}
     ) where {Ti, Tv}
-    _, k = size(A)
-    keep = Int[]
-    rcolptr = Vector{Ti}(undef, k + 1)
-    rrowval = Ti[]
-    rnzval = Tv[]
-    @inbounds for j in 1:k
-        rcolptr[j] = length(rrowval) + 1
+    m, n = Int.(size(A))
+    # A growing union needs independent indices for symbolic reuse checks.
+    # Allocate only the retained entries, even if the prototype is much larger.
+    nkept = count(@view mask[1:(colptr[end] - 1)])
+    keep = Vector{Int}(undef, nkept)
+    rcolptr = Vector{Ti}(undef, n + 1)
+    rrowval = Vector{Ti}(undef, nkept)
+    rnzval = Vector{Tv}(undef, nkept)
+    k = 1
+    @inbounds for j in 1:n
+        rcolptr[j] = k
         for p in colptr[j]:(colptr[j + 1] - 1)
             if mask[p]
-                push!(keep, p)
-                push!(rrowval, rowval[p])
-                push!(rnzval, nzval[p])
+                keep[k] = p
+                rrowval[k] = rowval[p]
+                rnzval[k] = nzval[p]
+                k += 1
             end
         end
     end
-    rcolptr[k + 1] = length(rrowval) + 1
-    reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
-    copyto!(getcolptr(reduced), rcolptr)
-    resize!(rowvals(reduced), length(rrowval))
-    copyto!(rowvals(reduced), rrowval)
-    resize!(nonzeros(reduced), length(rnzval))
-    copyto!(nonzeros(reduced), rnzval)
+    rcolptr[n + 1] = k
+    reduced = _reduced_csc((m, n, rcolptr, rrowval, rnzval))
     return keep, reduced
 end
 
@@ -1729,8 +2014,7 @@ end
 
 # The reduction can change the operand's pattern even when the caller's own is constant.
 _reduction_changed(::Nothing) = false
-_reduction_changed(red::SparseReduction) =
-    red.active && !red.cache_union && red.structure_changed
+_reduction_changed(red::SparseReduction) = red.structure_changed
 
 # Preserve the previous CSC indices for symbolic reuse. On a mismatch the
 # caller replaces the entire operand, so a partially written prefix is fine.
@@ -1763,8 +2047,26 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A, isfresh::Bool)
 end
 
 function LinearSolve.reduce_operand!(red::SparseReduction, A)
-    red.pending && _resolve_pending!(red, A)
-    red.active || return A
+    if red.pending
+        _resolve_pending!(red, A)
+        return red.active ? red.reduced : A
+    end
+    if !red.active
+        # Track the full CSC pattern after Auto deactivates so later pattern changes invalidate.
+        if red.auto && !isempty(red.mask)
+            changed = nnz(A) != red.colptr[end] - 1 ||
+                getcolptr(A) != red.colptr || rowvals(A) != red.rowval
+            red.structure_changed = changed
+            if changed
+                red.colptr = copy(getcolptr(A))
+                red.rowval = copy(rowvals(A))
+                red.nanalyze += 1
+            end
+        else
+            red.structure_changed = false
+        end
+        return A
+    end
     nz = nonzeros(A)
     # A change in the stored pattern breaks union caching: `mask`/`keep` index into the
     # starting matrix's positions, and `_persistent_reduced` lays the kept values out on
@@ -1798,7 +2100,11 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         # different set of dropped zeros can also leave nnz the same.
         red.structure_changed = !_same_structure(new_reduced, red.reduced)
         red.reduced = new_reduced
-        red.nrefactor += 1
+        if red.structure_changed
+            red.nanalyze += 1
+        else
+            red.nrefactor += 1
+        end
         return red.reduced
     end
     grew = false
@@ -1809,40 +2115,187 @@ function LinearSolve.reduce_operand!(red::SparseReduction, A)
         end
     end
     if grew
+        nkept = count(red.mask)
+        red.nanalyze += 1
+        activated = nkept - (length(red.mask) - red.nstart_zeros)
+        # Deactivate once the union covers every stored entry (dead weight), or in
+        # auto mode once too many starting zeros have activated (non-persistent zeros:
+        # returning to the full stored pattern preserves symbolic reuse instead of
+        # re-analyzing per solve).
+        if nkept == length(red.mask) ||
+                (
+                red.auto && red.nstart_zeros > 0 &&
+                    activated > LinearSolve.NONPERSISTENT_ZERO_FRACTION * red.nstart_zeros
+            )
+            red.active = false
+            red.structure_changed = true
+            return A
+        end
         red.keep, red.reduced = _persistent_reduced(
             A, red.colptr, red.rowval, red.mask, nz
         )
-        red.nanalyze += 1
-        # The union only ever grows, so once it covers every stored entry no future matrix
-        # can have anything dropped: the reduction is dead weight from here on. Deactivating
-        # is safe rather than merely cheap — `reduced` currently equals the full pattern, so
-        # the operand handed to the factorization keeps the same structure it just had.
-        if length(red.keep) == length(red.mask)
-            red.active = false
-            red.structure_changed = false
-            return A
-        end
-        # auto mode: if more than NONPERSISTENT_ZERO_FRACTION of the starting zeros
-        # have activated, the zeros are not persistent — stop caching the union and
-        # drop per solve instead (this matrix's own zeros only). `activated` is
-        # `keep` minus the initial keep count (`length(mask) - nstart_zeros`).
-        activated = length(red.keep) - (length(red.mask) - red.nstart_zeros)
-        if red.auto && red.nstart_zeros > 0 &&
-                activated > LinearSolve.NONPERSISTENT_ZERO_FRACTION * red.nstart_zeros
-            red.cache_union = false
-            red.reduced = specialized_deepcopy(LinearSolve.make_SparseMatrixCSC(A))
-            dropzeros!(red.reduced)
-            # the operand goes from the union-reduced pattern to this matrix's own
-            # dropzeros result, which can differ at equal nnz
-            red.structure_changed = true
-        end
+        red.structure_changed = true
     else
         rnz = nonzeros(red.reduced)
         keep = red.keep
         @inbounds @simd for j in eachindex(keep)
             rnz[j] = nz[keep[j]]
         end
+        red.structure_changed = false
         red.nrefactor += 1
     end
     return red.reduced
+end
+
+
+# Zero-preserving sparse subtraction and diagonal shift assembly for
+# diagonal-mass LHL solves (see src/lhl_diagonal.jl).
+function _lhl_sparse_sub(A::SparseMatrixCSC, B::SparseMatrixCSC)
+    @boundscheck size(A) == size(B) ||
+        throw(DimensionMismatch("matrices must have matching sizes"))
+    T = promote_type(eltype(A), eltype(B))
+    Ti = promote_type(eltype(rowvals(A)), eltype(rowvals(B)))
+    m, n = size(A)
+    ptrA, rowA, valA = getcolptr(A), rowvals(A), nonzeros(A)
+    ptrB, rowB, valB = getcolptr(B), rowvals(B), nonzeros(B)
+    if _same_structure(A, B)
+        vals = Vector{T}(undef, length(valA))
+        @inbounds for k in eachindex(vals, valA, valB)
+            vals[k] = convert(T, valA[k]) - convert(T, valB[k])
+        end
+        out_ptr = eltype(ptrA) === Ti ? copy(ptrA) : convert(Vector{Ti}, ptrA)
+        out_row = eltype(rowA) === Ti ? copy(rowA) : convert(Vector{Ti}, rowA)
+        return SparseMatrixCSC{T, Ti}(m, n, out_ptr, out_row, vals)
+    end
+    colptr = Vector{Ti}(undef, n + 1)
+    colptr[1] = 1
+    @inbounds for j in 1:n
+        ka, ea = ptrA[j], ptrA[j + 1]
+        kb, eb = ptrB[j], ptrB[j + 1]
+        cnt = 0
+        while ka < ea && kb < eb
+            ra, rb = rowA[ka], rowB[kb]
+            if ra < rb
+                ka += 1
+            elseif rb < ra
+                kb += 1
+            else
+                ka += 1
+                kb += 1
+            end
+            cnt += 1
+        end
+        cnt += (ea - ka) + (eb - kb)
+        colptr[j + 1] = colptr[j] + cnt
+    end
+    nnz_out = colptr[n + 1] - 1
+    rows = Vector{Ti}(undef, nnz_out)
+    vals = Vector{T}(undef, nnz_out)
+    p = 1
+    @inbounds for j in 1:n
+        ka, ea = ptrA[j], ptrA[j + 1]
+        kb, eb = ptrB[j], ptrB[j + 1]
+        while ka < ea && kb < eb
+            ra, rb = rowA[ka], rowB[kb]
+            if ra < rb
+                rows[p] = ra
+                vals[p] = convert(T, valA[ka])
+                ka += 1
+            elseif rb < ra
+                rows[p] = rb
+                vals[p] = -convert(T, valB[kb])
+                kb += 1
+            else
+                rows[p] = ra
+                vals[p] = convert(T, valA[ka]) - convert(T, valB[kb])
+                ka += 1
+                kb += 1
+            end
+            p += 1
+        end
+        while ka < ea
+            rows[p] = rowA[ka]
+            vals[p] = convert(T, valA[ka])
+            ka += 1
+            p += 1
+        end
+        while kb < eb
+            rows[p] = rowB[kb]
+            vals[p] = -convert(T, valB[kb])
+            kb += 1
+            p += 1
+        end
+    end
+    return SparseMatrixCSC{T, Ti}(m, n, colptr, rows, vals)
+end
+
+function _lhl_assembled(J::SparseMatrixCSC{T, Ti}, m, γ) where {T, Ti}
+    @boundscheck (size(J, 1) == size(J, 2) == length(m)) ||
+        throw(DimensionMismatch("mass and Jacobian sizes differ"))
+    n = size(J, 2)
+    rows = rowvals(J)
+    vals = nonzeros(J)
+    all_stored = true
+    @inbounds for j in 1:n
+        d_j = convert(T, convert(T, m[j]) / γ)
+        (!iszero(m[j]) || !iszero(d_j)) || continue
+        cr = nzrange(J, j)
+        pos = searchsortedfirst(@view(rows[cr]), j)
+        if pos > length(cr) || rows[first(cr) + pos - 1] != j
+            all_stored = false
+            break
+        end
+    end
+    if all_stored
+        S = copy(J)
+        svals = nonzeros(S)
+        @inbounds for j in 1:n
+            d_j = convert(T, convert(T, m[j]) / γ)
+            iszero(d_j) && continue
+            cr = nzrange(S, j)
+            pos = searchsortedfirst(@view(rows[cr]), j)
+            svals[first(cr) + pos - 1] -= d_j
+        end
+        return S
+    end
+    colptr = Vector{Ti}(undef, n + 1)
+    colptr[1] = 1
+    @inbounds for j in 1:n
+        d_j = convert(T, convert(T, m[j]) / γ)
+        need_diag = !iszero(m[j]) || !iszero(d_j)
+        cr = nzrange(J, j)
+        extra = 0
+        if need_diag
+            pos = searchsortedfirst(@view(rows[cr]), j)
+            (pos > length(cr) || rows[first(cr) + pos - 1] != j) && (extra = 1)
+        end
+        colptr[j + 1] = colptr[j] + length(cr) + extra
+    end
+    nnz_out = colptr[n + 1] - 1
+    new_rows = Vector{Ti}(undef, nnz_out)
+    new_vals = Vector{T}(undef, nnz_out)
+    p = 1
+    @inbounds for j in 1:n
+        d_j = convert(T, convert(T, m[j]) / γ)
+        inserted = iszero(m[j]) && iszero(d_j)
+        for k in nzrange(J, j)
+            r = rows[k]
+            if !inserted && r > j
+                new_rows[p] = j
+                new_vals[p] = -d_j
+                p += 1
+                inserted = true
+            end
+            new_rows[p] = r
+            new_vals[p] = r == j ? vals[k] - d_j : vals[k]
+            r == j && (inserted = true)
+            p += 1
+        end
+        if !inserted
+            new_rows[p] = j
+            new_vals[p] = -d_j
+            p += 1
+        end
+    end
+    return SparseMatrixCSC{T, Ti}(n, n, colptr, new_rows, new_vals)
 end

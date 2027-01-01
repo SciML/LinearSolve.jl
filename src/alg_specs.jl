@@ -156,6 +156,7 @@ SciMLBase.alg_spec(::Type{<:LDLtFactorization}) = SciMLBase.LinearAlgSpec(
     provider = :linearsolve,
     families = (:symmetric,),
     coverage = :comprehensive,
+    tags = (:symmetric_only,),
     dense = true,
 )
 
@@ -165,6 +166,7 @@ SciMLBase.alg_spec(::Type{<:BunchKaufmanFactorization}) = SciMLBase.LinearAlgSpe
     provider = :linearsolve,
     families = (:symmetric,),
     coverage = :comprehensive,
+    tags = (:symmetric_only,),
     dense = true,
 )
 

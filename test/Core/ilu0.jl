@@ -550,6 +550,51 @@ end
         @test issuccess(ilu0!(P_small, W_small))
         @test P_small.pivot_threshold == 2.0e-8
 
+        @testset "General sparse mass pivot scale" begin
+            M = sparse(ones(2, 2))
+            for factory in (
+                    nothing, ILU0Precs(pivot_eps = 1.0e-8), ILU0Precs{Float64, Int}(pivot_eps = 1.0e-8),
+                )
+                J_mass = sparse([2.0 1.0; 1.0 2.0])
+                W = WOperator{true}(M, 1.0e-12, J_mass, zeros(2))
+                P_mass = if factory === nothing
+                    ilu0(W; pivot_eps = 1.0e-8)
+                else
+                    first(factory(W, nothing))
+                end
+                @test issuccess(P_mass)
+                @test P_mass.pivot_threshold == 2.0e-8
+                @test P_mass.nperturbed == 0
+
+                W.gamma = 0.25
+                J_mass[1, 1] = 3.0
+                P_updated = if factory === nothing
+                    ilu0!(P_mass, W)
+                else
+                    first(factory(W, nothing))
+                end
+                @test P_updated === P_mass
+                @test issuccess(P_updated)
+                @test P_updated.pivot_threshold == 2.0e-8
+                @test P_updated.nperturbed == 0
+                rhs = [1.0, 2.0]
+                @test (J_mass - M / W.gamma) * (P_updated \ rhs) ≈ rhs
+            end
+
+            J_matched = sparse([0.0 1.0e12; 1.0e12 0.0])
+            M_matched = sparse([0.0 0.25; 0.25 0.0])
+            W = WOperator{true}(M_matched, 1.0e-12, J_matched, zeros(2))
+            P_matched = ilu0(W; pivot_eps = 1.0e-8, matching_fallback = true)
+            @test P_matched.match.active
+            for gamma in (1.0e-12, 0.25)
+                W.gamma = gamma
+                ilu0!(P_matched, W)
+                @test P_matched.pivot_threshold == 1.0e4
+                @test P_matched.nperturbed == 0
+                @test (J_matched - M_matched / gamma) * (P_matched \ [1.0, 2.0]) ≈ [1.0, 2.0]
+            end
+        end
+
         # The modified factor is only a preconditioner: GMRES still converges
         # to the solution of the unmodified stable mid-pivot system.
         A_hard = sparse([0.5 -4.0 0.0; 4.0 -32.0 -4.0; 0.0 -3.0 -4.0])
@@ -683,6 +728,41 @@ end
         @test (Prev \ b2) ≈ (freshraw \ b2) rtol = 1.0e-12 atol = 1.0e-12
         @test alloc_ilu0!(Prev, Jmiss) == 0
 
+        @testset "Removing a mass-only diagonal" begin
+            J = sparse([2.0 1.0 0.0; 1.0 0.0 1.0; 0.0 1.0 1.0])
+            rhs = [1.0, 2.0, 3.0]
+            expected = [-0.25, 1.5, 1.5]
+            for (mass, zero_mass) in ((I, 0.0I), (Diagonal(ones(3)), Diagonal(zeros(3))))
+                W = WOperator{true}(mass, 0.5, J, zeros(3))
+                W_zero = WOperator{true}(zero_mass, 0.5, J, zeros(3))
+                fresh = ilu0(W_zero; matching_fallback = true)
+                @test fresh \ rhs ≈ expected
+
+                P = ilu0(W; matching_fallback = true)
+                @test P.match.active
+                @test nnz(P) == nnz(J) + 1
+                ilu0!(P, W_zero)
+                @test issuccess(P)
+                @test nnz(P) == nnz(J)
+                @test P \ rhs ≈ expected
+                @test alloc_ilu0!(P, W_zero) == 0
+
+                for factory in (
+                        ILU0Precs(matching_fallback = true),
+                        ILU0Precs{Float64, Int}(matching_fallback = true),
+                    )
+                    P_shifted, _ = factory(W, nothing)
+                    @test P_shifted.match.active
+                    @test nnz(P_shifted) == nnz(J) + 1
+                    P_zero, _ = factory(W_zero, nothing)
+                    @test issuccess(P_zero)
+                    @test nnz(P_zero) == nnz(J)
+                    @test P_zero \ rhs ≈ expected
+                    factory isa ILU0Precs{Float64, Int} && @test alloc_precs!(factory, W_zero) == 0
+                end
+            end
+        end
+
         # When both the cached and a fresh matching break down but the original
         # scalar order is healthy, recovery returns to the scalar factorization.
         A0 = sparse_with_stored_zeros([0.0 0.0 16.0; 4.0 0.0 1.0; 0.0 2.0 2.0])
@@ -750,6 +830,28 @@ end
         ldiv!(P, Y)
         @test Y ≈ Xexact rtol = 1.0e-12 atol = 1.0e-12
         @test alloc_ldiv!(yalias, P, outer_x) == 0
+
+        A_overlap = sparse_with_stored_zeros([2.0 0.0 2.0; 3.0 4.0 0.0; 0.0 5.0 6.0])
+        P_overlap = ilu0(A_overlap; matching_fallback = true)
+        A_overlap[1, 1] = 0.0
+        ilu0!(P_overlap, A_overlap)
+        A_overlap[1, 1] = 2.0
+        ilu0!(P_overlap, A_overlap)
+        @test P_overlap.match.rowperm == [2, 3, 1]
+        rhs = [8.0, 7.0, 22.0]
+
+        shared = copy(rhs)
+        wrapped = NestedApplyVector(shared, false, () -> nothing)
+        ldiv!(wrapped, P_overlap, shared)
+        @test A_overlap * shared ≈ rhs
+
+        storage = [rhs; 0.0]
+        GC.@preserve storage begin
+            xview = unsafe_wrap(Vector{Float64}, pointer(storage), 3)
+            yview = unsafe_wrap(Vector{Float64}, pointer(storage, 2), 3)
+            ldiv!(yview, P_overlap, xview)
+            @test A_overlap * yview ≈ rhs
+        end
 
         if Threads.nthreads() > 1
             start = Threads.Atomic{Int}(0)

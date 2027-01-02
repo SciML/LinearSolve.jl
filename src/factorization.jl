@@ -29,6 +29,30 @@ _typed_copy(A) = copy(A)
 _typed_copy(A::Adjoint) = adjoint(copy(parent(A)))
 _typed_copy(A::Transpose) = transpose(copy(parent(A)))
 
+const _DenseStructuredWrapper = Union{
+    Symmetric{<:Number, <:Matrix}, Hermitian{<:Number, <:Matrix},
+    UpperTriangular{<:Number, <:Matrix}, UnitUpperTriangular{<:Number, <:Matrix},
+    LowerTriangular{<:Number, <:Matrix}, UnitLowerTriangular{<:Number, <:Matrix},
+}
+
+# The factorizations of these have no cheap `*_instance` and the default solver builds its
+# cache slots at `init`, so type the slots from an empty wrapper instead of factorizing `A`.
+_wrapper_standin(A) = A
+function _wrapper_standin(A::_DenseStructuredWrapper)
+    # Abstract storage can require the values to determine the factor type.
+    return isconcretetype(eltype(A)) ? _empty_wrapper(A) : A
+end
+_empty_wrapper(A::Symmetric) = Symmetric(similar(parent(A), 0, 0))
+_empty_wrapper(A::Hermitian) = Hermitian(similar(parent(A), 0, 0))
+_empty_wrapper(A::UpperTriangular) = UpperTriangular(similar(parent(A), 0, 0))
+_empty_wrapper(A::LowerTriangular) = LowerTriangular(similar(parent(A), 0, 0))
+function _empty_wrapper(A::UnitUpperTriangular)
+    return UnitUpperTriangular(similar(parent(A), 0, 0))
+end
+function _empty_wrapper(A::UnitLowerTriangular)
+    return UnitLowerTriangular(similar(parent(A), 0, 0))
+end
+
 """
     _copy_A_for_safety(cache::LinearCache)
 
@@ -310,7 +334,7 @@ function LinearSolve.init_cacheval(
     # `Vector{BlasInt}` pivot; rebuild the instance with it so the cacheval slot
     # type matches for dense CPU arrays whose container isn't `Base.Array`
     # (e.g. `FixedSizeArray`), whose `lu_instance` pivot would otherwise differ.
-    luinst = ArrayInterface.lu_instance(convert(AbstractMatrix, A))
+    luinst = ArrayInterface.lu_instance(_wrapper_standin(convert(AbstractMatrix, A)))
     # `lu_instance` may return a non-`LinearAlgebra.LU` (e.g. `StaticArrays.LU`
     # for a `SizedMatrix`, with fields `L`/`U`/`p` rather than `factors`/`info`);
     # those already carry a `Vector` pivot, so use them as-is.
@@ -922,7 +946,7 @@ function init_cacheval(
     ipiv = Vector{LinearAlgebra.BlasInt}(undef, min(size(A)...))
     # `lu_instance` may type its pivot after `A`'s container, so rebuild stdlib
     # `LU` instances with the cache-owned `Vector{BlasInt}` pivot.
-    luinst = ArrayInterface.lu_instance(A)
+    luinst = ArrayInterface.lu_instance(_wrapper_standin(A))
     # `lu_instance` may return a non-`LinearAlgebra.LU` (e.g. `StaticArrays.LU`
     # for a `SizedMatrix`, with fields `L`/`U`/`p` rather than `factors`/`info`);
     # those already carry a `Vector` pivot, so use them as-is.
@@ -991,7 +1015,7 @@ function init_cacheval(
         assumptions::OperatorAssumptions
     )
     Amat = convert(AbstractMatrix, A)
-    luinst = ArrayInterface.lu_instance(Amat)
+    luinst = ArrayInterface.lu_instance(_wrapper_standin(Amat))
     if Amat isa Matrix && luinst isa LinearAlgebra.LU && eltype(luinst) !== eltype(Amat)
         return lu(similar(Amat, 0, 0); check = false)
     end
@@ -1294,19 +1318,16 @@ function init_cacheval(
     return ArrayInterface.qr_instance(A_, alg.pivot)
 end
 
+# `qr` of these is dense whatever the structure, and the default solver builds both QR
+# slots at `init`, so type them from an empty matrix instead of factorizing `A`.
 function init_cacheval(
-        alg::QRFactorization, A::Symmetric{<:Number, <:Array}, b, u, Pl, Pr,
-        maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
-        assumptions::OperatorAssumptions
-    )
-    return qr(convert(AbstractMatrix, A), alg.pivot)
-end
-
-function init_cacheval(
-        alg::QRFactorization, A::_QR_DENSE_COPY_TYPES, b, u,
+        alg::QRFactorization, A::Union{_QR_DENSE_COPY_TYPES, _DenseStructuredWrapper}, b, u,
         Pl, Pr, maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
+    if A isa _DenseStructuredWrapper && !isconcretetype(eltype(A))
+        return qr(A, alg.pivot)
+    end
     return qr(Matrix{eltype(A)}(undef, 0, 0), alg.pivot)
 end
 
@@ -1433,7 +1454,9 @@ function init_cacheval(
     elseif LinearSolve.is_cusparse_csr(A) && !LinearSolve.cudss_loaded(A)
         nothing
     else
-        ArrayInterface.cholesky_instance(convert(AbstractMatrix, A), _normalize_pivot(alg.pivot))
+        ArrayInterface.cholesky_instance(
+            _wrapper_standin(convert(AbstractMatrix, A)), _normalize_pivot(alg.pivot)
+        )
     end
 end
 
@@ -1611,7 +1634,14 @@ function init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
         assumptions::OperatorAssumptions
     )
-    return ArrayInterface.bunchkaufman_instance(convert(AbstractMatrix, A))
+    A = convert(AbstractMatrix, A)
+    # Julia 1.10's `hetrf!` rejects an empty complex matrix; `Symmetric` factorizes to the same type.
+    standin = if A isa Hermitian{<:Complex} && isconcretetype(eltype(A))
+        Symmetric(similar(parent(A), 0, 0))
+    else
+        _wrapper_standin(A)
+    end
+    return ArrayInterface.bunchkaufman_instance(standin)
 end
 
 const PREALLOCATED_BUNCHKAUFMAN = ArrayInterface.bunchkaufman_instance(

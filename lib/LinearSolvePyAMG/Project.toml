@@ -15,11 +15,11 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 LinearSolve = {path = "../.."}
 
 [compat]
-CondaPkg = "0.2"
+CondaPkg = "0.2.36"
 LinearAlgebra = "1.10"
 LinearSolve = "5"
 Pkg = "1"
-PythonCall = "0.9"
+PythonCall = "0.9.35"
 SafeTestsets = "0.1"
 SciMLBase = "3.33"
 SparseArrays = "1.10"

@@ -350,6 +350,11 @@ Julia's built in `lu`. Equivalent to calling `lu!(A)`
     `reuse_symbolic = true` the symbolic factorization is cached and reused across
     refactorizations (via `lu!` on the cached factorization) whenever the sparsity pattern
     is unchanged.
+  - With GPL libraries enabled, nonempty CSC-backed `Symmetric` and `Hermitian` matrices
+    use UMFPACK for `Float64` or `ComplexF64` values, `Int32` or `Int64` indices, default
+    row-maximum pivoting, and strided right-hand side and output buffers with the same
+    element type. Eligible zero-order systems return an empty solution without
+    factorizing. Ineligible wrappers follow Julia's usual LU dispatch.
   - On `CuSparseMatrixCSR` with CUDSS loaded, this uses cuDSS. Checked reuse
     keeps a device copy of the analyzed row pointers and column indices so it
     can detect changes even when the caller overwrites the matrix in place.
@@ -785,6 +790,12 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
             )
         end
         cacheval = @get_cacheval(cache, :LUFactorization)
+        if _skips_empty_lu(alg, A, cache.b, cache.u)
+            return SciMLBase.build_linear_solution(
+                alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
+            )
+        end
+        A = lu_operand(alg, A, cache.b, cache.u)
         local fact
         try
             if issparsematrix(A) && alg.reuse_symbolic

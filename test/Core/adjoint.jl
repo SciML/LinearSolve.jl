@@ -20,6 +20,19 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::UpperTriangularOn
     return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
 end
 
+# records whether each solve got the adjoint, and reports `Failure` for it
+struct OperandRecordingSolver <: LinearSolve.SciMLLinearSolveAlgorithm
+    adjoints::Vector{Bool}
+end
+
+LinearSolve.needs_concrete_A(::OperandRecordingSolver) = true
+
+function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::OperandRecordingSolver; kwargs...)
+    push!(alg.adjoints, cache.A isa Adjoint)
+    retcode = cache.A isa Adjoint ? ReturnCode.Failure : ReturnCode.Success
+    return SciMLBase.build_linear_solution(alg, cache.u, nothing, cache; retcode)
+end
+
 struct UpperTriangularOnlyFactors{T}
     A::T
 end
@@ -107,6 +120,28 @@ end
         cache.A = Matrix(A')
         @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
     end
+
+    @testset "a right-hand side with no columns still calls the solver" begin
+        alg = OperandRecordingSolver(Bool[])
+        cache = init(LinearProblem(A, zeros(2, 0)), alg)
+        @test solve!(cache; adjoint = true).retcode == ReturnCode.Failure
+        @test alg.adjoints == [false, true]
+    end
+end
+
+@testset "The pullback of an empty sparse wrapper solve is empty (#1422)" begin
+    loss(A) = b -> real(sum(solve(LinearProblem(A, b), LUFactorization()).u))
+    for A in (Symmetric(spzeros(0, 0)), Hermitian(spzeros(ComplexF64, Int32, 0, 0)))
+        T = eltype(A)
+        @test Zygote.gradient(loss(A), T[]) == (T[],)
+
+        cache = init(LinearProblem(A, T[]), LUFactorization())
+        solve!(cache)
+        @test LinearSolve._adjoint_solve(cache, T[]) isa Vector{T}
+        @test_throws DimensionMismatch LinearSolve._adjoint_solve(cache, ones(T, 1))
+    end
+    A = Symmetric(sparse([4.0 1.0; 1.0 5.0]))
+    @test only(Zygote.gradient(loss(A), [1.0, 2.0])) ≈ Matrix(A) \ ones(2)
 end
 
 @testset "Adjoint factorization cache dispatch follows the solver" begin

@@ -100,6 +100,36 @@ end
     @test cache.u ≈ A2 \ b
 end
 
+function warmed_solve_allocations(cache, b)
+    copyto!(cache.b, b)
+    solve!(cache)
+    copyto!(cache.b, b)
+    return @allocated solve!(cache)
+end
+
+@testset "Sparse LU back-solves copy only the buffer that needs it" begin
+    n = 2000
+    A = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(4.0, n), 1 => fill(-1.0, n - 1))
+    b = rand(n)
+    aliased = copy(b)
+    strided() = view(zeros(2n), 1:2:(2n))
+    @testset "$(nameof(typeof(M))), $name" for M in (A, Symmetric(A)),
+            (name, rhs, u0) in (
+                ("aliased", aliased, aliased),
+                ("strided b", strided(), zeros(n)),
+                ("strided u", copy(b), strided()),
+            )
+
+        cache = init(
+            LinearProblem(M, rhs; u0), LUFactorization();
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        @test cache.u === u0 && cache.b === rhs
+        @test warmed_solve_allocations(cache, b) <= sizeof(b) + 8192
+        @test norm(A * cache.u - b, Inf) < 1.0e-12
+    end
+end
+
 function test_allocation_free_refactorization(alg, ::Type{T}) where {T}
     A1 = T[4 1; 2 3]
     A2 = T[3 -1; 1 2]

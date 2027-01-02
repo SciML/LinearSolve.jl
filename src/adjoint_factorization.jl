@@ -217,6 +217,26 @@ function _cached_factorization_adjoint_solve(
     return v
 end
 
+# `F'` is an `SVD` of lazy adjoints, which `\` multiplies without BLAS. This applies the
+# stored factors directly, with the rank cutoff of `ldiv!(::SVD)` (changed in Julia 1.13).
+function _cached_factorization_adjoint_solve(
+        F::LinearAlgebra.SVD{T, <:Real, Matrix{T}}, b
+    ) where {T}
+    S = F.S
+    k = if isempty(S)
+        0
+    else
+        @static if VERSION >= v"1.13"
+            tol = eps(real(float(oneunit(T)))) * minimum(size(F)) * S[1]
+            iszero(S[1]) ? 0 : searchsortedlast(S, tol, rev = true)
+        else
+            searchsortedlast(S, eps(real(T)) * S[1], rev = true)
+        end
+    end
+    y = view(S, 1:k) .\ (view(F.Vt, 1:k, :) * b)
+    return view(F.U, :, 1:k) * y
+end
+
 """
     _adjoint_factorization_solve(alg, cacheval, A, b)
 

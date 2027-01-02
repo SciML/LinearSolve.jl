@@ -143,6 +143,13 @@ mutable struct LHLCache{WS, JT, P}
     ws::WS
     jac::Union{Nothing, JT}
     action::P
+
+    LHLCache{WS, JT, P}(ws, jac, action) where {WS, JT, P} = new(ws, jac, action)
+end
+
+function LHLCache(ws::WS, jac::JT, action::P) where {WS, JT, P}
+    jac === nothing && throw(ArgumentError(lazy"an empty LHL cache requires the Jacobian type"))
+    return LHLCache{WS, JT, P}(ws, jac, action)
 end
 
 function LHLCache(ws, ::Type{JT}, action = nothing) where {JT}

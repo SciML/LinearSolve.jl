@@ -12,6 +12,19 @@ mutable struct _SparseILU0GMRESCache{Tv, Ti <: Integer, Tr, Tb, S}
     ws::Union{Nothing, Krylov.GmresWorkspace{Tr, Tb, S}}
     fell_back_to_lu::Bool
     tolerances_updated::Bool
+
+    function _SparseILU0GMRESCache{Tv, Ti, Tr, Tb, S}(
+            precs, ws, fell_back_to_lu, tolerances_updated
+        ) where {Tv, Ti <: Integer, Tr, Tb, S}
+        return new(precs, ws, fell_back_to_lu, tolerances_updated)
+    end
+end
+
+function _SparseILU0GMRESCache(
+        precs::ILU0Precs{Tv, Ti, Union{Nothing, ILU0Preconditioner{Tv, Ti}}},
+        ws::Krylov.GmresWorkspace{Tr, Tb, S}, fell_back_to_lu::Bool, tolerances_updated::Bool
+    ) where {Tv, Ti <: Integer, Tr, Tb, S}
+    return _SparseILU0GMRESCache{Tv, Ti, Tr, Tb, S}(precs, ws, fell_back_to_lu, tolerances_updated)
 end
 
 function _make_sparse_ilu0_gmres_placeholder(::Type{Tv}) where {Tv}

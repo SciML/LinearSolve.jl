@@ -6,6 +6,28 @@ using SciMLOperators: WOperator, jacobian_stale, FunctionOperator
 wop(J, γ; u = zeros(size(J, 1))) = WOperator{true}(I, γ, J, u)
 dense(J, γ) = Matrix(J - I / γ)
 
+@testset "LHL cache constructors" begin
+    J = view(Float32[-4 1 0; 1 -5 1; 0 1 -4], 1:2, 1:2)
+    b = ones(Float32, 2)
+    alg = LHLFactorization()
+    W = WOperator{true}(I, 0.5f0, J, zero(b))
+    c = init(LinearProblem(W, b), alg).cacheval
+    @test c.jac === nothing
+    @test typeof(@inferred LinearSolve.LHLCache(c.ws, typeof(J))) === typeof(c)
+    @test (@inferred LinearSolve.LHLCache(c.ws, J, c.action)).jac === J
+    @test_throws ArgumentError LinearSolve.LHLCache(c.ws, nothing, c.action)
+
+    W = WOperator{true}(Diagonal(Float32[1, 2]), 0.5f0, J, zero(b))
+    c = init(LinearProblem(W, b), alg).cacheval
+    args = (
+        c.mass, c.gamma, c.effective, c.schur, c.scale, c.μ,
+        c.assembled, c.residual, c.solution, c.product,
+    )
+    @test typeof(@inferred LinearSolve.LHLDiagonalCache(c.ws, J, args...)) === typeof(c)
+    @test (@inferred typeof(c)(c.ws, nothing, args...)).jac === nothing
+    @test_throws ArgumentError LinearSolve.LHLDiagonalCache(c.ws, nothing, args...)
+end
+
 @testset "solves J - M/γ" begin
     for n in (1, 2, 3, 5, 40, 129), balance in (true, false), refine in (0, 1)
         J = randn(MersenneTwister(n), n, n)

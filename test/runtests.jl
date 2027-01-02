@@ -127,7 +127,9 @@ else
                 return @time @safetestset "Defaults Loading Tests" include("DefaultsLoading/defaults_loading.jl")
             end,
             "Preferences" => function ()
-                return @time @safetestset "Dual Preference System Integration" include("Preferences/preferences.jl")
+                # The unloaded-extension cases need a fresh process.
+                file = joinpath(@__DIR__, "Preferences", "preferences.jl")
+                return @time run(`$(Base.julia_cmd()) --project=$(Base.active_project()) $file`)
             end,
             "LinearSolvePureUMFPACK" => function ()
                 return @time @safetestset "PureUMFPACK" include("LinearSolvePureUMFPACK/pureumfpack.jl")

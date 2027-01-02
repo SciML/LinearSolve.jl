@@ -169,13 +169,14 @@ function LinearSolve.init_cacheval(
 end
 
 function SciMLBase.solve!(cache::LinearCache, alg::IterativeSolversJL; kwargs...)
-    if cache.precsisfresh && !isnothing(alg.precs)
+    new_precs = cache.precsisfresh && !isnothing(alg.precs)
+    if new_precs
         Pl, Pr = alg.precs(cache.A, cache.p)
         cache.Pl = Pl
         cache.Pr = Pr
         cache.precsisfresh = false
     end
-    if cache.isfresh || !(cache.cacheval isa IterativeSolvers.GMRESIterable)
+    if cache.isfresh || new_precs || !(cache.cacheval isa IterativeSolvers.GMRESIterable)
         solver = LinearSolve.init_cacheval(
             alg, cache.A, cache.b, cache.u, cache.Pl,
             cache.Pr,

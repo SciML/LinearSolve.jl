@@ -1328,6 +1328,26 @@ end
         cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
     end
 
+    # Without these, a wrapped sparse `A` misses the sparse branch of `do_factorization`
+    # and gets a dense `cholesky!` that does not fit the CHOLMOD slot `init` built
+    const CHOLMODSymHerm = Union{
+        Symmetric{<:Union{Float32, Float64}, <:SparseMatrixCSC},
+        Hermitian{<:BLASELTYPES, <:SparseMatrixCSC},
+    }
+
+    function LinearSolve.init_cacheval(
+            alg::CholeskyFactorization, A::CHOLMODSymHerm, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        )
+        Ti = eltype(rowvals(parent(A)))
+        return cholesky(sparse(Ti[1], Ti[1], [one(eltype(A))], 1, 1))
+    end
+
+    function LinearSolve.do_factorization(alg::CholeskyFactorization, A::CHOLMODSymHerm, b, u)
+        return cholesky(A; shift = alg.shift, check = false, perm = alg.perm)
+    end
+
     # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these
     # are built on first use and `__init__` discards any built during precompilation.
     const PREALLOCATED_CHOLMOD_SLOT_F64 =

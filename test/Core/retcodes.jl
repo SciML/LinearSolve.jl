@@ -199,6 +199,7 @@ lualgs = (
     ),
     RFLUFactorization(),
     NormalCholeskyFactorization(),
+    SimpleLUFactorization(),
 )
 @testset "Singular" begin
     for alg in lualgs
@@ -219,6 +220,17 @@ lualgs = (
     end
 end
 
+@testset "SimpleLUFactorization recovers after a singular A" begin
+    cache = init(LinearProblem([1.0 2.0; 2.0 4.0], [1.0, 1.0]), SimpleLUFactorization())
+    @test solve!(cache).retcode == ReturnCode.Singular
+    @test solve!(cache; adjoint = true).retcode == ReturnCode.Singular
+    A = [2.0 1.0; -1.0 1.0]
+    cache.A = copy(A)
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test sol.u ≈ A \ [1.0, 1.0]
+end
+
 @testset "Unpivoted direct solver failures" begin
     A = [0.0 1.0; 1.0 0.0]
     b = [1.0, 2.0]
@@ -227,6 +239,7 @@ end
             LUFactorization(; pivot = NoPivot()), GenericLUFactorization(NoPivot()),
             RFLUFactorization(; pivot = Val(false)),
             GenericFactorization(A -> lu(A, NoPivot(); check = false)),
+            SimpleLUFactorization(false),
         )
         @test solve(LinearProblem(copy(A), b), alg; alias).retcode == ReturnCode.Failure
     end

@@ -337,6 +337,20 @@ end
         @test norm(A * sol_updated_tight.u - b) / norm(b) < 1.0e-10
     end
 
+    @testset "Accuracy does not depend on the scale of b" begin
+        for (T, tol) in ((Float64, 1.0e-10), (Float32, 1.0f-4))
+            A = _ilu0_test_lap3d_7pt(12; shift = 0.01, T)
+            b = randn(MersenneTwister(5), T, size(A, 1))
+            for scale in T[1, 1.0e-6, 1.0e-14], kwargs in ((;), (; reltol = tol / 100))
+                sol = solve(LinearProblem(A, scale * b); kwargs...)
+                @test sol.alg.alg === DAC.KrylovJL_GMRES_ILU0
+                @test sol.retcode === ReturnCode.Success
+                @test norm(A * sol.u - scale * b) / norm(scale * b) < tol
+            end
+            @test iszero(solve(LinearProblem(A, zero(b))).u)
+        end
+    end
+
     @testset "Fallbacks and verbosity" begin
         rng = MersenneTwister(77)
         A_base = _ilu0_test_lap3d_7pt(11; shift = 0.2)

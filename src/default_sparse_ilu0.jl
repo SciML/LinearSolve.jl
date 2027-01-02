@@ -94,11 +94,12 @@ end
     )
     Ttol = typeof(cache.reltol)
     dtol = default_tol(Ttol)
-    if !sc.tolerances_updated && cache.reltol == dtol && cache.abstol == dtol
-        t = _default_sparse_gmres_tol(Ttol)
-        return t, t
-    end
-    return float(cache.abstol), float(cache.reltol)
+    untouched = !sc.tolerances_updated
+    # An absolute default would accept `u = 0` once `norm(b)` drops below it
+    atol = untouched && cache.abstol == dtol ? zero(Ttol) : float(cache.abstol)
+    rtol = untouched && cache.reltol == dtol ?
+        _default_sparse_gmres_tol(Ttol) : float(cache.reltol)
+    return atol, rtol
 end
 
 function _run_supernodal_lu_subsolve!(cache::LinearCache, alg::DefaultLinearSolver)

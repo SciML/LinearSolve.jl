@@ -387,24 +387,27 @@ end
     end
     allocs_refactor(cache, A, b) = @allocated refactor_solve!(cache, A, b)
     allocs_solve(cache) = @allocated solve!(cache)
+    function system(T, shift)
+        phase = T === Float64 ? 0.0 : im
+        A = [sin(i * j + shift) + phase * cos(i * (j + 1)) for i in 1:40, j in 1:6]
+        b = [cos(i + shift) + phase * sin(i) for i in 1:40]
+        return A, b
+    end
     for T in (Float64, ComplexF64), pivot in (NoPivot(), RowMaximum())
-        A = rand(T, 40, 6)
-        b = rand(T, 40)
+        A, b = system(T, 0)
         cache = init(
             LinearProblem(copy(A), copy(b)), NormalCholeskyFactorization(; pivot)
         )
         @test solve!(cache).u ≈ A \ b
-        for _ in 1:3
-            A = rand(T, 40, 6)
-            b = rand(T, 40)
+        for shift in 1:3
+            A, b = system(T, shift)
             sol = refactor_solve!(cache, copy(A), copy(b))
             @test sol.retcode == ReturnCode.Success
             @test sol.u ≈ A \ b
         end
     end
 
-    A = rand(40, 6)
-    b = rand(40)
+    A, b = system(Float64, 0)
     for T in (Float64, ComplexF64)
         At = T.(A)
         bt = T.(b)
@@ -424,8 +427,8 @@ end
         ).retcode == ReturnCode.Failure
     end
 
-    A = rand(5, 5) + 5I
-    b = rand(5)
+    A = [sin(i + 2j) for i in 1:5, j in 1:5] + 5I
+    b = Float64.(1:5)
     bc = copy(b)
     cache = init(
         LinearProblem(A, b; u0 = b), NormalCholeskyFactorization();
@@ -434,7 +437,7 @@ end
     @test cache.u === cache.b
     @test solve!(cache).u ≈ A \ bc
 
-    cache = init(LinearProblem(zeros(10, 3), rand(10)), NormalCholeskyFactorization())
+    cache = init(LinearProblem(zeros(10, 3), ones(10)), NormalCholeskyFactorization())
     @test solve!(cache).retcode == ReturnCode.Singular
 end
 

@@ -464,11 +464,6 @@ end
 default_alias_A(::OpenBLAS32MixedLUFactorization, ::Any, ::Any) = false
 default_alias_b(::OpenBLAS32MixedLUFactorization, ::Any, ::Any) = false
 
-const PREALLOCATED_OPENBLAS32_LU = let
-    A = rand(Float32, 0, 0)
-    luinst = ArrayInterface.lu_instance(A), Ref{BlasInt}()
-end
-
 function LinearSolve.init_cacheval(
         alg::OpenBLAS32MixedLUFactorization, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},

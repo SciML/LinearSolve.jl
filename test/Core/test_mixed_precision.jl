@@ -1,20 +1,15 @@
 using Test
 using LinearAlgebra
-using Random
 
 # Load LinearSolve with the working directory
 push!(LOAD_PATH, joinpath(@__DIR__, "..", ".."))
 using LinearSolve
 
-Random.seed!(123)
-
 @testset "Mixed Precision LU Factorizations" begin
     n = 100
-    A = rand(Float64, n, n)
-    b = rand(Float64, n)
-
-    # Make A better conditioned to avoid excessive precision loss
-    A = A + 5.0 * I
+    # Fixed, nonsymmetric systems with a well-conditioned diagonal shift.
+    A = [sin(i * (j + 1)) for i in 1:n, j in 1:n] / sqrt(n) + 5.0I
+    b = cos.(1:n)
 
     prob = LinearProblem(A, b)
 
@@ -86,8 +81,8 @@ Random.seed!(123)
 
     @testset "Complex matrices" begin
         # Test with complex matrices
-        A_complex = rand(ComplexF64, n, n) + 5.0 * I
-        b_complex = rand(ComplexF64, n)
+        A_complex = complex.(A, [cos((i + 1) * j) for i in 1:n, j in 1:n] / sqrt(n))
+        b_complex = cis.(1:n)
         prob_complex = LinearProblem(A_complex, b_complex)
         sol_ref_complex = solve(prob_complex, LUFactorization())
 

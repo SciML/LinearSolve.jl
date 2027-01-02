@@ -129,12 +129,6 @@ end
 
 # Mixed precision RecursiveFactorization implementation
 
-const PREALLOCATED_RF32_LU = let
-    A = rand(Float32, 0, 0)
-    luinst = ArrayInterface.lu_instance(A)
-    (luinst, Vector{LinearAlgebra.BlasInt}(undef, 0))
-end
-
 function LinearSolve.init_cacheval(
         alg::RF32MixedLUFactorization{P, T}, A, b, u, Pl, Pr,
         maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},

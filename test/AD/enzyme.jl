@@ -751,6 +751,41 @@ end
         @test X == X_given
     end
 
+    # Only the stored entries of a sparse `X` get a gradient and `X` keeps its structure.
+    sparse_wraps = (
+        identity, adjoint, upper, lower, UpperTriangular, UnitLowerTriangular,
+        Y -> view(Y, :, 1:n), Y -> view(adjoint(Y), :, 1:n),
+    )
+    for wrap in sparse_wraps, C0 in (A0, sparse(A0)), alias_A in (false, true)
+        X = sparse(Tridiagonal(rand(n - 1), rand(n) .+ n, rand(n - 1)))
+        X_given = copy(X)
+        dX = Enzyme.make_zero(X)
+        Enzyme.autodiff(
+            Enzyme.set_runtime_activity(Enzyme.Reverse), loss, Active,
+            Duplicated(X, dX), Const(C0), Const(b), Const(wrap), Const(alias_A)
+        )
+        grad = ForwardDiff.gradient(Y -> sum(Matrix(wrap(Y)) \ b), Matrix(X_given))
+        rows, cols, _ = findnz(X_given)
+        @test nonzeros(dX) ≈ [grad[i, j] for (i, j) in zip(rows, cols)] rtol = 1.0e-8
+        @test findnz(X) == findnz(X_given)
+    end
+
+    # A complex `Hermitian` reads only the real part of its diagonal.
+    bc = rand(ComplexF64, n)
+    function hermitian_loss(X)
+        cache = init(LinearProblem(copy(X), copy(bc)), LUFactorization())
+        cache.A = Hermitian(X)
+        return real(sum(solve!(cache).u))
+    end
+    M = rand(ComplexF64, n, n)
+    X = M + M' + 9I
+    dX = zeros(ComplexF64, n, n)
+    Enzyme.autodiff(
+        Enzyme.set_runtime_activity(Enzyme.Reverse), Const(hermitian_loss), Active, Duplicated(X, dX)
+    )
+    G = -(X' \ ones(n)) * (X \ bc)'
+    @test dX ≈ triu(G) + triu(G', 1) - Diagonal(im * imag(diag(G)))
+
     X = Float32.(rand(n, n) + n * I)
     dX = zeros(Float32, n, n)
     Enzyme.autodiff(

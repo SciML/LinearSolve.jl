@@ -17,7 +17,7 @@ const UnarySolve = Union{typeof(LinearSolve.solve!), typeof(LinearSolve._solve_d
 # change the sparsity pattern, corrupting both shadow AND primal. We must operate
 # directly on nzval to preserve the sparsity pattern.
 
-using SparseArrays: nonzeros, rowvals, getcolptr
+using SparseArrays: nonzeros, nzrange, rowvals, getcolptr
 
 """
     _safe_add!(dst, src)
@@ -129,6 +129,36 @@ the same stored value are summed into that value.
 """
 _add_converted!(dst, src) = _safe_add!(dst, src)
 
+# Only stored entries have a shadow. A broadcast would store all entries of `src` and
+# change the structure that `dst` shares with the matrix of the caller.
+function _add_converted!(dst::AbstractSparseMatrixCSC, src::AbstractMatrix)
+    vals, rows = nonzeros(dst), rowvals(dst)
+    for j in axes(dst, 2), k in nzrange(dst, j)
+        vals[k] += src[rows[k], j]
+    end
+    return dst
+end
+
+function _add_converted!(dst::AbstractSparseMatrixCSC, src::AbstractSparseMatrixCSC)
+    if getcolptr(dst) == getcolptr(src) && rowvals(dst) == rowvals(src)
+        return _safe_add!(dst, src)
+    end
+    return invoke(_add_converted!, Tuple{AbstractSparseMatrixCSC, AbstractMatrix}, dst, src)
+end
+
+# The parent can be sparse. The loop also sums entries that a view with repeated indices
+# reads more than once.
+function _add_converted!(dst::SubArray{<:Any, 2}, src::AbstractMatrix)
+    dst isa StridedMatrix && return _safe_add!(dst, src)
+    full = zeros(eltype(src), size(parent(dst)))
+    part = view(full, parentindices(dst)...)
+    for I in CartesianIndices(part)
+        part[I] += src[I]
+    end
+    _add_converted!(parent(dst), full)
+    return dst
+end
+
 function _add_converted!(dst::LinearAlgebra.Adjoint, src)
     _add_converted!(parent(dst), copy(adjoint(src)))
     return dst
@@ -140,23 +170,45 @@ function _add_converted!(dst::LinearAlgebra.Transpose, src)
 end
 
 function _add_converted!(
-        dst::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::Matrix
+        dst::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::AbstractMatrix
     )
-    mirrored = dst isa LinearAlgebra.Hermitian ? adjoint(src) : transpose(src)
-    full = src .+ mirrored
-    full[LinearAlgebra.diagind(full)] ./= 2
-    parent(dst) .+= dst.uplo == 'U' ? LinearAlgebra.triu!(full) : LinearAlgebra.tril!(full)
+    mirrored = copy(dst isa LinearAlgebra.Hermitian ? adjoint(src) : transpose(src))
+    half = if dst.uplo == 'U'
+        LinearAlgebra.triu(src) + LinearAlgebra.triu(mirrored, 1)
+    else
+        LinearAlgebra.tril(src) + LinearAlgebra.tril(mirrored, -1)
+    end
+    if dst isa LinearAlgebra.Hermitian
+        # A `Hermitian` reads only the real part of its diagonal.
+        for i in axes(half, 1)
+            half[i, i] = real(half[i, i])
+        end
+    end
+    _add_converted!(parent(dst), half)
     return dst
 end
 
-function _add_converted!(dst::LinearAlgebra.UpperTriangular, src::Matrix)
-    parent(dst) .+= LinearAlgebra.triu(src)
+# The shadow of the same wrapper already holds the sum in its stored triangle.
+function _add_converted!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
+    half = dst.uplo == 'U' ? LinearAlgebra.triu(parent(src)) : LinearAlgebra.tril(parent(src))
+    _add_converted!(parent(dst), half)
     return dst
 end
 
-function _add_converted!(dst::LinearAlgebra.LowerTriangular, src::Matrix)
-    parent(dst) .+= LinearAlgebra.tril(src)
+function _add_converted!(dst::LinearAlgebra.Hermitian, src::LinearAlgebra.Hermitian)
+    _add_converted!(parent(dst), parent(src))
     return dst
+end
+
+for (T, triangle, k) in (
+        (:UpperTriangular, :triu, 0), (:UnitUpperTriangular, :triu, 1),
+        (:LowerTriangular, :tril, 0), (:UnitLowerTriangular, :tril, -1),
+    )
+    @eval function _add_converted!(dst::LinearAlgebra.$T, src::AbstractMatrix)
+        stored = src isa LinearAlgebra.$T ? parent(src) : src
+        _add_converted!(parent(dst), LinearAlgebra.$triangle(stored, $k))
+        return dst
+    end
 end
 
 """
@@ -795,7 +847,10 @@ function EnzymeRules.reverse(
     field, old, old_isfresh, old_precsisfresh, old_cacheval, old_dAs, copied_dAs = tape
     if copied_dAs !== nothing
         dxs = EnzymeRules.width(config) == 1 ? (x.dval,) : x.dval
-        foreach(_add_converted!, dxs, copied_dAs)
+        for (dx, dA) in zip(dxs, copied_dAs)
+            # With runtime activity, the shadow of an inactive `x` is `x` itself.
+            dx === x.val || _add_converted!(dx, dA)
+        end
     end
     if old_dAs !== nothing
         dcaches = EnzymeRules.width(config) == 1 ? (cache.dval,) : cache.dval

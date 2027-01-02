@@ -70,7 +70,6 @@ else
             @time @safetestset "PureKLU refactorization accuracy" include("Core/pureklu_refactor_accuracy.jl")
             @time @safetestset "Direct BLAS Refactorization Reuse" include("Core/direct_blas_refactorization.jl")
             @time @safetestset "Lightweight Solution (no cache)" include("Core/lightweight_solution.jl")
-            @time @safetestset "LHL Factorization" include("Core/lhl.jl")
             @time @safetestset "Return codes" include("Core/retcodes.jl")
             @time @safetestset "Re-solve" include("Core/resolve.jl")
             @time @safetestset "SupernodalLU internals" include("Core/supernodal_lu.jl")
@@ -88,8 +87,6 @@ else
             @time @safetestset "Default Alg Tests" include("Core/default_algs.jl")
             @time @safetestset "FixedSizeArrays" include("Core/fixedsizearrays.jl")
             @time @safetestset "ComponentArrays" include("Core/componentarrays.jl")
-            @time @safetestset "Adjoint Sensitivity" include("Core/adjoint.jl")
-            @time @safetestset "ForwardDiff Overloads" include("Core/forwarddiff_overloads.jl")
             # JLArrays 0.5 runs on KernelAbstractions 0.10's PoCL backend, whose
             # pocl_standalone_jll aborts in pthread_scheduler_init on 32-bit x86.
             if Sys.WORD_SIZE == 64
@@ -108,6 +105,11 @@ else
             return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
         end,
         groups = Dict(
+            "CoreExtra" => function ()
+                @time @safetestset "LHL Factorization" include("Core/lhl.jl")
+                @time @safetestset "Adjoint Sensitivity" include("Core/adjoint.jl")
+                return @time @safetestset "ForwardDiff Overloads" include("Core/forwarddiff_overloads.jl")
+            end,
             "AppleAccelerate" => function ()
                 @time @safetestset "Apple Accelerate Refactorization Reuse" include("Core/lu_refactorization.jl")
                 @time @safetestset "Apple Accelerate Mixed Precision" include("Core/test_mixed_precision.jl")
@@ -140,14 +142,21 @@ else
             # Don't run the AD group on prerelease Julia (some AD backends lag
             # behind Julia prereleases). See:
             # https://github.com/SciML/LinearSolve.jl/issues/817
-            "AD" => function ()
+            "AD_I" => function ()
                 if isempty(VERSION.prerelease)
                     activate_group_env(joinpath(@__DIR__, "AD"))
                     @time @safetestset "Mooncake Derivative Rules" include("AD/mooncake.jl")
                     @time @safetestset "Static Arrays" include("AD/static_arrays.jl")
                     @time @safetestset "Caching Allocation Tests" include("AD/caching_allocation_tests.jl")
-                    @time @safetestset "Enzyme Derivative Rules" include("AD/enzyme.jl")
+                    @time @safetestset "Enzyme Derivative Rules I" include("AD/enzyme_1.jl")
                     @time @safetestset "ReverseDiff LU cache" include("AD/reversediff_lu.jl")
+                end
+                return nothing
+            end,
+            "AD_II" => function ()
+                if isempty(VERSION.prerelease)
+                    activate_group_env(joinpath(@__DIR__, "AD"))
+                    @time @safetestset "Enzyme Derivative Rules II" include("AD/enzyme_2.jl")
                 end
                 return nothing
             end,
@@ -322,18 +331,20 @@ else
         # LinearSolveCUDA is an alias for the GPU group.
         umbrellas = Dict(
             "LinearSolveCUDA" => ["GPU"],
+            "AD" => ["AD_I", "AD_II"],
             # Preferences runs last so any preference mutations stay at the end.
             "CoreII" => [
                 "LinearSolveSTRUMPACK",
                 "LinearSolvePureUMFPACK",
                 "DefaultsLoading",
+                "CoreExtra",
                 "Preferences",
             ],
         ),
         # Curated All: the base-environment groups only (matching test_groups.toml's
         # "All runs every base-env group"). Dep-adding groups are excluded from All
         # and selectable by name.
-        all = ["Core", "LinearSolveSTRUMPACK"],
+        all = ["Core", "CoreExtra", "LinearSolveSTRUMPACK"],
         sublib_env = "LINEARSOLVE_TEST_GROUP",
         lib_dir = lib_dir,
     )

@@ -32,7 +32,7 @@ os = ["ubuntu-latest"]
 arch = "x86"
 
 [AppleAccelerate]
-versions = ["lts", "1", "pre"]
+versions = ["1"]
 os = ["macos-latest"]
 num_threads = 2
 
@@ -46,7 +46,12 @@ versions = ["lts", "1"]
 runner = "self-hosted"
 num_threads = 2
 
-[AD]
+[AD_I]
+versions = ["lts", "1"]
+runner = "self-hosted"
+num_threads = 2
+
+[AD_II]
 versions = ["lts", "1"]
 runner = "self-hosted"
 num_threads = 2

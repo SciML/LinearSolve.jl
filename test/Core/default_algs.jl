@@ -1,5 +1,7 @@
 using LinearSolve, RecursiveFactorization, LinearAlgebra, SparseArrays, Test
 using SciMLOperators: FunctionOperator, MatrixOperator, WOperator, has_concretization
+using Unitful
+using Zygote
 
 struct CountingIdentityPreconditioner
     calls::Base.RefValue{Int}
@@ -13,6 +15,49 @@ end
 @test LinearSolve.defaultalg(nothing, zeros(3)).alg === LinearSolve.DefaultAlgorithmChoice.GenericLUFactorization
 prob = LinearProblem(rand(3, 3), rand(3))
 solve(prob)
+
+@testset "BigFloat default LU reverse mode (Zygote)" begin
+    A = BigFloat[2 0; 0 3]
+    b = BigFloat[1, 1]
+    alg = LinearSolve.DefaultLinearSolver(LinearSolve.DefaultAlgorithmChoice.LUFactorization)
+    g = Zygote.gradient(b -> sum(solve(LinearProblem(A, b), alg).u), b)[1]
+    @test g !== nothing
+    @test isapprox(g, BigFloat[0.5, 1 // 3]; rtol = 1.0e-12)
+end
+
+@testset "Unitful LU" begin
+    Ad = Matrix([2.0 0.5; 0.1 3.0] * Unitful.NoUnits)
+    bd = Vector([1.0, 2.0] * Unitful.NoUnits)
+    sol = solve(LinearProblem(Ad, bd), LUFactorization())
+    @test sol.u ≈ [0.33613445378151263, 0.6554621848739496]
+
+    function percent_solve(A, b, alg, alias_A)
+        prob = LinearProblem(copy(A), b)
+        alias_A === nothing && return solve(prob, alg)
+        return solve!(init(prob, alg; alias = LinearAliasSpecifier(; alias_A)))
+    end
+
+    M = [2.0 1.0; 1.0 3.0]
+    A = (100 .* M) * u"percent"
+    b = [1.0, 2.0]
+    algorithms = (nothing, LUFactorization(), LUFactorization(; pivot = NoPivot()))
+    @testset "$alg, alias_A = $alias_A" for alg in algorithms, alias_A in (nothing, false, true)
+        sol = percent_solve(A, b, alg, alias_A)
+        @test sol.retcode === ReturnCode.Success
+        @test sol.u ≈ [0.2, 0.6] rtol = 4eps(Float64)
+        @test norm(M * sol.u - b, Inf) ≤ 4eps(Float64)
+    end
+
+    @testset "Pivot selection" begin
+        A = [0.0 100.0; 100.0 300.0] * u"percent"
+        for alias_A in (nothing, false, true)
+            @test percent_solve(A, b, LUFactorization(), alias_A).retcode === ReturnCode.Success
+            @test percent_solve(
+                A, b, LUFactorization(; pivot = NoPivot()), alias_A
+            ).retcode === ReturnCode.Failure
+        end
+    end
+end
 
 if LinearSolve.appleaccelerate_isavailable()
     @test LinearSolve.defaultalg(nothing, zeros(50)).alg ===
@@ -606,6 +651,11 @@ sol_default_meta = LinearSolve._check_residual_safety(
 @test sol_default_meta.iters == 0
 @test sol_default_meta.resid === nothing
 
+# A nonfinite residual must not pass the comparison with the tolerance.
+@test LinearSolve._check_residual_safety(
+    cache_meta, cache_meta.alg, A_nearsing, fill(NaN, n)
+).retcode === ReturnCode.APosterioriSafetyFailure
+
 # Default LUFactorization() on near-singular matrix → ReturnCode.Success (no check)
 sol_lu_default = solve(
     LinearProblem(copy(A_nearsing), copy(b_nearsing)),
@@ -1076,4 +1126,26 @@ end
         hasfield(typeof(cacheval), name) &&
             typeof(cacheval.LUFactorization) <: fieldtype(typeof(cacheval), name)
     end
+end
+
+@testset "default sparse LU survives in-place pattern changes of a saddle-point matrix" begin
+    # Large enough that the default picks the supernodal LU (n > 1000).
+    k = 30
+    T = spdiagm(-1 => -ones(k - 1), 0 => 2 * ones(k), 1 => -ones(k - 1))
+    K = kron(sparse(I, k, k), T) + kron(T, sparse(I, k, k)) + 0.1 * I
+    n = k * k
+    p = n ÷ 4
+    B = sparse(repeat(1:p, inner = 2), [mod1(4i + d, n) for i in 1:p for d in 0:1], 1.0, p, n)
+    A = [K B'; B spzeros(p, p)]
+    b = randn(size(A, 1))
+    cache = init(LinearProblem(A, b))
+    solve!(cache)
+    @test cache.alg.alg === LinearSolve.DefaultAlgorithmChoice.SupernodalLUFactorization
+    @test size(cache.cacheval.SupernodalLUFactorization) == size(A)
+    nonzeros(A)[7] = 0.0
+    dropzeros!(A)
+    cache.A = A
+    sol = solve!(cache)
+    @test sol.retcode == ReturnCode.Success
+    @test norm(A * sol.u - b) < 1.0e-10 * norm(b)
 end

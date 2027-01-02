@@ -16,7 +16,8 @@ The following are the options these algorithms take, along with their defaults.
     `alias_A = true` also extends to caching interface refactorizations: after replacing
     the matrix via `cache.A = A2`, dense factorizations such as `LUFactorization` will
     factorize in place (`lu!(cache.A)`), overwriting `cache.A` with its factors instead
-    of making an O(n²) copy on every refactorization. A `GenericFactorization` callable
+    of making an O(n²) copy on every refactorization. Dense LU factors out of place when
+    the factors require a different element type than `A`. A `GenericFactorization` callable
     can also receive the aliased matrix directly during initialization and refactorization.
     If the algorithm overwrites the matrix, refill or replace it before asking the cache
     to factorize it again.

@@ -755,9 +755,9 @@ function klu!(
 end
 
 function klu!(
-        K::KLUFactorization{U}, S::SparseMatrixCSC{U};
+        K::KLUFactorization, S::SparseMatrixCSC;
         check = true, allowsingular = false
-    ) where {U}
+    )
     size(K) == size(S) || throw(ArgumentError("Sizes of K and S must match."))
     increment!(K.colptr)
     increment!(K.rowval)
@@ -799,7 +799,12 @@ This function overwrites `B` with the solution `X`, for a new solution vector `X
 """
 solve!
 
-# KLU needs a positive leading dimension, so reversed columns are solved one at a time.
+# KLU needs a positive leading dimension `d` and computes `4d` in the index type.
+function _needs_column_solve(::Type{Ti}, B) where {Ti}
+    d = stride(B, 2)
+    return d < 0 || (size(B, 2) > 1 && d > typemax(Ti) ÷ 4)
+end
+
 function _solve_columns!(klu, B, check)
     for b in eachcol(B)
         solve!(klu, b; check)
@@ -816,7 +821,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
                 B::StridedVecOrMat{$Tv}; check = true
             )
             stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
-            stride(B, 2) < 0 && return _solve_columns!(klu, B, check)
+            _needs_column_solve($Ti, B) && return _solve_columns!(klu, B, check)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
             isok = $solve(
@@ -851,7 +856,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 1
             stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
-            stride(B, 2) < 0 && return _solve_columns!(klu, B, check)
+            _needs_column_solve($Ti, B) && return _solve_columns!(klu, B, check)
             klu = parent(klu)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
@@ -865,7 +870,7 @@ for Tv in KLUValueTypes, Ti in KLUIndexTypes
             ) where {K <: AbstractKLUFactorization{$Tv, $Ti}}
             conj = 0
             stride(B, 1) == 1 || throw(ArgumentError("B must have unit strides"))
-            stride(B, 2) < 0 && return _solve_columns!(klu, B, check)
+            _needs_column_solve($Ti, B) && return _solve_columns!(klu, B, check)
             klu = parent(klu)
             klu._numeric == C_NULL && klu_factor!(klu)
             size(B, 1) == size(klu, 1) || throw(DimensionMismatch())
@@ -896,8 +901,9 @@ end
 function LinearAlgebra.ldiv!(
         klu::AbstractKLUFactorization{<:AbstractFloat}, B::StridedVecOrMat{<:Complex}
     )
-    imagX = solve(klu, imag(B))
-    realX = solve(klu, real(B))
+    T = promote_type(Float64, real(eltype(B)))
+    imagX = solve!(klu, T.(imag.(B)))
+    realX = solve!(klu, T.(real.(B)))
     return map!(complex, B, realX, imagX)
 end
 
@@ -907,8 +913,9 @@ function LinearAlgebra.ldiv!(
     ) where {
         Tv <: AbstractFloat, Ti, K <: AbstractKLUFactorization{Tv, Ti},
     }
-    imagX = solve(klu, imag(B))
-    realX = solve(klu, real(B))
+    T = promote_type(Float64, real(eltype(B)))
+    imagX = solve!(klu, T.(imag.(B)))
+    realX = solve!(klu, T.(real.(B)))
     return map!(complex, B, realX, imagX)
 end
 

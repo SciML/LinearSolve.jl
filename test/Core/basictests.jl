@@ -238,6 +238,40 @@ end
         @test all(==(4.0), store[7:8, :])
     end
 
+    @testset "KLU column stride too large for the index type" begin
+        KLU = LinearSolve.KLU
+        # zero-size elements, so that nothing is allocated
+        wide(rows) = view(Matrix{Nothing}(undef, rows, 2), 1:1, :)
+        @test !KLU._needs_column_solve(Int32, wide(2^29 - 1))
+        @test KLU._needs_column_solve(Int32, wide(2^29))
+        @test !KLU._needs_column_solve(Int64, wide(2^29))
+        @test !KLU._needs_column_solve(Int32, view(wide(2^29), :, 1:1))
+    end
+
+    @testset "KLU ComplexF32 right-hand side with a real factor" begin
+        Ad = [4.0 1 0; 0 3 0; 2 0 5]
+        K = LinearSolve.KLU.klu(sparse(Ad))
+        X = ComplexF32[1 + 2im 2; 3 - 1im im; 2 + 4im 1 - im]
+        for op in (identity, transpose, adjoint), x in (X, X[:, 1])
+            B = ComplexF32.(op(Ad) * x)
+            @test ldiv!(op(K), B) === B
+            @test B ≈ x
+        end
+    end
+
+    @testset "KLU refactor with a lower precision matrix" begin
+        KLU = LinearSolve.KLU
+        @testset "$T" for T in (Float32, ComplexF32)
+            At = sparse(T[4 1 0; 0 3 0; 2 0 5])
+            K = KLU.klu(At)
+            nonzeros(At) .*= 2
+            @test KLU.klu!(K, At) === K
+            x = T[1, 2, 3]
+            @test K \ widen.(At * x) ≈ x
+            @test_throws ArgumentError KLU.klu!(K, sparse(T(1) * I, 3, 3))
+        end
+    end
+
     @testset "PureKLU Factorization" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

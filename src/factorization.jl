@@ -15,7 +15,6 @@ _normalize_pivot(::Val{true}) = RowMaximum()
 _normalize_pivot(::Val{false}) = NoPivot()
 
 const PREALLOCATED_IPIV = Vector{LinearAlgebra.BlasInt}(undef, 0)
-const PREALLOCATED_RESIDUAL = Vector{Float64}(undef, 0)
 
 # Trait for checking if an algorithm has residualsafety enabled
 _get_residualsafety(alg) = false

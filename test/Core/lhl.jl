@@ -393,6 +393,14 @@ end
         @test X ≈ adjoint(dense(J, γ)) \ B rtol = 1.0e-8
     end
 
+    let B = randn(MersenneTwister(28), ComplexF64, n, 3), γ = 0.2 + 0.3im
+        W = WOperator{true}(I, γ, J, zeros(ComplexF64, n))
+        cache = init(LinearProblem(W, B[:, 1]), LHLFactorization())
+        solve!(cache)
+        X = LinearSolve._custom_adjoint_factorization_solve(cache.alg, cache.cacheval, cache.A, B)
+        @test X ≈ adjoint(J - I / γ) \ B rtol = 1.0e-8
+    end
+
     let Jsp = sparse([1, 2, 2, 3, 1], [1, 2, 3, 3, 3], [1.5, 2.0, 0.7, 1.1, 0.3], 3, 3),
             bsp = randn(MersenneTwister(23), 3)
 
@@ -407,6 +415,23 @@ end
 
     @test solve(LinearProblem(adjoint(dense(J, 0.4)), b), LHLFactorization()).u ≈
         adjoint(dense(J, 0.4)) \ b rtol = 1.0e-9
+
+    let m = 100, Jm = randn(MersenneTwister(29), m, m), bm = randn(MersenneTwister(30), m)
+        W = WOperator{true}(I, 0.2, Jm, zeros(m))
+        cache = init(LinearProblem(W, bm), LHLFactorization())
+        solve!(cache)
+        adj() = LinearSolve._custom_adjoint_factorization_solve(cache.alg, cache.cacheval, cache.A, bm)
+        adj()
+        # refinement must not assemble the shifted matrix
+        @test @allocated(adj()) < sizeof(Jm) ÷ 2
+    end
+
+    let x = randn(MersenneTwister(27), ComplexF64, n)
+        for (σ, τ) in ((0.3, 1.0), (0.2 + 0.1im, 1.0 - 0.5im))
+            M = LinearSolve._LHLShifted(σ, τ, J)
+            @test mul!(similar(x), M', x) ≈ (σ * I + τ * J)' * x
+        end
+    end
 end
 
 # Counts applications so a test can tell "the preconditioner was honoured" from

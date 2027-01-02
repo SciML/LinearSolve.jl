@@ -194,7 +194,7 @@ external_internal_accesses = (
     # CUDSS / cuSOLVER
     :cuSPARSE, :CUDACore, Symbol("csrlsvqr!"),
     # EnzymeCore (+ .EnzymeRules)
-    :EnzymeRules, :augmented_primal, :forward, :inactive_type, :reverse,
+    :EnzymeRules, :augmented_primal, :forward, :inactive_type, :make_zero, :reverse,
     # ForwardDiff
     :Dual, :npartials, :partials, :valtype, :value,
     # IterativeSolvers

@@ -79,11 +79,8 @@ end
             "LoadMKL_JLL",
             !occursin("EPYC", Sys.cpu_info()[1].model)
         )
-        # MKL_jll < 2022.2 doesn't support the mixed LP64 and ILP64 interfaces that we make use of in LinearSolve
-        # In particular, the `_64` APIs do not exist
-        # https://www.intel.com/content/www/us/en/developer/articles/release-notes/onemkl-release-notes-2022.html
         using MKL_jll: MKL_jll
-        const usemkl = MKL_jll.is_available() && pkgversion(MKL_jll) >= v"2022.2"
+        const usemkl = MKL_jll.is_available()
     else
         const usemkl = false
     end
@@ -605,17 +602,6 @@ function supernodal_panel_solve_backend! end
 include("SupernodalLU/SupernodalLU.jl")
 include("init.jl")
 include("adjoint.jl") # LinearSolveAdjoint struct definition only; rrules are in ChainRulesCore ext
-
-## Deprecated, remove in July 2025
-
-@static if isdefined(SciMLBase, :DiffEqArrayOperator)
-    function defaultalg(
-            A::SciMLBase.DiffEqArrayOperator, b,
-            assump::OperatorAssumptions{Bool}
-        )
-        defaultalg(A.A, b, assump)
-    end
-end
 
 @inline function _notsuccessful(
         F::LinearAlgebra.QRCompactWY{

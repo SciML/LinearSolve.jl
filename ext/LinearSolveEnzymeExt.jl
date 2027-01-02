@@ -17,7 +17,7 @@ const UnarySolve = Union{typeof(LinearSolve.solve!), typeof(LinearSolve._solve_d
 # change the sparsity pattern, corrupting both shadow AND primal. We must operate
 # directly on nzval to preserve the sparsity pattern.
 
-using SparseArrays: nonzeros, rowvals, getcolptr
+using SparseArrays: nonzeros, nzrange, rowvals, getcolptr
 
 """
     _safe_add!(dst, src)
@@ -118,6 +118,97 @@ function _safe_add!(dst::LinearAlgebra.SymTridiagonal, src::LinearAlgebra.SymTri
     dst.dv .+= src.dv
     dst.ev .+= src.ev
     return dst
+end
+
+"""
+    _add_converted!(dst, src)
+
+Add `src`, the cotangent of the copy that a cache keeps of a matrix, to `dst`, the shadow
+of that matrix. The copy may have a different type. Entries that a wrapper reads from
+the same stored value are summed into that value.
+"""
+_add_converted!(dst, src) = _safe_add!(dst, src)
+
+# Only stored entries have a shadow. A broadcast would store all entries of `src` and
+# change the structure that `dst` shares with the matrix of the caller.
+function _add_converted!(dst::AbstractSparseMatrixCSC, src::AbstractMatrix)
+    vals, rows = nonzeros(dst), rowvals(dst)
+    for j in axes(dst, 2), k in nzrange(dst, j)
+        vals[k] += src[rows[k], j]
+    end
+    return dst
+end
+
+function _add_converted!(dst::AbstractSparseMatrixCSC, src::AbstractSparseMatrixCSC)
+    if getcolptr(dst) == getcolptr(src) && rowvals(dst) == rowvals(src)
+        return _safe_add!(dst, src)
+    end
+    return invoke(_add_converted!, Tuple{AbstractSparseMatrixCSC, AbstractMatrix}, dst, src)
+end
+
+# The parent can be sparse. The loop also sums entries that a view with repeated indices
+# reads more than once.
+function _add_converted!(dst::SubArray{<:Any, 2}, src::AbstractMatrix)
+    dst isa StridedMatrix && return _safe_add!(dst, src)
+    full = zeros(eltype(src), size(parent(dst)))
+    part = view(full, parentindices(dst)...)
+    for I in CartesianIndices(part)
+        part[I] += src[I]
+    end
+    _add_converted!(parent(dst), full)
+    return dst
+end
+
+function _add_converted!(dst::LinearAlgebra.Adjoint, src)
+    _add_converted!(parent(dst), copy(adjoint(src)))
+    return dst
+end
+
+function _add_converted!(dst::LinearAlgebra.Transpose, src)
+    _add_converted!(parent(dst), copy(transpose(src)))
+    return dst
+end
+
+function _add_converted!(
+        dst::Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}, src::AbstractMatrix
+    )
+    mirrored = copy(dst isa LinearAlgebra.Hermitian ? adjoint(src) : transpose(src))
+    half = if dst.uplo == 'U'
+        LinearAlgebra.triu(src) + LinearAlgebra.triu(mirrored, 1)
+    else
+        LinearAlgebra.tril(src) + LinearAlgebra.tril(mirrored, -1)
+    end
+    if dst isa LinearAlgebra.Hermitian
+        # A `Hermitian` reads only the real part of its diagonal.
+        for i in axes(half, 1)
+            half[i, i] = real(half[i, i])
+        end
+    end
+    _add_converted!(parent(dst), half)
+    return dst
+end
+
+# The shadow of the same wrapper already holds the sum in its stored triangle.
+function _add_converted!(dst::LinearAlgebra.Symmetric, src::LinearAlgebra.Symmetric)
+    half = dst.uplo == 'U' ? LinearAlgebra.triu(parent(src)) : LinearAlgebra.tril(parent(src))
+    _add_converted!(parent(dst), half)
+    return dst
+end
+
+function _add_converted!(dst::LinearAlgebra.Hermitian, src::LinearAlgebra.Hermitian)
+    _add_converted!(parent(dst), parent(src))
+    return dst
+end
+
+for (T, triangle, k) in (
+        (:UpperTriangular, :triu, 0), (:UnitUpperTriangular, :triu, 1),
+        (:LowerTriangular, :tril, 0), (:UnitLowerTriangular, :tril, -1),
+    )
+    @eval function _add_converted!(dst::LinearAlgebra.$T, src::AbstractMatrix)
+        stored = src isa LinearAlgebra.$T ? parent(src) : src
+        _add_converted!(parent(dst), LinearAlgebra.$triangle(stored, $k))
+        return dst
+    end
 end
 
 """
@@ -712,6 +803,7 @@ function EnzymeRules.augmented_primal(
     old_cacheval = field === :A ? deepcopy(getfield(cache.val, :cacheval)) : nothing
 
     func.val(cache.val, field, x.val)
+    old_dAs = copied_dAs = nothing
     if !(cache isa Const)
         dcaches = EnzymeRules.width(config) == 1 ? (cache.dval,) : cache.dval
         dxs = if x isa Const
@@ -721,12 +813,28 @@ function EnzymeRules.augmented_primal(
         else
             x.dval
         end
-        for (dcache, dx) in zip(dcaches, dxs)
-            func.val(dcache, field, dx)
+        if field === :A
+            # If the cache stores `x` itself, its shadow is `dx` itself. If it stores a
+            # copy, the copy needs its own shadow, which reverse adds to `dx`. Otherwise
+            # reversing a later write to `x` would also erase the cotangent of the copy.
+            A = getfield(cache.val, :A)
+            copied = A isa AbstractArray && A !== x.val
+            dAs = copied ? map(_ -> EnzymeCore.make_zero(A), dxs) : dxs
+            old_dAs = map(dcache -> getfield(dcache, :A), dcaches)
+            for (dcache, dA) in zip(dcaches, dAs)
+                setfield!(dcache, :A, dA)
+            end
+            copied && !(x isa Const) && (copied_dAs = dAs)
+        else
+            for (dcache, dx) in zip(dcaches, dxs)
+                func.val(dcache, field, dx)
+            end
         end
     end
 
-    tape = (field, old, old_isfresh, old_precsisfresh, old_cacheval)
+    tape = (
+        field, old, old_isfresh, old_precsisfresh, old_cacheval, old_dAs, copied_dAs,
+    )
     primal = EnzymeRules.needs_primal(config) ? x.val : nothing
     return EnzymeRules.AugmentedReturn(primal, nothing, tape)
 end
@@ -736,7 +844,20 @@ function EnzymeRules.reverse(
         cache::EnzymeCore.Annotation{<:LinearSolve.LinearCache},
         name::Const{Symbol}, x::EnzymeCore.Annotation
     ) where {RT}
-    field, old, old_isfresh, old_precsisfresh, old_cacheval = tape
+    field, old, old_isfresh, old_precsisfresh, old_cacheval, old_dAs, copied_dAs = tape
+    if copied_dAs !== nothing
+        dxs = EnzymeRules.width(config) == 1 ? (x.dval,) : x.dval
+        for (dx, dA) in zip(dxs, copied_dAs)
+            # With runtime activity, the shadow of an inactive `x` is `x` itself.
+            dx === x.val || _add_converted!(dx, dA)
+        end
+    end
+    if old_dAs !== nothing
+        dcaches = EnzymeRules.width(config) == 1 ? (cache.dval,) : cache.dval
+        for (dcache, dA) in zip(dcaches, old_dAs)
+            setfield!(dcache, :A, dA)
+        end
+    end
     # `setfield!` rather than `setproperty!`: this is a rewind, so it must not re-run the
     # bookkeeping that the forward assignment already did.
     setfield!(cache.val, field, old)

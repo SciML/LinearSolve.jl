@@ -329,11 +329,20 @@ end
     # is exempt: for the default solver it stores into a slot of the cacheval
     # rather than the field itself, so the field's type is not the right
     # conversion target.
+    FT = fieldtype(typeof(cache), name)
     if name !== :cacheval
-        FT = fieldtype(typeof(cache), name)
         x isa FT || (x = convert(FT, x))
     end
     if name === :A
+        # Without `alias_A`, store a copy of a new `A`, as `init` does, so that an
+        # in-place factorization cannot overwrite the caller's matrix. Reassigning the
+        # cache's own `A` (after `copyto!(cache.A, A2)`) does not copy. `copy` can
+        # change the type, for example of a triangular wrapper of an `Adjoint`, and
+        # `deepcopy` keeps it.
+        if !(cache.alias_A || x === getfield(cache, :A))
+            owned = _cache_owned_A(x)
+            x = owned isa FT ? owned : deepcopy(x)::FT
+        end
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
         setfield!(cache, :generic_factorization_invalid, false)
@@ -355,6 +364,13 @@ end
         # return setfield!(cache.cacheval, Symbol(cache.alg.alg), x)
     end
     return setfield!(cache, name, x)
+end
+
+# The copy of `A` that the cache keeps when it may not alias the caller's matrix.
+function _cache_owned_A(A)
+    A isa SMatrix && return A
+    issparsematrixcsc(A) && return make_SparseMatrixCSC(A)
+    return _typed_copy(A)
 end
 
 function Base.resize!(cache::LinearCache, i::Int)
@@ -825,19 +841,7 @@ function __init(
         alias_b = aliases.alias_b
     end
 
-    A = if alias_A || A isa SMatrix
-        A
-    elseif A isa Array
-        copy(A)
-    elseif issparsematrixcsc(A)
-        make_SparseMatrixCSC(A)
-    elseif A isa Adjoint
-        adjoint(copy(parent(A)))
-    elseif A isa Transpose
-        transpose(copy(parent(A)))
-    else
-        copy(A)
-    end
+    A = alias_A ? A : _cache_owned_A(A)
 
     verbose_spec, init_cache_verb = _process_verbose_param(verbose)
 

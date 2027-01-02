@@ -324,6 +324,18 @@ backslash_x_p = new_A \ new_b
 
 @test linu == cache.u
 
+@testset "reinit! with alias_A = $alias_A" for alias_A in (true, false)
+    A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
+    A_orig, b2 = copy(A), 2 .* b
+    cache = init(
+        LinearProblem(A, b), GenericLUFactorization();
+        alias = SciMLBase.LinearAliasSpecifier(; alias_A)
+    )
+    @test dual_isapprox(solve!(cache).u, A_orig \ b; rtol = 1.0e-9)
+    SciMLBase.reinit!(cache; b = b2)
+    @test dual_isapprox(solve!(cache).u, A_orig \ b2; rtol = 1.0e-9)
+end
+
 # Test Pure Julia Sparse Linear Algebra
 
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])

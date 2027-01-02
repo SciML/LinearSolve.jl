@@ -131,6 +131,15 @@ for ALG in (:LUFactorization, :QRFactorization)
     end
 end
 
+# The default solver's QR fallback for a singular LU stores this in the pivoted QR
+# slot, as `default.jl` does for a bare `QRPivoted`.
+function LinearSolve.__setfield!(
+        cache::LinearSolve.DefaultLinearSolverInit, alg::LinearSolve.DefaultLinearSolver,
+        v::BlockDiagonalFactorization{<:LinearAlgebra.QRPivoted}
+    )
+    return setfield!(cache, :QRFactorizationPivoted, v)
+end
+
 # `LUFactorization` has its own `solve!` that calls `lu!`/`lu` directly rather
 # than going through `do_factorization`, so the blockwise path needs its own
 # method. It dispatches on `A` rather than on the cacheval so that it also covers
@@ -147,6 +156,16 @@ function SciMLBase.solve!(
     )
 
     if cache.isfresh
+        if cache.alg isa LinearSolve.DefaultLinearSolver && cache.alg.safetyfallback
+            # the QR fallback restores from this; copy! is blockwise, copyto! is not
+            cv = cache.cacheval
+            if cv.a_backup_allocated && blocksizes(cv.A_backup) == blocksizes(cache.A)
+                copy!(cv.A_backup, cache.A)
+            else
+                cv.A_backup = copy(cache.A)
+                cv.a_backup_allocated = true
+            end
+        end
         # `lu!` overwrites the blocks it factorizes. The residual check needs the
         # unfactored operator, so in that case work from a copy and leave
         # `cache.A` intact; otherwise factorize in place as the stock solve does.

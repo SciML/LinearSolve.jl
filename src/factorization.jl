@@ -444,6 +444,25 @@ mutable struct _GenericLUFactorizationCache{F, I, W}
     workspace::W
 end
 
+mutable struct _PromotedUMFPACKLUCache{F, W}
+    fact::F
+    workspace::W
+    output::W
+end
+
+_lu_cached_factor(cacheval) = cacheval
+_lu_cached_factor(cacheval::_PromotedUMFPACKLUCache) = cacheval.fact
+
+function _store_lu_factor!(cache, cacheval, fact)
+    cache.cacheval = fact
+    return fact
+end
+
+function _store_lu_factor!(cache, cacheval::_PromotedUMFPACKLUCache, fact)
+    cacheval.fact = fact
+    return fact
+end
+
 _generic_lu_workspace(A, pivot) = nothing
 
 function _generic_lu_workspace(A::StridedMatrix{T}, ::RowMaximum) where {T <: Union{Float32, Float64}}
@@ -644,7 +663,7 @@ end
 
 @noinline function _throw_generic_lu_dim_mismatch(x, b, m::Int, n::Int)
     m == n || throw(DimensionMismatch("matrix is not square: dimensions are ($m, $n)"))
-    if x isa AbstractVector && b isa AbstractVector
+    return if x isa AbstractVector && b isa AbstractVector
         throw(DimensionMismatch("length(b) = $(length(b)), length(x) = $(length(x)), but the factorization is $(m)×$(n)"))
     else
         throw(DimensionMismatch("size(b) = $(size(b)), size(x) = $(size(x)), but the factorization is $(m)×$(n)"))
@@ -708,6 +727,45 @@ function _smart_lu_ldiv!(
     _use_naive_lu_ldiv(x, F, b) || return _ldiv!(x, F, b)
     x !== b && copyto!(x, b)
     return _naive_lu_ldiv!(F.factors, F.ipiv, x)
+end
+
+function _promoted_umfpack_workspaces!(cacheval, b, ::Type{T}) where {T}
+    work = cacheval.workspace
+    out = cacheval.output
+    if b isa AbstractVector && work isa Vector{T} && out isa Vector{T}
+        if length(work) != length(b)
+            resize!(work, length(b))
+            resize!(out, length(b))
+        end
+        return work, out
+    elseif b isa AbstractMatrix && work isa Matrix{T} && out isa Matrix{T} &&
+            size(work) == size(b) && size(out) == size(b)
+        return work, out
+    end
+    work = b isa AbstractMatrix ? Matrix{T}(undef, size(b)) : Vector{T}(undef, length(b))
+    out = similar(work)
+    cacheval.workspace = work
+    cacheval.output = out
+    return work, out
+end
+
+_lu_ldiv!(cacheval, x, F, b) = _smart_lu_ldiv!(x, F, b)
+
+function _lu_ldiv!(cacheval::_PromotedUMFPACKLUCache, x, F, b)
+    if x isa SVector || cacheval.fact !== F || (eltype(x) === eltype(F) && eltype(b) === eltype(F))
+        return _smart_lu_ldiv!(x, F, b)
+    end
+    size(b, 1) == size(F, 1) || throw(
+        DimensionMismatch(lazy"UmfpackLU is $(size(F, 1))×$(size(F, 2)) but the right-hand side has $(size(b, 1)) rows")
+    )
+    size(x) == size(b) || throw(
+        DimensionMismatch(lazy"output has size $(size(x)) but the right-hand side has size $(size(b))")
+    )
+    work, out = _promoted_umfpack_workspaces!(cacheval, b, eltype(F))
+    copyto!(work, b)
+    ldiv!(out, F, work)
+    copyto!(x, out)
+    return x
 end
 
 # Trait methods for types defined in this file (must come after struct definitions)
@@ -785,20 +843,22 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
             )
         end
         cacheval = @get_cacheval(cache, :LUFactorization)
+        cached_factor = _lu_cached_factor(cacheval)
         local fact
         try
             if issparsematrix(A) && alg.reuse_symbolic
                 state = cache.sparse_reduction
-                if is_shared_placeholder(cacheval) ||
-                        alg.check_pattern && _lu_pattern_changed(cacheval, A, state)
+                if is_shared_placeholder(cached_factor) ||
+                        alg.check_pattern && _lu_pattern_changed(cached_factor, A, state)
                     fact = _lu_from_scratch(A)
                     if state isa _CSRPattern
                         cache.sparse_reduction = _CSRPattern(A)
                     end
                 else
-                    fact = lu!(cacheval, A, check = false)
+                    fact = lu!(cached_factor, A, check = false)
                 end
-            elseif A isa Matrix && cacheval isa LU && eltype(cacheval) !== eltype(A)
+            elseif A isa Matrix && cached_factor isa LU &&
+                    eltype(cached_factor) !== eltype(A)
                 # Out-of-place LU normalizes the factor scalar type.
                 fact = lu(A, _normalize_pivot(alg.pivot); check = false)
             elseif cache.alias_A && !issparsematrix(A) &&
@@ -809,31 +869,31 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 pivot = _normalize_pivot(alg.pivot)
                 if A isa StridedMatrix{<:LinearAlgebra.BlasFloat} &&
                         pivot isa RowMaximum
-                    if _reusable_lu_cacheval(cacheval, A)
-                        fact = _lu_reusing_ipiv!(A, cacheval.ipiv)
+                    if _reusable_lu_cacheval(cached_factor, A)
+                        fact = _lu_reusing_ipiv!(A, cached_factor.ipiv)
                     else
                         fact = lu!(A, pivot; check = false)
                     end
                 elseif A isa StridedMatrix &&
                         pivot isa Union{RowMaximum, NoPivot, RowNonZero} &&
-                        _lu_cacheval_ipiv_matches(cacheval, A)
+                        _lu_cacheval_ipiv_matches(cached_factor, A)
                     # `lu!` on a strided matrix outside the LAPACK fast path runs
                     # `generic_lufact!`, which would allocate a fresh pivot
                     # vector; call it directly with the cached one instead.
-                    fact = generic_lufact!(A, pivot, cacheval.ipiv; check = false)
+                    fact = generic_lufact!(A, pivot, cached_factor.ipiv; check = false)
                 else
                     fact = lu!(A, pivot; check = false)
                 end
             else
                 pivot = _normalize_pivot(alg.pivot)
                 if A isa StridedMatrix{<:LinearAlgebra.BlasFloat} &&
-                        pivot isa RowMaximum && _reusable_lu_cacheval(cacheval, A) &&
-                        cacheval.factors isa Matrix{eltype(A)} &&
-                        size(cacheval.factors) == size(A) && cacheval.factors !== A
+                        pivot isa RowMaximum && _reusable_lu_cacheval(cached_factor, A) &&
+                        cached_factor.factors isa Matrix{eltype(A)} &&
+                        size(cached_factor.factors) == size(A) && cached_factor.factors !== A
                     # A must stay intact, but the previous factorization's
                     # buffers can be overwritten in place of `lu`'s fresh copy.
-                    copyto!(cacheval.factors, A)
-                    fact = _lu_reusing_ipiv!(cacheval.factors, cacheval.ipiv)
+                    copyto!(cached_factor.factors, A)
+                    fact = _lu_reusing_ipiv!(cached_factor.factors, cached_factor.ipiv)
                 else
                     fact = _lu_from_scratch(A)
                 end
@@ -857,7 +917,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
                 rethrow(e)
             end
         end
-        cache.cacheval = fact
+        _store_lu_factor!(cache, cacheval, fact)
 
         if hasmethod(LinearAlgebra.issuccess, Tuple{typeof(fact)}) &&
                 !LinearAlgebra.issuccess(fact)
@@ -870,7 +930,7 @@ function SciMLBase.solve!(cache::LinearCache, alg::LUFactorization; kwargs...)
         cache.isfresh = false
     end
 
-    F = @get_cacheval(cache, :LUFactorization)
+    F = _lu_cached_factor(@get_cacheval(cache, :LUFactorization))
     result = _solve_lu!(cache, alg, A, F, A_original, check_safety)
     if result.retcode === ReturnCode.Failure
         @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
@@ -883,7 +943,8 @@ function _solve_lu!(cache, alg, A, F, A_original, check_safety)
 end
 
 function _solve_lu_once!(cache, alg, F, A_original, b, check_safety)
-    y = _smart_lu_ldiv!(cache.u, F, b)
+    cacheval = @get_cacheval(cache, :LUFactorization)
+    y = _lu_ldiv!(cacheval, cache.u, F, b)
     if !_solution_allfinite(y)
         return SciMLBase.build_linear_solution(
             alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure

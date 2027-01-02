@@ -3,7 +3,7 @@ using SciMLOperators: SciMLOperators, MatrixOperator, FunctionOperator, WOperato
     cache_operator
 using RecursiveFactorization, Sparspak, FastLapackInterface
 using IterativeSolvers, KrylovKit, MKL_jll
-using Test
+using Test, StaticArrays
 import CliqueTrees, Random
 
 # Try to load BLIS extension
@@ -1381,6 +1381,127 @@ end
             sol = solve(LinearProblem(Symmetric(Aind), [1.0, 2.0]), CHOLMODFactorization())
             @test sol.retcode == ReturnCode.Success
             @test Aind * sol.u ≈ [1.0, 2.0]
+        end
+    end
+
+    @static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+        @testset "Sparse wrapper LU vector destinations" begin
+            A = Symmetric(sparse(Float32[4 1 0; 1 5 1; 0 1 6]), :U)
+            b = Float32[1, 2, 3]
+            alg = LUFactorization()
+            oversized = fill(99.0, 4)
+            cache = init(LinearProblem(A, b; u0 = oversized), alg)
+            @test_throws DimensionMismatch solve!(cache)
+            @test cache.u == fill(99.0, 4)
+
+            sol = solve(LinearProblem(A, b; u0 = zeros(3)), alg)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ Matrix{Float64}(A) \ b
+
+            Ac = Hermitian(sparse(ComplexF32[4 1 + im 0; 0 5 1 - im; 0 0 6]), :U)
+            for (W, rhs, T) in ((A, b, Float64), (Ac, complex.(b, 1.0f0), ComplexF64))
+                ref = Matrix{T}(W) \ rhs
+                u0 = SVector{3}(reverse(rhs))
+                @testset "Immutable output with $(typeof(input))" for input in (rhs, SVector{3}(rhs))
+                    sol = solve(LinearProblem(W, input; u0), alg)
+                    @test sol.retcode == ReturnCode.Success
+                    @test sol.u ≈ ref
+                end
+            end
+        end
+
+        @testset "single-precision sparse wrapper LU" begin
+            function triangle_matrix(::Type{T}, ::Type{Ti}, uplo) where {T, Ti}
+                n = 6
+                rows = Ti[]
+                cols = Ti[]
+                vals = T[]
+                for i in 1:n
+                    push!(rows, Ti(i))
+                    push!(cols, Ti(i))
+                    push!(vals, T(4 + i / 10))
+                end
+                for i in 1:(n - 1)
+                    z = T <: Real ? T(-0.25 - i / 100) :
+                        T(-0.25 - i / 100 + im * (0.05 + i / 100))
+                    if uplo === :U
+                        push!(rows, Ti(i))
+                        push!(cols, Ti(i + 1))
+                    else
+                        push!(rows, Ti(i + 1))
+                        push!(cols, Ti(i))
+                    end
+                    push!(vals, z)
+                end
+                return sparse(rows, cols, vals, n, n)
+            end
+
+            function triangle_rhs(::Type{T}, n; reverse_order = false) where {T}
+                b = Vector{T}(undef, n)
+                for i in 1:n
+                    j = reverse_order ? n + 1 - i : i
+                    b[i] = T <: Real ? T(j) : T(j + im * (n + 1 - j) / 3)
+                end
+                return b
+            end
+
+            function conversion_allocation_delta(cache, F, n)
+                solve!(cache)
+                work = Vector{eltype(F)}(undef, n)
+                out = similar(work)
+                fill!(work, one(eltype(F)))
+                ldiv!(out, F, work)
+                backend = @allocated ldiv!(out, F, work)
+                total = @allocated solve!(cache)
+                return total, backend
+            end
+
+            for W in (Symmetric, Hermitian), uplo in (:U, :L),
+                    T in (Float32, ComplexF32), Ti in (Int32, Int64)
+                A = triangle_matrix(T, Ti, uplo)
+                n = size(A, 1)
+                b = triangle_rhs(T, n)
+                wrapped = W(A, uplo)
+                cache = init(LinearProblem(wrapped, copy(b)), LUFactorization())
+                sol = solve!(cache)
+                @test sol.retcode == ReturnCode.Success
+
+                F = lu(wrapped, check = false)
+                rtol = 100 * eps(real(T))
+                @test eltype(sol.u) === T
+                @test isapprox(sol.u, F \ b; rtol)
+
+                cacheval = LinearSolve.@get_cacheval(cache, :LUFactorization)
+                factor = hasproperty(cacheval, :fact) ? cacheval.fact : cacheval
+                workspace = hasproperty(cacheval, :workspace) ? cacheval.workspace : nothing
+                output = hasproperty(cacheval, :output) ? cacheval.output : nothing
+                @test typeof(factor) === typeof(F)
+                conversion_total, backend_total = conversion_allocation_delta(cache, factor, n)
+                @test conversion_total <= backend_total + 128
+
+                b2 = triangle_rhs(T, n; reverse_order = true)
+                cache.b = copy(b2)
+                sol2 = solve!(cache)
+                @test sol2.retcode == ReturnCode.Success
+                @test isapprox(sol2.u, F \ b2; rtol)
+
+                cacheval2 = LinearSolve.@get_cacheval(cache, :LUFactorization)
+                factor2 = hasproperty(cacheval2, :fact) ? cacheval2.fact : cacheval2
+                @test factor2 === factor
+                workspace === nothing || @test cacheval2.workspace === workspace
+                output === nothing || @test cacheval2.output === output
+
+                A2 = 2A
+                wrapped2 = W(A2, uplo)
+                cache.A = wrapped2
+                sol3 = solve!(cache)
+                @test sol3.retcode == ReturnCode.Success
+                @test isapprox(sol3.u, lu(wrapped2, check = false) \ b2; rtol)
+
+                cacheval3 = LinearSolve.@get_cacheval(cache, :LUFactorization)
+                workspace === nothing || @test cacheval3.workspace === workspace
+                output === nothing || @test cacheval3.output === output
+            end
         end
     end
 

@@ -896,6 +896,24 @@ end
             result = solve!(cache).u
             @test typeof(primal.cacheval) === initial_type
             @test ForwardDiff.value.(result) ≈ W(P + 2E, u2) \ b
+
+            P32 = Float32.(P)
+            E32 = Float32.(E)
+            b32 = Float32.(b)
+            function f32(t)
+                cache32 = init(
+                    LinearProblem(W(sparse(P32 + t * E32), u1), b32), LUFactorization()
+                )
+                cache32.A = W(sparse(P32 + 2t * E32), u2)
+                return sum(solve!(cache32).u)
+            end
+            reference32 = ForwardDiff.derivative(
+                t -> sum(W(P32 + 2t * E32, u2) \ b32), zero(Float32)
+            )
+            @test isapprox(
+                ForwardDiff.derivative(f32, zero(Float32)), reference32;
+                rtol = 100 * eps(Float32)
+            )
         end
     end
 

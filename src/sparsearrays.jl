@@ -258,10 +258,20 @@ end
             ) where {T <: BLASELTYPES, Ti <: Union{Int32, Int64}}
             # Julia's sparse wrapper LU promotes single precision to UMFPACK's types.
             Tv = T <: Real ? Float64 : ComplexF64
-            Tv === Float64 && Ti === Int64 && return PREALLOCATED_UMFPACK
-            return SparseArrays.UMFPACK.UmfpackLU(
-                SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
-            )
+            fact = if Tv === Float64 && Ti === Int64
+                PREALLOCATED_UMFPACK
+            else
+                SparseArrays.UMFPACK.UmfpackLU(
+                    SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
+                )
+            end
+            eltype(b) === Tv && eltype(u) === Tv && return fact
+            if promote_type(Tv, eltype(b)) === Tv && promote_type(Tv, eltype(u)) === Tv
+                workspace = b isa AbstractMatrix ? Matrix{Tv}(undef, 0, 0) :
+                    Vector{Tv}(undef, 0)
+                return LinearSolve._PromotedUMFPACKLUCache(fact, workspace, similar(workspace))
+            end
+            return fact
         end
     end
     function LinearSolve.init_cacheval(

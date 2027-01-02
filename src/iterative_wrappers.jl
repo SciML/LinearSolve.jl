@@ -552,7 +552,7 @@ end
 # Krylov.jl provides block methods for GMRES and MINRES, so those KrylovJL
 # variants support batched right-hand sides natively (via BlockGmresWorkspace /
 # BlockMinresWorkspace); the remaining Krylov methods have no block variant.
-function _check_batched_rhs_support(alg::KrylovJL, b::AbstractMatrix)
+function _check_batched_rhs_support(alg::KrylovJL, b::AbstractMatrix, u0)
     (alg.KrylovAlg === Krylov.gmres! || alg.KrylovAlg === Krylov.minres!) &&
         return nothing
     throw(

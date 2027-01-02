@@ -1579,14 +1579,37 @@ function _ilu0_gather_matched_rhs!(P::ILU0Preconditioner, y::AbstractVector)
     return y
 end
 
-function _ilu0_matched_triangular_solve_inplace!(P::ILU0Preconditioner, y::AbstractVector)
-    _ilu0_gather_matched_rhs!(P, y)
-    _ilu0_triangular_solve!(P, y)
+function _ilu0_gather_matched_rhs!(P::ILU0Preconditioner, y::AbstractVector, x::AbstractVector)
+    state = P.match
+    rowperm = state.rowperm
+    rowscale = state.rowscale
+    @inbounds for k in 1:(P.n)
+        i = rowperm[k]
+        y[k] = rowscale[i] * x[i]
+    end
+    return y
+end
+
+function _ilu0_scale_matched_solution!(P::ILU0Preconditioner, y::AbstractVector)
     colscale = P.match.colscale
     @inbounds for j in 1:(P.n)
         y[j] = colscale[j] * y[j]
     end
     return y
+end
+
+function _ilu0_matched_triangular_solve_inplace!(P::ILU0Preconditioner, y::AbstractVector)
+    _ilu0_gather_matched_rhs!(P, y)
+    _ilu0_triangular_solve!(P, y)
+    return _ilu0_scale_matched_solution!(P, y)
+end
+
+function _ilu0_matched_triangular_solve_gather!(
+        P::ILU0Preconditioner, y::AbstractVector, x::AbstractVector
+    )
+    _ilu0_gather_matched_rhs!(P, y, x)
+    _ilu0_triangular_solve!(P, y)
+    return _ilu0_scale_matched_solution!(P, y)
 end
 
 function _ilu0_matched_triangular_solve!(P::ILU0Preconditioner, y::AbstractVector, work::AbstractVector)
@@ -1617,6 +1640,10 @@ function LinearAlgebra.ldiv!(
         return y
     end
     (length(y) == n && length(x) == n) || _ilu0_throw_ldiv_dim(length(y), length(x), n)
+    if P.valid && P.match.active && eltype(y) === Tv && y !== x && eltype(x) === Tv &&
+            x isa StridedVector && !Base.mightalias(y, x)
+        return _ilu0_matched_triangular_solve_gather!(P, y, x)
+    end
     if y !== x
         copyto!(y, x)
     end

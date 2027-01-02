@@ -92,7 +92,8 @@ three pure-Julia solvers based on size, density, and bandwidth fill-in:
   and either `n >= 1_024` with mean off-diagonal bandwidth `>= sqrt(n)` or
   `n >= 15_000` with mean off-diagonal bandwidth `>= 0.4 * sqrt(n)` and strong
   diagonal dominance (`|a_ii| > 1.02 * sum_{j != i} |a_ji|`) on at least half
-  the columns, or an all-zero prototype):
+  the columns, or an all-zero prototype; chain-like patterns, whose breadth-first
+  levels hold fewer than `0.4 * sqrt(n)` unknowns on average, are excluded):
   right-preconditioned `ILU(0)`-GMRES (`DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0`)
   using `ILU0Precs` with automatic fallback to `SupernodalLUFactorization` (and
   sparse QR if singular) on breakdown, non-convergence, non-finite values, or

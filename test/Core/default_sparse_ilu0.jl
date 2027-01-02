@@ -144,6 +144,21 @@ end
             A_proto, zeros(size(A_proto, 1)), OperatorAssumptions(true)
         ).alg === DAC.KrylovJL_GMRES_ILU0
 
+        # A block-tridiagonal chain has little fill in any numbering of the unknowns
+        A_chain = kron(_ilu0_test_lap1d(640; shift = 0.1), ones(3, 3)) + I
+        by_component = vec(permutedims(reshape(1:1920, 3, 640)))
+        for p in (1:1920, by_component, randperm(MersenneTwister(1), 1920))
+            @test LinearSolve.defaultalg(
+                A_chain[p, p], zeros(1920), OperatorAssumptions(true)
+            ).alg === DAC.SupernodalLUFactorization
+        end
+
+        # 3D stays on ILU0-GMRES when the unknowns are shuffled
+        p3d = randperm(MersenneTwister(1), size(A3d_12, 1))
+        @test LinearSolve.defaultalg(
+            A3d_12[p3d, p3d], zeros(length(p3d)), OperatorAssumptions(true)
+        ).alg === DAC.KrylovJL_GMRES_ILU0
+
         # Large 2D 5-pt stencil: unshifted stays on SupernodalLU, shifted selects ILU0-GMRES
         if Sys.WORD_SIZE == 64
             A2d_unshifted = _ilu0_test_lap2d_5pt(125)

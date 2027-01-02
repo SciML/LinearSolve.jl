@@ -17,7 +17,7 @@ include("wrappers.jl")
 import Base: size, getproperty, setproperty!, show,
     copy, eachindex, view, sortperm, unsafe_load, zeros, convert, eltype,
     length, parent, stride, finalizer, Complex, complex, imag, real, map!,
-    summary, println, oneunit, sizeof, isdefined, setfield!, getfield,
+    summary, println, oneunit, sizeof, setfield!, getfield,
     OutOfMemoryError, ArgumentError, OverflowError, ErrorException,
     DimensionMismatch
 
@@ -39,12 +39,10 @@ function increment!(A::AbstractArray{T}) where {T <: Integer}
 end
 increment(A::AbstractArray{<:Integer}) = increment!(copy(A))
 
-using LinearAlgebra: LinearAlgebra, Adjoint, Transpose
+using LinearAlgebra: LinearAlgebra
 
-const AdjointFact = isdefined(LinearAlgebra, :AdjointFactorization) ?
-    LinearAlgebra.AdjointFactorization : Adjoint
-const TransposeFact = isdefined(LinearAlgebra, :TransposeFactorization) ?
-    LinearAlgebra.TransposeFactorization : Transpose
+const AdjointFact = LinearAlgebra.AdjointFactorization
+const TransposeFact = LinearAlgebra.TransposeFactorization
 
 const KLUTypes = Union{Float64, ComplexF64}
 const KLUValueTypes = (:Float64, :ComplexF64)
@@ -210,9 +208,6 @@ end
 
 nnz(K::AbstractKLUFactorization) = K.lnz + K.unz + K.nzoff
 
-if !isdefined(LinearAlgebra, :AdjointFactorization) # VERSION < v"1.10-"
-    Base.adjoint(K::AbstractKLUFactorization) = Adjoint(K)
-end
 Base.transpose(K::AbstractKLUFactorization) = TransposeFact(K)
 
 function setproperty!(klu::AbstractKLUFactorization, ::Val{:(_symbolic)}, x)

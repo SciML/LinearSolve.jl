@@ -274,16 +274,16 @@ shift directly into the factor buffers with zero allocations.
 
 `ILU0Precs` and `ilu0` expose two independent robustness controls:
 
-  - `matching_fallback = true` (default): if the scalar factorization breaks
-    down, retry once with MC64 row matching and row/column scaling. This is
-    lazy: a matrix that already factors successfully does not pay the matching
-    cost. The matching and scaling are reused across warm value-only updates,
-    and are rebuilt if the matched factorization itself breaks down. Building
-    or rebuilding that matching is a cold recovery step that may allocate;
-    successful warm updates then reuse it without allocating. MC64 is
-    most valuable for structurally nonzero but zero-looking diagonals in
-    index-1 DAE and saddle-point-like systems; it cannot repair a structurally
-    singular matrix. Set `matching_fallback = false` to recover the strict
+  - `matching_fallback = true`: if the scalar factorization breaks down,
+    retry once with MC64 row matching and row/column scaling. This is lazy: a
+    matrix that already factors successfully does not pay the matching cost.
+    The matching and scaling are reused across warm value-only updates, and
+    are rebuilt if the matched factorization itself breaks down. Building or
+    rebuilding that matching is a cold recovery step that may allocate;
+    successful warm updates then reuse it without allocating. MC64 is most
+    valuable for structurally nonzero but zero-looking diagonals in index-1
+    DAE and saddle-point-like systems; it cannot repair a structurally
+    singular matrix. The default `matching_fallback = false` keeps the strict
     unpermuted scalar behavior.
   - `pivot_eps` (for example `1.0e-8`): opt into static pivot perturbation.
     Pivots no larger than `pivot_eps` times the maximum absolute entry of
@@ -312,11 +312,11 @@ least half the columns, or an all-zero prototype),
 `DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
 GMRES (`gmres_restart = 30`, default `maxiters = 200`). It explicitly uses
 `matching_fallback = false` there so its documented ILU(0)-breakdown to direct
-LU safety fallback is unchanged; pass `ILU0Precs()` explicitly to opt into the
-MC64 fallback. Unconfigured direct
-`solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,
-`5e-6` for `Float32`) while explicit tolerances and `update_tolerances!` calls
-are honored directly. Updating `cache.A` refactors the preconditioner in place,
+LU safety fallback is unchanged; pass
+`ILU0Precs(matching_fallback = true)` explicitly to opt into the MC64
+fallback. Unconfigured direct `solve(prob)` calls tighten tolerances
+automatically (`1e-12` for `Float64`, `5e-6` for `Float32`) while explicit
+tolerances and `update_tolerances!` calls are honored directly. Updating `cache.A` refactors the preconditioner in place,
 updating `cache.b` alone never refactorizes, and any ILU(0) breakdown, GMRES
 non-convergence, non-finite entry, or residual-check failure falls back cleanly
 to `SupernodalLUFactorization` (and sparse QR if singular), logging at the
@@ -325,10 +325,12 @@ to `SupernodalLUFactorization` (and sparse QR if singular), logging at the
 ### Breakdown Handling
 
 If a matrix lacks a required diagonal entry (unshifted) or ILU(0) encounters a
-zero pivot or non-finite value after the lazy matching fallback, `check = false`
-(the default) marks `issuccess(P) == false` and makes `ldiv!` act as the
-identity operator so Krylov iterations are not poisoned with `NaN`/`Inf`. Pass
-`check = true` to throw `ZeroPivotException` or `ArgumentError` instead.
+zero pivot or non-finite value, `check = false` (the default) marks
+`issuccess(P) == false` and makes `ldiv!` act as the identity operator so
+Krylov iterations are not poisoned with `NaN`/`Inf`. Pass `check = true` to
+throw `ZeroPivotException` or `ArgumentError` instead. When
+`matching_fallback = true` is enabled, these outcomes apply only after the
+MC64 recovery attempt also fails.
 
 ```@docs
 ILU0Preconditioner

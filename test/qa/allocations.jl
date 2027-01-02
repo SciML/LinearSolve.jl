@@ -270,10 +270,14 @@ end
     @test ilu0_precs_warm_allocations(precs_pivot, A) == 0
 
     A_match = sparse([1, 2, 1], [1, 1, 2], [2.0, 1.0, 1.0], 2, 2)
-    P_match = ilu0(A_match)
+    P_match = ilu0(A_match; matching_fallback = true)
     @test P_match.match.active
     @test allocation_checked_ilu0_refactor_sparse!(P_match, A_match) === P_match
-    precs_match = ILU0Precs{Float64, Int}()
+    x_match = ones(2)
+    y_match = similar(x_match)
+    @test allocation_checked_ilu0_ldiv!(y_match, P_match, x_match) === y_match
+    @test allocation_checked_ilu0_ldiv_ip!(P_match, y_match) === y_match
+    precs_match = ILU0Precs{Float64, Int}(matching_fallback = true)
     @test ilu0_precs_warm_allocations(precs_match, A_match) == 0
 
     alg_def = LinearSolve.DefaultLinearSolver(

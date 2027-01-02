@@ -35,11 +35,12 @@ const _ILU0_SCHEDULE_CAP_FACTOR = 16
 struct ILU0MatchState{Tv, Ti <: Integer}
     active::Bool
     rowperm::Vector{Int}
+    perm_cycle_ptr::Vector{Int}
+    perm_cycle_pos::Vector{Int}
     rowscale::Vector{Tv}
     colscale::Vector{Tv}
     src_map::Vector{Int}
     B::SparseMatrixCSC{Tv, Ti}
-    work::Vector{Tv}
     base::SparseMatrixCSC{Tv, Ti}
     base_map::Vector{Int}
     base_diag::Vector{Int}
@@ -143,7 +144,7 @@ end
 function _empty_ilu0_match(::Type{Tv}, ::Type{Ti}) where {Tv, Ti <: Integer}
     empty = _empty_csc(Tv, Ti)
     return ILU0MatchState{Tv, Ti}(
-        false, Int[], Tv[], Tv[], Int[], empty, Tv[], empty, Int[], Int[], false
+        false, Int[], Int[1], Int[], Tv[], Tv[], Int[], empty, empty, Int[], Int[], false
     )
 end
 
@@ -1019,6 +1020,54 @@ function _ilu0_refresh_shifted_base!(
     return representable
 end
 
+function _ilu0_permutation_cycles(rowperm::Vector{Int})
+    n = length(rowperm)
+    seen = falses(n)
+    pos = Vector{Int}(undef, n)
+    ptr = Int[1]
+    writepos = 1
+    @inbounds for start in 1:n
+        seen[start] && continue
+        k = start
+        while !seen[k]
+            seen[k] = true
+            pos[writepos] = k
+            writepos += 1
+            k = rowperm[k]
+        end
+        push!(ptr, writepos)
+    end
+    return ptr, pos
+end
+
+# Permute and scale stored entries directly. Sparse row indexing is only valid
+# for sorted columns, while ILU(0) explicitly accepts unsorted CSC inputs.
+function _ilu0_permuted_scaled_csc(
+        S::SparseMatrixCSC, invrowperm::Vector{Int}, rowscale::Vector{Tv}, colscale::Vector{Tv},
+        ::Type{Ti}
+    ) where {Tv, Ti <: Integer}
+    n = size(S, 1)
+    nz = nnz(S)
+    Is = Vector{Int}(undef, nz)
+    Js = Vector{Int}(undef, nz)
+    Vs = Vector{Tv}(undef, nz)
+    scol = S.colptr
+    srow = rowvals(S)
+    snz = nonzeros(S)
+    k = 0
+    @inbounds for j in 1:n
+        cj = colscale[j]
+        for p in Int(scol[j]):(Int(scol[j + 1]) - 1)
+            k += 1
+            r = Int(srow[p])
+            Is[k] = invrowperm[r]
+            Js[k] = j
+            Vs[k] = rowscale[r] * _ilu0_val(Tv, snz[p]) * cj
+        end
+    end
+    return SparseMatrixCSC{Tv, Ti}(sparse(Is, Js, Vs, n, n))
+end
+
 function _ilu0_build_match_state(
         S::SparseMatrixCSC, ::Type{Tv}, ::Type{Ti},
         base::SparseMatrixCSC{Tv, Ti}, base_map::Vector{Int}, base_diag::Vector{Int}, use_base::Bool
@@ -1026,8 +1075,6 @@ function _ilu0_build_match_state(
     n = size(S, 1)
     ms = SupernodalLU.mc64_matching(S)
     ms.ok || return nothing
-    B0 = S[ms.rowperm, :]
-    B = SparseMatrixCSC{Tv, Ti}(B0)
     rowscale = Vector{Tv}(undef, n)
     colscale = Vector{Tv}(undef, n)
     @inbounds for i in 1:n
@@ -1035,20 +1082,11 @@ function _ilu0_build_match_state(
         colscale[i] = convert(Tv, ms.c[i])
     end
     invrowperm = invperm(ms.rowperm)
+    B = _ilu0_permuted_scaled_csc(S, invrowperm, rowscale, colscale, Ti)
     src_map = _ilu0_position_map(S, B, invrowperm, n)
-    scol = S.colptr
-    srow = rowvals(S)
-    snz = nonzeros(S)
-    bnz = nonzeros(B)
-    @inbounds for j in 1:n
-        cj = colscale[j]
-        for p in Int(scol[j]):(Int(scol[j + 1]) - 1)
-            r = Int(srow[p])
-            bnz[src_map[p]] = rowscale[r] * _ilu0_val(Tv, snz[p]) * cj
-        end
-    end
+    perm_cycle_ptr, perm_cycle_pos = _ilu0_permutation_cycles(ms.rowperm)
     return ILU0MatchState{Tv, Ti}(
-        true, ms.rowperm, rowscale, colscale, src_map, B, Vector{Tv}(undef, n),
+        true, ms.rowperm, perm_cycle_ptr, perm_cycle_pos, rowscale, colscale, src_map, B,
         base, base_map, base_diag, use_base
     )
 end
@@ -1086,14 +1124,14 @@ end
 
 function _ilu0_build_matched_preconditioner(
         source::SparseMatrixCSC, ::Type{Tv}, ::Type{Ti}, shift_mode::Val, shift,
-        check::Bool, pivot_eps::Real, matching_fallback::Bool
+        pivot_eps::Real, matching_fallback::Bool
     ) where {Tv, Ti <: Integer}
     base, base_map, base_diag, use_base = _ilu0_effective_base(source, Tv, Ti, shift_mode, shift)
     S = use_base ? base : source
     state = _ilu0_build_match_state(S, Tv, Ti, base, base_map, base_diag, use_base)
     state === nothing && return nothing
     Q = _ilu0_build_and_factor(
-        state.B, Tv, Ti, Val(:none), nothing, false, check;
+        state.B, Tv, Ti, Val(:none), nothing, false, false;
         pivot_eps, matching_fallback
     )
     Q.src_colptr = Vector{Ti}(source.colptr)
@@ -1181,9 +1219,9 @@ function _ilu0_matching_fallback(
     ) where {Tv, Ti <: Integer}
     (P.matching_fallback && !issuccess(P)) || return P
     Q = _ilu0_build_matched_preconditioner(
-        source, Tv, Ti, shift_mode, shift, check, abs(P.pivot_eps), P.matching_fallback
+        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), P.matching_fallback
     )
-    if Q === nothing
+    if Q === nothing || !issuccess(Q)
         return _ilu0_matching_failure(P, source, shift_mode, shift, check)
     end
     return Q
@@ -1195,11 +1233,40 @@ function _ilu0_rebuild_matching_fallback!(
     ) where {Tv, Ti <: Integer}
     P.matching_fallback || return P
     Q = _ilu0_build_matched_preconditioner(
-        source, Tv, Ti, shift_mode, shift, check, abs(P.pivot_eps), P.matching_fallback
+        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), P.matching_fallback
     )
-    if Q === nothing
+    if Q === nothing || !issuccess(Q)
         return _ilu0_matching_failure(P, source, shift_mode, shift, check)
     end
+    return _ilu0_copy_preconditioner!(P, Q)
+end
+
+_ilu0_scalar_build_config(::SparseMatrixCSC, ::Val{:none}, shift) = (false, nothing)
+_ilu0_scalar_build_config(::SparseMatrixCSC, ::Val{:uniform}, shift) = (!iszero(shift), nothing)
+function _ilu0_scalar_build_config(source::SparseMatrixCSC, ::Val{:diagonal}, shift)
+    inv_gamma, mdiag = shift
+    any_missing, all_nonzero = _ilu0_diagonal_all_missing_nonzero(source, mdiag)
+    return any_missing && all_nonzero, !any_missing || all_nonzero
+end
+
+function _ilu0_build_scalar_preconditioner(
+        source::SparseMatrixCSC, ::Type{Tv}, ::Type{Ti}, shift_mode::Val, shift,
+        pivot_eps::Real, matching_fallback::Bool
+    ) where {Tv, Ti <: Integer}
+    insert_missing_diag, has_full_diag_override = _ilu0_scalar_build_config(source, shift_mode, shift)
+    return _ilu0_build_and_factor(
+        source, Tv, Ti, shift_mode, shift, insert_missing_diag, false;
+        has_full_diag_override, pivot_eps, matching_fallback
+    )
+end
+
+function _ilu0_rebuild_scalar_if_valid!(
+        P::ILU0Preconditioner{Tv, Ti}, source::SparseMatrixCSC, shift_mode::Val, shift
+    ) where {Tv, Ti <: Integer}
+    Q = _ilu0_build_scalar_preconditioner(
+        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), P.matching_fallback
+    )
+    issuccess(Q) || return P
     return _ilu0_copy_preconditioner!(P, Q)
 end
 
@@ -1227,8 +1294,17 @@ end
 function _ilu0_factor_or_fallback!(
         P::ILU0Preconditioner, source::SparseMatrixCSC, shift_mode::Val, shift, check::Bool
     )
-    _ilu0_factor_hot!(P, source, shift_mode, shift, check)
+    incompatible_match = P.match.active && (P.match.use_base == (shift_mode isa Val{:none}))
+    if incompatible_match
+        P.valid = false
+    else
+        _ilu0_factor_hot!(P, source, shift_mode, shift, check)
+    end
     if !issuccess(P) && P.matching_fallback
+        if P.match.active
+            _ilu0_rebuild_scalar_if_valid!(P, source, shift_mode, shift)
+            issuccess(P) && return P
+        end
         return _ilu0_rebuild_matching_fallback!(P, source, shift_mode, shift, check)
     end
     return P
@@ -1239,7 +1315,7 @@ end
 # -----------------------------------------------------------------------------
 
 """
-    ilu0(A; check = false, pivot_eps = 0.0, matching_fallback = true) -> ILU0Preconditioner
+    ilu0(A; check = false, pivot_eps = 0.0, matching_fallback = false) -> ILU0Preconditioner
 
 Compute a zero-fill incomplete LU (ILU(0)) preconditioner ``P = L U`` for `A`.
 
@@ -1259,11 +1335,11 @@ pivot, or non-finite value) marks `issuccess(P) == false` and `ldiv!` falls
 back cleanly to the identity. If `check = true`, `ZeroPivotException` or
 `ArgumentError` is thrown instead.
 
-With `matching_fallback = true` (default), scalar breakdown is retried once
-with MC64 row matching and row/column scaling. This recovery is lazy, so a
-matrix that already factors successfully does not pay the matching cost. The
-matching is reused across warm value-only updates and rebuilt if the matched
-factorization itself breaks down. Set `matching_fallback = false` for strict
+With `matching_fallback = true`, scalar breakdown is retried once with MC64
+row matching and row/column scaling. This recovery is lazy, so a matrix that
+already factors successfully does not pay the matching cost. The matching is
+reused across warm value-only updates and rebuilt if the matched factorization
+itself breaks down. The default `matching_fallback = false` keeps strict
 unpermuted scalar ILU(0).
 
 Set `pivot_eps` to a positive relative tolerance to opt into static pivot
@@ -1277,7 +1353,7 @@ cost.
 """
 function ilu0(
         A::SparseMatrixCSC{Tv0, Ti}; check::Bool = false, pivot_eps::Real = 0.0,
-        matching_fallback::Bool = true
+        matching_fallback::Bool = false
     ) where {Tv0, Ti <: Integer}
     pivot_eps >= 0 || throw(ArgumentError("pivot_eps must be non-negative"))
     Tv = float(Tv0)
@@ -1290,14 +1366,14 @@ end
 
 function ilu0(
         A::Union{Adjoint{<:Any, <:SparseMatrixCSC}, Transpose{<:Any, <:SparseMatrixCSC}};
-        check::Bool = false, pivot_eps::Real = 0.0, matching_fallback::Bool = true
+        check::Bool = false, pivot_eps::Real = 0.0, matching_fallback::Bool = false
     )
     return ilu0(SparseMatrixCSC(A); check, pivot_eps, matching_fallback)
 end
 
 function ilu0(
         A::WOperator; check::Bool = false, pivot_eps::Real = 0.0,
-        matching_fallback::Bool = true
+        matching_fallback::Bool = false
     )
     pivot_eps >= 0 || throw(ArgumentError("pivot_eps must be non-negative"))
     J = _ilu0_unwrap(A.J)
@@ -1351,7 +1427,7 @@ end
 
 function ilu0(
         A::AbstractSciMLOperator; check::Bool = false, pivot_eps::Real = 0.0,
-        matching_fallback::Bool = true
+        matching_fallback::Bool = false
     )
     SciMLOperators.isconvertible(A) || _ilu0_throw_unsupported(A)
     S = convert(AbstractMatrix, A)
@@ -1483,6 +1559,36 @@ function _ilu0_triangular_solve!(P::ILU0Preconditioner, y::AbstractVector)
     return y
 end
 
+function _ilu0_gather_matched_rhs!(P::ILU0Preconditioner, y::AbstractVector)
+    state = P.match
+    rowscale = state.rowscale
+    ptr = state.perm_cycle_ptr
+    pos = state.perm_cycle_pos
+    @inbounds for c in 1:(length(ptr) - 1)
+        firstidx = ptr[c]
+        lastidx = ptr[c + 1] - 1
+        first = pos[firstidx]
+        tmp = rowscale[first] * y[first]
+        for q in firstidx:(lastidx - 1)
+            dst = pos[q]
+            src = pos[q + 1]
+            y[dst] = rowscale[src] * y[src]
+        end
+        y[pos[lastidx]] = tmp
+    end
+    return y
+end
+
+function _ilu0_matched_triangular_solve_inplace!(P::ILU0Preconditioner, y::AbstractVector)
+    _ilu0_gather_matched_rhs!(P, y)
+    _ilu0_triangular_solve!(P, y)
+    colscale = P.match.colscale
+    @inbounds for j in 1:(P.n)
+        y[j] = colscale[j] * y[j]
+    end
+    return y
+end
+
 function _ilu0_matched_triangular_solve!(P::ILU0Preconditioner, y::AbstractVector, work::AbstractVector)
     state = P.match
     rowperm = state.rowperm
@@ -1519,7 +1625,7 @@ function LinearAlgebra.ldiv!(
     end
     if P.match.active
         if eltype(y) === Tv
-            return _ilu0_matched_triangular_solve!(P, y, P.match.work)
+            return _ilu0_matched_triangular_solve_inplace!(P, y)
         else
             Twork = promote_type(eltype(y), Tv)
             return _ilu0_matched_triangular_solve!(P, y, Vector{Twork}(undef, n))
@@ -1575,8 +1681,8 @@ end
 # -----------------------------------------------------------------------------
 
 """
-    ILU0Precs(; check = false, pivot_eps = 0.0, matching_fallback = true)
-    ILU0Precs{Tv, Ti}(; check = false, pivot_eps = 0.0, matching_fallback = true)
+    ILU0Precs(; check = false, pivot_eps = 0.0, matching_fallback = false)
+    ILU0Precs{Tv, Ti}(; check = false, pivot_eps = 0.0, matching_fallback = false)
 
 Callable preconditioner factory `(A, p) -> (Pl, I)` compatible with the `precs`
 keyword of [`KrylovJL_GMRES`](@ref), [`KrylovJL_BICGSTAB`](@ref),
@@ -1606,14 +1712,14 @@ mutable struct ILU0Precs{Tv, Ti, P}
     matching_fallback::Bool
 end
 
-function ILU0Precs(; check::Bool = false, pivot_eps::Real = 0.0, matching_fallback::Bool = true)
+function ILU0Precs(; check::Bool = false, pivot_eps::Real = 0.0, matching_fallback::Bool = false)
     pivot_eps >= 0 || throw(ArgumentError("pivot_eps must be non-negative"))
     return ILU0Precs{Nothing, Nothing, Any}(
         nothing, check, Float64(pivot_eps), matching_fallback
     )
 end
 function ILU0Precs{Tv, Ti}(;
-        check::Bool = false, pivot_eps::Real = 0.0, matching_fallback::Bool = true
+        check::Bool = false, pivot_eps::Real = 0.0, matching_fallback::Bool = false
     ) where {Tv, Ti <: Integer}
     pivot_eps >= 0 || throw(ArgumentError("pivot_eps must be non-negative"))
     return ILU0Precs{Tv, Ti, Union{Nothing, ILU0Preconditioner{Tv, Ti}}}(

@@ -70,6 +70,8 @@ while maintaining Float64 interfaces. These methods are particularly effective f
 
 Available mixed precision solvers:
 - `MKL32MixedLUFactorization` - CPUs with MKL
+- `OpenBLAS32MixedLUFactorization` - CPUs with OpenBLAS
+- `RF32MixedLUFactorization` - CPUs, using RecursiveFactorization.jl
 - `AppleAccelerate32MixedLUFactorization` - Apple CPUs with Accelerate
 - `CUDAOffload32MixedLUFactorization` - NVIDIA GPUs with CUDA
 - `MetalOffload32MixedLUFactorization` - Apple GPUs with Metal
@@ -80,6 +82,11 @@ when reduced precision is acceptable for the factorization step.
 The CPU mixed-precision LU solvers return `ReturnCode.Failure` if the factorization
 breaks down after conversion to a different precision. With pivoting and an input
 already at the factorization precision, a zero pivot returns `ReturnCode.Singular`.
+
+The `refine = N` keyword adds up to `N` steps of iterative refinement, which compute the
+residual in the precision of `A` and reuse the `Float32` factorization, and
+`refine_update` selects the update rule. See the
+[Iterative Refinement](@ref iterative_refinement) tutorial.
 
 !!! note
     
@@ -290,6 +297,18 @@ LHLFactorization
 LinearSolve.lhl_for_newton
 LinearSolve.supports_diagonal_mass_matrix
 update_gamma!
+```
+
+#### Iterative refinement
+
+`IterativeRefinement` wraps another solver, direct or Krylov, and refines its solution
+against the original matrix, optionally running the inner solver in a lower precision
+such as `Float32`. See the [Iterative Refinement](@ref iterative_refinement) tutorial for
+the update rules, worked examples and the inner solvers that were checked.
+
+```@docs
+IterativeRefinement
+AbstractIterativeRefinement
 ```
 
 ### FastLapackInterface.jl

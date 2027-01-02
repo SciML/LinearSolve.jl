@@ -906,6 +906,12 @@ function __init(
             alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
             assumptions, A_original
         )
+    elseif alg isa AbstractIterativeRefinement
+        # The wrapper builds an inner problem, which needs the problem's parameters
+        init_cacheval(
+            alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
+            assumptions, p
+        )
     else
         init_cacheval(
             alg, A, b, u0_, Pl, Pr, maxiters, abstol, reltol, init_cache_verb,
@@ -1015,8 +1021,8 @@ function SciMLBase.solve(
     if cache isa LinearCache && cache.A isa Matrix && !cache.alias_A && cache.A !== prob.A
         setfield!(cache, :alias_A, true)
     end
-    # Keep default forward inference independent of the explicit adjoint fallback.
-    if cache isa LinearCache && cache.alg isa DefaultLinearSolver
+    # Keep forward inference independent of the explicit adjoint fallback.
+    if cache isa LinearCache
         return _solve_default!(cache)
     end
     return solve!(cache)

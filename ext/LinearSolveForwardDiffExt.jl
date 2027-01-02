@@ -801,6 +801,9 @@ function SciMLBase.reinit!(
     return nothing
 end
 
+_primal_tolerance(tol) = tol
+_primal_tolerance(tol::Dual) = _primal_tolerance(ForwardDiff.value(tol))
+
 function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
     # If the property is A or b, also update it in the LinearCache
     if sym === :A
@@ -814,7 +817,14 @@ function Base.setproperty!(dc::DualLinearCache, sym::Symbol, val)
     elseif hasfield(DualLinearCache, sym)
         setfield!(dc, sym, val)
     elseif hasfield(LinearSolve.LinearCache, sym)
-        setproperty!(dc.linear_cache, sym, val)
+        cache = dc.linear_cache
+        # Built-in floats cannot store Duals. A nested or custom tolerance field
+        # may be able to, so let its usual conversion handle the supplied value.
+        if (sym === :abstol || sym === :reltol) && cache isa LinearSolve.LinearCache &&
+                fieldtype(typeof(cache), sym) <: Union{Float16, Float32, Float64, BigFloat}
+            val = _primal_tolerance(val)
+        end
+        setproperty!(cache, sym, val)
     end
     return nothing
 end

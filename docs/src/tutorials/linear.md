@@ -51,7 +51,10 @@ sol.u ≈ A \ B
 ```
 
 This works with the caching interface as well (`cache.b = B2; solve!(cache)`
-re-solves all columns against the cached factorization).
+re-solves all columns against the cached factorization when `B2` has the same
+size as the cached right-hand side). If the column count changes, update
+`cache.u` to a matching destination before calling `solve!(cache)` (for
+example, `cache.b = B2; cache.u = similar(B2, eltype(cache.u)); solve!(cache)`).
 
 Most factorization-based algorithms accept a matrix `B`. So do two of the
 iterative methods, `LS.KrylovJL_GMRES()` and `LS.KrylovJL_MINRES()`, which use

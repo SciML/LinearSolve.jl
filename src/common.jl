@@ -601,6 +601,8 @@ function __init_u0_from_Ab(
     return zeros(SMatrix{S2, S2b, Tb})
 end
 
+__init_u0_from_Ab(alg::SciMLLinearSolveAlgorithm, A, b) = __init_u0_from_Ab(A, b)
+
 """
     _check_batched_rhs_support(alg, b)
 
@@ -667,6 +669,8 @@ function _check_square_A_support(alg::SciMLLinearSolveAlgorithm, A)
     )
     return nothing
 end
+
+_check_cacheval_support(alg, cacheval, A) = nothing
 
 # A right-hand side that implements the SciMLStructures interface but is not an
 # array cannot go through `__init` at all: it has no `eltype`, `length` or `similar`,
@@ -857,7 +861,7 @@ function __init(
     _check_batched_rhs_support(alg, b)
     _check_square_A_support(alg, A)
 
-    u0_ = u0 !== nothing ? u0 : __init_u0_from_Ab(A, b)
+    u0_ = u0 !== nothing ? u0 : __init_u0_from_Ab(alg, A, b)
 
     # Guard against type mismatch for user-specified reltol/abstol. Use the working
     # `b`, not `prob.b`: an integer `b` has been promoted to float above, and
@@ -912,6 +916,7 @@ function __init(
             assumptions
         )
     end
+    _check_cacheval_support(alg, cacheval, A)
     isfresh = true
     precsisfresh = false
 

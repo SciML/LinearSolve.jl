@@ -849,6 +849,8 @@ function EnzymeRules.reverse(
 
         # Use sparse-safe outer product subtraction to preserve sparsity pattern
         _sparse_outer_sub!(dA, z, y)
+        terms = LinearSolve._damped_krylov_terms(_linsolve, _linsolve.A, _linsolve.b, y, dy)
+        terms === nothing || _sparse_outer_sub!(dA, .-first(terms), last(terms))
         if nonsquare
             LinearSolve._add_nonsquare_pullback!(dA, _linsolve, A_ns, b_ns, y, z, dy)
         end

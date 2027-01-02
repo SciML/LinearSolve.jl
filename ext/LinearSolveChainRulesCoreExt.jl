@@ -50,7 +50,7 @@ function CRC.rrule(
 
     nonsquare = !LinearSolve.issquare(A) && A isa AbstractMatrix
     A_ns = nonsquare ? LinearSolve._original_A(cache, prob.A, A_) : A
-    b_ = nonsquare ? copy(cache.b) : nothing
+    b_ = nonsquare ? copy(cache.b) : cache.b
 
     sol = solve!(cache)
 

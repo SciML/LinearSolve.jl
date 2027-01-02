@@ -166,6 +166,29 @@ end
 default_alias_A(::KrylovJL, ::Any, ::Any) = true
 default_alias_b(::KrylovJL, ::Any, ::Any) = true
 
+function _damped_krylov_terms(cache, A, b, x, dx)
+    alg = cache.alg
+    alg isa KrylovJL && alg.KrylovAlg === Krylov.lsmr! || return nothing
+    damping = get(alg.kwargs, :sqd, false) ? true : get(alg.kwargs, :λ, false)
+    iszero(damping) && return nothing
+    A isa AbstractMatrix || throw(ArgumentError(lazy"damped LSMR pullbacks require an AbstractMatrix, got $(typeof(A))"))
+    λ = real(float(eltype(A)))(damping)
+    # `w` has its own scale, so `callback` and `radius` do not apply to it.
+    opts = NamedTuple(alg.kwargs)
+    kept = filter(
+        k -> haskey(opts, k), (:atol, :rtol, :etol, :axtol, :btol, :conlim, :itmax, :timemax)
+    )
+    undamped = KrylovJL_LSMR(; alg.window, opts[kept]...)
+    # The augmented least-squares normal equations are (A'A + λ²I)w = dx.
+    prob = LinearProblem([A; λ * I], vcat(zero(b), dx ./ λ))
+    sol = solve(
+        prob, undamped; cache.abstol, cache.reltol, cache.verbose,
+        maxiters = max(cache.maxiters, length(prob.b))
+    )
+    _check_pullback_retcode(sol.retcode, "Damped LSMR")
+    return b - A * x, sol.u
+end
+
 """
     KrylovJL_CG(args...; kwargs...)
 
@@ -287,6 +310,8 @@ representation. Keyword arguments are those of `KrylovJL`. `window` sizes the
 error-estimation window of the LSMR workspace when nonzero (defaults to `0`,
 meaning Krylov.jl's default); `gmres_restart` has no effect here. Both left and
 right preconditioners are passed through to Krylov.jl.
+
+Damped reverse-mode solves support an `AbstractMatrix` `A` without preconditioners.
 """
 function KrylovJL_LSMR(args...; kwargs...)
     return KrylovJL(args...; KrylovAlg = Krylov.lsmr!, kwargs...)

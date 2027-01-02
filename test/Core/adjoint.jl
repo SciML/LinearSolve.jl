@@ -1303,6 +1303,64 @@ end
     end
 end
 
+@testset "damped KrylovJL_LSMR reverse gradient (#1505)" begin
+    # x = (A'A + λ²I)⁻¹ A'b, so the closed form is differentiable by ForwardDiff.
+    damped(A, b, λ) = (A' * A + λ^2 * I) \ (A' * b)
+    krylov_tol = (; atol = 1.0e-13, rtol = 1.0e-13)
+    for (m, n) in ((2, 1), (1, 1), (5, 3), (3, 3), (3, 5)),
+            (alg, λ) in (
+                (KrylovJL_LSMR(; λ = 0.7, krylov_tol...), 0.7),
+                (KrylovJL_LSMR(; sqd = true, krylov_tol...), 1.0),
+            )
+
+        rng = Random.MersenneTwister(1505 + 10m + n)
+        A = randn(rng, m, n)
+        b = randn(rng, m)
+        c = randn(rng, n)
+        loss(A, b) = dot(c, solve(LinearProblem(A, b), alg).u)
+        dA, db = Zygote.gradient(loss, A, b)
+        @test dA ≈ ForwardDiff.gradient(A -> dot(c, damped(A, b, λ)), A) rtol = 1.0e-6
+        @test db ≈ ForwardDiff.gradient(b -> dot(c, damped(A, b, λ)), b) rtol = 1.0e-6
+    end
+
+    # The examples of the issue: x = 2a / (a² + c² + 1) and x = a / (a² + 1).
+    alg = KrylovJL_LSMR(; λ = 1.0, atol = 1.0e-13, rtol = 1.0e-13)
+    dA = Zygote.gradient(
+        A -> solve(LinearProblem(A, [2.0, 0.0]), alg).u[1], reshape([1.0, 1.0], 2, 1)
+    )[1]
+    @test dA ≈ reshape([2 / 9, -4 / 9], 2, 1)
+    dA = Zygote.gradient(
+        A -> solve(LinearProblem(A, [1.0]), alg).u[1], fill(0.5, 1, 1)
+    )[1]
+    @test dA ≈ fill(0.48, 1, 1)
+end
+
+@testset "damped KrylovJL_LSMR auxiliary pullback solve" begin
+    # x = ab / (a² + λ²) with a = 0.1 and λ = 0.2; the auxiliary unknown is w = 20.
+    A = fill(0.1, 1, 1)
+    monitor = ws -> (norm(LinearSolve.Krylov.solution(ws)) > 10 && error("out of bounds"); false)
+    grad(alg, b) = Zygote.gradient((A, b) -> sum(solve(LinearProblem(A, b), alg).u), A, b)
+    for (control, b) in (((; callback = monitor), 0.0), ((; callback = monitor), 1.0), ((; radius = 10.0), 1.0))
+        @testset "$(only(keys(control))), b = $b" begin
+            dA, db = grad(KrylovJL_LSMR(; λ = 0.2, control...), [b])
+            @test dA ≈ fill(12b, 1, 1) atol = 1.0e-10
+            @test db ≈ [2.0]
+        end
+    end
+
+    B = diagm([1.0, 0.5, 0.25, 0.1])
+    stopping = (; atol = 1.0e-12, rtol = 1.0e-12, axtol = 1.0e-14, btol = 1.0e-14, etol = 1.0e-14)
+    loss(B, itmax) = sum(
+        solve(
+            LinearProblem(B, [1.0, 0.0, 0.0, 0.0]),
+            KrylovJL_LSMR(; λ = 0.1, itmax, stopping...); verbose = false
+        ).u
+    )
+    @test_throws "Damped LSMR pullback solve failed" Zygote.gradient(B -> loss(B, 1), B)
+    dB, = Zygote.gradient(B -> loss(B, 20), B)
+    @test dB[1, 1] ≈ (0.01 - 1) / 1.01^2
+end
+
 @testset "adjoint of the default solve for structured matrices (#1550)" begin
     A0 = [4 0.1 0.2; 0.3 5 0.4; 0.5 0.6 6]
     A1 = [0.5 1.0 0.3; 0.2 -0.7 0.9; 0.8 0.4 0.6]

@@ -882,6 +882,23 @@ end
         @test ForwardDiff.derivative(f, 0.0) ≈ ForwardDiff.derivative(t -> sum(W(P + 2t * E, u2) \ b), 0.0)
     end
 
+    @static if Base.USE_GPL_LIBS && VERSION >= v"1.14.0-DEV.0"
+        for W in (Symmetric, Hermitian), (u1, u2) in ((:U, :L), (:L, :U))
+            A = W(sparse(ForwardDiff.Dual.(P, E)), u1)
+            cache = init(LinearProblem(A, b), LUFactorization())
+            primal = getfield(cache, :linear_cache)
+            @test parent(primal.A) isa SparseMatrixCSC
+            initial_type = typeof(primal.cacheval)
+            @test initial_type === typeof(LinearSolve.PREALLOCATED_UMFPACK)
+            solve!(cache)
+            @test typeof(primal.cacheval) === initial_type
+            cache.A = W(sparse(ForwardDiff.Dual.(P + 2E, 2E)), u2)
+            result = solve!(cache).u
+            @test typeof(primal.cacheval) === initial_type
+            @test ForwardDiff.value.(result) ≈ W(P + 2E, u2) \ b
+        end
+    end
+
     # the other triangle is never assigned
     for W in (Symmetric, Hermitian), uplo in (:U, :L)
         function g(t)

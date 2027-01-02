@@ -5,6 +5,11 @@ using HYPRE.LibHYPRE: HYPRE_BigInt,
 using LinearAlgebra
 using LinearSolve
 using MPI
+# HYPRE's ParaSails calls LP64 LAPACK (e.g. `dgels_`) through libblastrampoline.
+# Julia only forwards its ILP64 BLAS by default, and older HYPRE_jll builds do
+# not forward an LP64 library themselves, so load OpenBLAS32_jll (LP64) here;
+# its `__init__` forwards its library to libblastrampoline.
+using OpenBLAS32_jll
 using Random: MersenneTwister
 using SparseArrays
 using Test
@@ -46,7 +51,8 @@ end
 is_parasails_precond(Pl) = Pl isa HYPRE.ParaSails || (Pl isa DataType && Pl <: HYPRE.ParaSails)
 
 function parasails_is_usable()
-    n = 20
+    # Match the size used by `generate_probs` for ParaSails below.
+    n = 100
     A = spdiagm(-1 => -ones(n - 1), 0 => 4.0 .* ones(n), 1 => -ones(n - 1))
     b = ones(n)
     x = zeros(n)
@@ -217,9 +223,9 @@ test_interface(HYPREAlgorithm(HYPRE.ILU), Pl = HYPRE.BoomerAMG)
 test_interface(HYPREAlgorithm(HYPRE.ILU()))
 test_interface(HYPREAlgorithm(HYPRE.ILU()), Pl = HYPRE.BoomerAMG)
 # HYPRE.ParaSails
-# ParaSails setup may call LP64 LAPACK symbols from HYPRE. Some CI images only have an
-# ILP64 BLAS/LAPACK backend forwarded through libblastrampoline, so first check whether
-# HYPRE itself can set up PCG+ParaSails in this process.
+# ParaSails setup calls LP64 LAPACK symbols from HYPRE. OpenBLAS32_jll (loaded
+# above) forwards an LP64 backend through libblastrampoline, but first check
+# whether HYPRE itself can set up PCG+ParaSails in this process.
 if parasails_is_usable()
     test_interface(
         HYPREAlgorithm(HYPRE.PCG),

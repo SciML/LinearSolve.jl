@@ -849,6 +849,218 @@ end
     @test norm(A * X - B) <= 1.0e-11 * norm(B)
 end
 
+@testset "refinement with the output aliasing the right-hand side" begin
+    A = spdiagm(0 => [1.0, 0.001])
+    F = SNLU.snlu(A; matching = false, eps_pivot = 0.01)
+    @test SNLU.nperturbed(F) > 0
+    b = [0.0, 0.001]
+    x = SNLU.solve(F, b)
+    for inplace! in (c -> SNLU.solve!(c, F, c), c -> ldiv!(c, F, c), c -> ldiv!(F, c))
+        @test inplace!(copy(b)) == x
+        @test inplace!([b 2b]) == [x SNLU.solve(F, 2b)]
+    end
+    # Overlapping views: an output column is a different right-hand side column.
+    for (out, rhs) in ((2:3, 1:2), (1:2, 2:3)), refine in (0, :auto)
+        C = [b 2b 3b]
+        expected = SNLU.solve(F, C[:, rhs]; refine)
+        @test SNLU.solve!(view(C, :, out), F, view(C, :, rhs); refine) == expected
+    end
+end
+
+@testset "alternating RHS widths reuse the solve workspace" begin
+    A = poisson2d(12)
+    F = SNLU.snlu(A)
+    B3, B5 = randn(size(A, 1), 3), randn(size(A, 1), 5)
+    X3, X5 = similar(B3), similar(B5)
+    function alternating_allocations(X3, X5, F, B3, B5)
+        SNLU.solve!(X5, F, B5)
+        SNLU.solve!(X3, F, B3)
+        return @allocated begin
+            SNLU.solve!(X5, F, B5)
+            SNLU.solve!(X3, F, B3)
+        end
+    end
+    @test alternating_allocations(X3, X5, F, B3, B5) == 0
+    @test A * X3 ≈ B3
+    @test A * X5 ≈ B5
+end
+
+@testset "refined solve between disjoint column views of one matrix" begin
+    n, k = 2000, 16
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, n)))
+    function refined_allocations(X, F, B)
+        SNLU.solve!(X, F, B; refine = 1)
+        return @allocated SNLU.solve!(X, F, B; refine = 1)
+    end
+    for (ib, ix) in ((collect(1:2:(2k - 1)), collect(2:2:2k)), (1:2:(2k - 1), 2:2:2k))
+        C = zeros(n, 2k)
+        C[:, ib] .= 1
+        # Well under one column: Julia 1.10 allocates the column views, never a copy.
+        @test refined_allocations(view(C, :, ix), F, view(C, :, ib)) < sizeof(Float64) * n
+        @test all(==(0.5), C[:, ix])
+        @test all(==(1), C[:, ib])
+    end
+end
+
+@testset "refined solve between disjoint blocks of one matrix does not copy it" begin
+    n, k = 2000, 16
+    A = spdiagm(0 => fill(2.0, n))
+    function refined_allocations(X, F, B)
+        SNLU.solve!(X, F, B; refine = 1)
+        return @allocated SNLU.solve!(X, F, B; refine = 1)
+    end
+    top, bottom = 1:n, (n + 1):2n
+    cart = CartesianIndex.(1:k)
+    ints = 1:k
+    # (rows of B, columns of B, rows of X, columns of X)
+    for (ib, jb, ix, jx) in (
+            (top, cart, bottom, :),
+            (top, ints, bottom, cart),
+            (CartesianIndex.(top), :, CartesianIndex.(bottom), :),
+            (CartesianIndex.(top), ints, bottom, ints),
+            (collect(top), :, collect(bottom), :),
+            (1:2:(2n), cart, 2:2:(2n), cart),
+            (collect(1:2:(2n)), :, collect(reverse(2:2:(2n))), :),
+            (top, :, shuffle(bottom), shuffle(ints)),
+        )
+        F = SNLU.snlu(A)
+        C = zeros(2n, k)
+        B, X = view(C, ib, jb), view(C, ix, jx)
+        B .= 4
+        # A right-hand side in its own array needs no copy. Vector row selectors allocate in the
+        # residual product either way, so allow well under one column more than that.
+        separate = view(copy(C), ib, jb)
+        @test refined_allocations(X, F, B) <
+            refined_allocations(X, F, separate) + sizeof(Float64) * n
+        @test isempty(F.solve_scratch)                  # nothing was copied
+        @test all(==(2), X)
+        @test all(==(4), B)
+    end
+    # Blocks that only a copy can separate reuse the workspace.
+    F = SNLU.snlu(A)
+    C = zeros(2n, k)
+    ib, ix = shuffle(1:2:(2n)), shuffle(2:2:(2n))
+    B, X = view(C, ib, :), view(C, ix, :)
+    B .= 4
+    @test refined_allocations(X, F, B) <
+        refined_allocations(X, F, view(copy(C), ib, :)) + sizeof(Float64) * n
+    @test size(F.solve_scratch, 2) == k
+    @test all(==(2), X)
+    @test all(==(4), B)
+    C = zeros(2n * k)
+    B = reshape(view(C, 1:(n * k)), n, k)
+    X = reshape(view(C, (n * k + 1):(2n * k)), n, k)
+    B .= 4
+    @test refined_allocations(X, F, B) < sizeof(Float64) * n
+    @test all(==(2), X)
+    @test all(==(4), B)
+end
+
+@testset "refined solve with CartesianIndex selectors spanning several dimensions" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0]))
+    C = reshape(collect(1.0:6.0), 1, 1, 2, 3)
+    X = view(C, [CartesianIndex(1, 1)], 2, 2:3)
+    B = view(C, 1:1, 1, [CartesianIndex(2, 1), CartesianIndex(2, 2)])
+    expected = B ./ 2
+    SNLU.solve!(X, F, B; refine = 1)
+    @test X == expected
+end
+
+@testset "refined solve between overlapping row selections of one matrix" begin
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, 2)))
+    for (out, rhs) in (
+            ([2, 3], [1, 2]),
+            (CartesianIndex.([2, 3]), 1:2),
+            (2:3, CartesianIndex.([1, 2])),
+            ([3, 2], CartesianIndex.([2, 1])),
+        )
+        C = [2.0 4.0; 6.0 8.0; 10.0 12.0]
+        expected = C[rhs, :] ./ 2
+        SNLU.solve!(view(C, out, :), F, view(C, rhs, :); refine = 1)
+        @test C[out, :] == expected
+    end
+end
+
+@testset "refined solve with column selectors of different index types" begin
+    F = SNLU.snlu(spdiagm(0 => fill(2.0, 2)))
+    C = reshape(collect(1.0:6.0), 2, 3)
+    B = view(C, :, [CartesianIndex(1), CartesianIndex(2)])
+    SNLU.solve!(view(C, :, 2:3), F, B; refine = 1)
+    @test C[:, 2:3] == [0.5 1.5; 1.0 2.0]
+end
+
+@testset "refined solve on CartesianIndex views that `mightalias` misses" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0]))
+    C = [2.0 4.0 6.0]
+    SNLU.solve!(view(C, :, 2:3), F, view(C, [CartesianIndex(1)], 1:2); refine = 1)
+    @test C == [2.0 1.0 2.0]
+
+    G = SNLU.snlu(spdiagm(0 => [2.0, 2.0]))
+    C = [2.0 4.0; 6.0 8.0]
+    b = view(C, [CartesianIndex(1, 1), CartesianIndex(1, 2)])
+    SNLU.solve!(view(C, 1, :), G, b; refine = 1)
+    @test C == [1.0 2.0; 6.0 8.0]
+end
+
+@testset "refined solve with a Diagonal right-hand side sharing the destination" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0, 2.0]))
+    X = [2.0 4.0; 6.0 8.0]
+    SNLU.solve!(X, F, Diagonal(view(X, :, 1)); refine = 1)
+    @test X == [1.0 0.0; 0.0 3.0]
+end
+
+@testset "refined solve with a wider-eltype right-hand side sharing the destination" begin
+    F = SNLU.snlu(sparse(Float32[1 1; 1.0f20 2.0f20]); matching = true)
+    b = [0.0, 1.0e40]                       # `b[2]` overflows the factor's eltype
+    x = view(reinterpret(Float32, b), 1:2)  # the first entry of `b`
+    SNLU.solve!(x, F, b; refine = 1)
+    @test x == [-1.0f20, 1.0f20]
+
+    B = [0.0 0.0; 1.0e40 1.0e40]
+    X = view(reinterpret(Float32, B), 1:2, :)
+    SNLU.solve!(X, F, B; refine = 1)
+    @test X == [-1.0f20 -1.0f20; 1.0f20 1.0f20]
+end
+
+@testset "aliased refinement reaches the analytic accuracy" begin
+    # Pivot 2 is perturbed to 0.01, so each correction contracts its error by 1 - 0.999.
+    A = sparse(Diagonal([1.0, 0.00999]))
+    F = SNLU.snlu(A; matching = false, eps_pivot = 0.01)
+    @test SNLU.nperturbed(F) > 0
+    Xexact = [1.0 -2.0; 3.0 0.5]
+    X = A * Xexact
+    SNLU.solve!(X, F, X)
+    @test norm(X - Xexact) <= (abs(1 - 0.00999 / 0.01)^4 + 32eps()) * norm(Xexact)
+end
+
+@testset "disjointness of wide monotonic column selectors does not allocate" begin
+    F = SNLU.snlu(spdiagm(0 => [2.0]))
+    function refined_allocations(F, odd, even)
+        C = ones(1, 256)
+        X, B = view(C, :, even), view(C, :, odd)
+        SNLU.solve!(X, F, B; refine = 1)
+        bytes = @allocated SNLU.solve!(X, F, B; refine = 1)
+        @test all(==(0.5), C[:, even])
+        @test all(==(1), C[:, odd])
+        return bytes
+    end
+    odd, even = 1:2:255, 2:2:256
+    baseline = refined_allocations(F, odd, even) + 64
+    for o in (collect(odd), collect(reverse(odd))), e in (collect(even), collect(reverse(even)))
+        @test refined_allocations(F, o, e) <= baseline
+    end
+    # Monotonic selectors that share a column still copy the right-hand side.
+    for (out, rhs, expected) in (
+            ([2, 3], [1, 2], [2.0 1.0 2.0]),
+            ([3, 2], [1, 2], [2.0 2.0 1.0]),
+            ([2, 3], [2, 1], [2.0 2.0 1.0]),
+        )
+        C = [2.0 4.0 6.0]
+        SNLU.solve!(view(C, :, out), F, view(C, :, rhs); refine = 1)
+        @test C == expected
+    end
+end
+
 @testset "multi-RHS panel solve tiers" begin
     for np in (8, SNLU.PANEL_BLAS_MIN_NP, SNLU.PANEL_BLAS_MIN_NP + 256), nrhs in (1, 4)
         W = Matrix{Float64}(I, np, np)
@@ -936,6 +1148,14 @@ end
             @test all(==(7.0), G.btmp)
         end
         @test_throws DimensionMismatch ldiv!(G, zeros(n - 5, 0))
+    end
+
+    # Refinement copies an aliased right-hand side; the copy must not skip the checks.
+    @testset "aliased right-hand side, nperturbed = $(G.nperturbed)" for G in (F, Fp)
+        v = ones(n)
+        @test_throws DimensionMismatch SNLU.solve!(v, G, view(v, 1:(n - 3)); refine = 1)
+        @test_throws ArgumentError SNLU.solve!(v, G, OffsetArray(v, 0:(n - 1)); refine = 1)
+        @test all(isone, v)
     end
 
     A = poisson2d(10)

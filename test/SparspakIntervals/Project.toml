@@ -1,0 +1,14 @@
+[deps]
+IntervalArithmetic = "d1acc4aa-44c8-5952-acd4-ba5d80a2a253"
+SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+Sparspak = "e56a9233-b9d6-4f03-8d0f-1825330902ac"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[compat]
+# Sparse initialization and substitution require Boolean interval zero tests.
+IntervalArithmetic = "0.22.5, 0.23, 1"
+SafeTestsets = "0.1"
+SparseArrays = "1.10"
+Sparspak = "0.3.15"
+Test = "1.10"

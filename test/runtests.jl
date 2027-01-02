@@ -105,7 +105,15 @@ else
             @time @safetestset "Resize" include("Core/resize.jl")
             @time @safetestset "ILU(0) Preconditioner" include("Core/ilu0.jl")
             @time @safetestset "Default Sparse ILU(0)-GMRES" include("Core/default_sparse_ilu0.jl")
-            return @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
+            @time @safetestset "SpecializingFactorizations" include("Core/specializing_factorizations.jl")
+            core_project = dirname(Base.active_project())
+            try
+                activate_group_env(joinpath(@__DIR__, "SparspakIntervals"))
+                @time @safetestset "Sparspak Intervals" include("SparspakIntervals/intervals.jl")
+            finally
+                Pkg.activate(core_project)
+            end
+            return nothing
         end,
         groups = Dict(
             "AppleAccelerate" => function ()

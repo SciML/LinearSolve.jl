@@ -83,6 +83,7 @@ SpecializingFactorizations = "fa08b7a1-13d3-4faf-875d-5cbc1520e3f3"
 STRUMPACK_jll = "86fbd0b9-476f-557c-b766-62c724b42d8c"
 SuperLUDIST = "4cd002a6-0da4-410d-a012-232df062f478"
 TriangularSolve = "d5829a12-d9aa-46ab-831f-fb7c9ab06edf"
+IntervalArithmetic = "d1acc4aa-44c8-5952-acd4-ba5d80a2a253"
 
 [extensions]
 LinearSolveAlgebraicMultigridExt = "AlgebraicMultigrid"
@@ -128,6 +129,7 @@ LinearSolveSparspakExt = "Sparspak"
 LinearSolveSpecializingFactorizationsExt = "SpecializingFactorizations"
 LinearSolveSTRUMPACKExt = "STRUMPACK_jll"
 LinearSolveSuperLUDISTExt = "SuperLUDIST"
+LinearSolveSparspakIntervalArithmeticExt = ["Sparspak", "IntervalArithmetic"]
 
 [compat]
 Accessors = "0.1"
@@ -224,6 +226,7 @@ Test = "1.10"
 TriangularSolve = "0.2.5"
 Unitful = "1"
 Zygote = "0.7"
+IntervalArithmetic = "0.22, 0.23, 1"
 
 [extras]
 AlgebraicMultigrid = "2169fc97-5a83-5252-b627-83903c6c433c"

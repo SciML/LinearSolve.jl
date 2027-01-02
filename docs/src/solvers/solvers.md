@@ -438,6 +438,11 @@ HSLMA97Factorization
     
     Using this solver requires adding the package Sparspak.jl, i.e. `using Sparspak`
 
+Interval solution validation checks the enclosure produced by the solve. Sparse
+initialization or substitution can throw on interval equality in
+IntervalArithmetic 0.22.0. Sparspak can also throw during factorization or
+substitution if a required interval comparison is indeterminate.
+
 ```@docs
 SparspakFactorization
 ```

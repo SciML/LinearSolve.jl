@@ -493,6 +493,20 @@ end
         test_interface(SparspakFactorization(), prob1, prob2)
     end
 
+    @testset "Sparspak nonfinite Dual64 solution return code" begin
+        A = sparse(Dual64.([1.0 1.0; 1.0 1.0]))
+        b = Dual64.([1.0, 2.0])
+        alg = SparspakFactorization()
+        cache = init(LinearProblem(A, b), alg)
+        @test solve!(cache).retcode == ReturnCode.Failure
+
+        A[1, 1] = Dual64(2.0)
+        cache.A = A
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u == Dual64.([-1.0, 3.0])
+    end
+
     @testset "CliqueTrees Factorization (Float64)" begin
         A1 = sparse(A / 1)
         b1 = rand(n)

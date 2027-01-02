@@ -14,6 +14,14 @@ const PREALLOCATED_SPARSEPAK = sparspaklu(
     factorize = false
 )
 
+function output_predicate(::Type)
+    interval_ext = Base.get_extension(LinearSolve, :LinearSolveSparspakIntervalArithmeticExt)
+    return interval_ext === nothing ? isfinite : interval_ext.is_valid
+end
+
+# Floating-point output uses the same predicate regardless of the interval extension.
+output_predicate(::Type{<:Union{AbstractFloat, Complex{<:AbstractFloat}}}) = isfinite
+
 function LinearSolve.init_cacheval(
         ::SparspakFactorization, A::SparseMatrixCSC{Float64, Int}, b, u, Pl,
         Pr, maxiters::Int, abstol,
@@ -87,7 +95,7 @@ function SciMLBase.solve!(
     end
     y = ldiv!(cache.u, LinearSolve.@get_cacheval(cache, :SparspakFactorization), cache.b)
     # Sparspak can produce nonfinite output without reporting a factorization error.
-    retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
+    retcode = all(output_predicate(eltype(y)), y) ? ReturnCode.Success : ReturnCode.Failure
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)
 end
 

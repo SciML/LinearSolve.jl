@@ -329,15 +329,20 @@ end
     # is exempt: for the default solver it stores into a slot of the cacheval
     # rather than the field itself, so the field's type is not the right
     # conversion target.
+    FT = fieldtype(typeof(cache), name)
     if name !== :cacheval
-        FT = fieldtype(typeof(cache), name)
         x isa FT || (x = convert(FT, x))
     end
     if name === :A
         # Without `alias_A`, store a copy of a new `A`, as `init` does, so that an
         # in-place factorization cannot overwrite the caller's matrix. Reassigning the
-        # cache's own `A` (after `copyto!(cache.A, A2)`) does not copy.
-        cache.alias_A || x === getfield(cache, :A) || (x = _cache_owned_A(x))
+        # cache's own `A` (after `copyto!(cache.A, A2)`) does not copy. `copy` can
+        # change the type, for example of a triangular wrapper of an `Adjoint`, and
+        # `deepcopy` keeps it.
+        if !(cache.alias_A || x === getfield(cache, :A))
+            owned = _cache_owned_A(x)
+            x = owned isa FT ? owned : deepcopy(x)::FT
+        end
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
         setfield!(cache, :generic_factorization_invalid, false)

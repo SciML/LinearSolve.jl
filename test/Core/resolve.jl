@@ -318,3 +318,14 @@ end
     @test cache.A === A2
     @test solve!(cache).u ≈ A2_given \ b
 end
+
+# The copy of this matrix has another type than the matrix itself.
+@testset "cache.A = A2 for a triangular wrapper of an adjoint" begin
+    A = ones(4, 4) + 4I
+    cache = init(LinearProblem(Adjoint(UpperTriangular(A)), ones(4)), LUFactorization())
+    solve!(cache)
+    A2 = 2A
+    cache.A = adjoint(UpperTriangular(A2))
+    @test parent(parent(cache.A)) !== A2
+    @test solve!(cache).u ≈ adjoint(UpperTriangular(A2)) \ ones(4)
+end

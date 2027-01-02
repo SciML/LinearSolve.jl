@@ -127,6 +127,16 @@ function test_allocation_free_refactorization(alg, ::Type{T}) where {T}
     return @test cache.u ≈ A2 \ b
 end
 
+@testset "Reassigning the cache's own view does not allocate" begin
+    reassign!(cache) = (cache.A = cache.A; nothing)
+    A = view(rand(6, 6) + 6I, 1:6, 1:6)
+    cache = init(LinearProblem(A, ones(6)), KrylovJL_GMRES())
+    reassign!(cache)
+    if VERSION >= v"1.12"
+        @test @allocated(reassign!(cache)) == 0
+    end
+end
+
 @testset "Direct BLAS refactorization solve! is allocation-free" begin
     if LinearSolve.useopenblas
         for T in (Float32, Float64, ComplexF32, ComplexF64)

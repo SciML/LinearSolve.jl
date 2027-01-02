@@ -1,5 +1,6 @@
 using LinearSolve
 using LinearAlgebra
+using Krylov: GmresWorkspace
 using SparseArrays
 using Random
 using SciMLLogging
@@ -210,6 +211,21 @@ end
         @inferred init(LinearProblem(A_small, ones(size(A_small, 1))), nothing)
         @inferred init(LinearProblem(A3d, b3d), nothing)
         @inferred solve(LinearProblem(A3d, b3d))
+    end
+
+    @testset "Sparse ILU(0)-GMRES cache constructors" begin
+        T = ComplexF32
+        A = SparseMatrixCSC{T, Int32}(spdiagm(0 => T[2, 3]))
+        b = view(T[2, 3, 0], 1:2)
+        alg = LinearSolve.DefaultLinearSolver(DAC.KrylovJL_GMRES_ILU0)
+        c = @inferred LinearSolve._init_sparse_ilu0_gmres_cacheval(alg, A, b)
+        @test c.ws === nothing
+        ws = GmresWorkspace(A, b)
+        filled = @inferred LinearSolve._SparseILU0GMRESCache(c.precs, ws, false, false)
+        @test typeof(filled) === typeof(c)
+        @test filled.ws === ws
+        @test typeof(@inferred LinearSolve._fresh_sparse_ilu0_gmres_cache(filled)) === typeof(c)
+        @test_throws MethodError LinearSolve._SparseILU0GMRESCache(c.precs, nothing, false, false)
     end
 
     @testset "Accuracy across all 4 BLAS element types" begin

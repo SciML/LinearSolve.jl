@@ -678,7 +678,8 @@ end
     @test (@allocated LinearSolve._lhl_algebraic_scales(aa, da, ad)) < dense_bytes
     _, plan = LinearSolve._lhl_schur(J, mass)
     @test (@allocated LinearSolve._lhl_schur(J, mass)) < dense_bytes
-    @test findnz(plan.ad) == findnz(ad / -4)
+    i, j, v = findnz(ad)
+    @test findnz(plan.ad) == (i, j, v ./ -4)
 
     x = ones(nd + na)
     W = WOperator{true}(Diagonal(mass), 0.5, J, zero(x))

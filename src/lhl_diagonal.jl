@@ -84,15 +84,21 @@ _lhl_scale_factor(x) = _lhl_usable(x) ? inv(_lhl_pow2(sqrt(x))) : one(x)
 _lhl_similarity_factor(rowmax, colmax) =
     _lhl_usable(rowmax) && _lhl_usable(colmax) ? _lhl_pow2(sqrt(sqrt(rowmax / colmax))) : one(rowmax)
 
+function _lhl_scaled_block(A, row, col)
+    # Diagonal scaling visits only the stored entries of a sparse block.
+    B = copy(A)
+    LinearAlgebra.lmul!(Diagonal(row), B)
+    return LinearAlgebra.rmul!(B, Diagonal(col))
+end
+
 function _lhl_algebraic_scales(aa, da, ad)
     R = real(eltype(aa))
     row, col = ones(R, size(aa, 1)), ones(R, size(aa, 2))
     dcol = ones(R, size(da, 1))
     for _ in 1:4
-        saa = row .* aa .* transpose(col)
-        sad = row .* ad .* transpose(dcol)
-        inv_dcol = inv.(dcol)
-        sda = inv_dcol .* da .* transpose(col)
+        saa = _lhl_scaled_block(aa, row, col)
+        sad = _lhl_scaled_block(ad, row, dcol)
+        sda = _lhl_scaled_block(da, inv.(dcol), col)
         rowmax = max.(vec(maximum(abs, saa; dims = 2)), vec(maximum(abs, sad; dims = 2)))
         colmax = max.(vec(maximum(abs, saa; dims = 1)), vec(maximum(abs, sda; dims = 1)))
         drowmax, dcolmax = vec(maximum(abs, sda; dims = 2)), vec(maximum(abs, sad; dims = 1))
@@ -116,12 +122,11 @@ function _lhl_schur(J, mass)
     # Tiny algebraic pivots relative to either coupling cause cancellation
     # when recovering xa, even if the full shifted matrix is well-conditioned.
     # Compare them in scaled variables, because the units of J are arbitrary.
-    saa = row .* aa .* transpose(col)
-    inv_dcol = inv.(dcol)
+    saa = _lhl_scaled_block(aa, row, col)
     largest = max(
         maximum(abs, saa),
-        maximum(abs, row .* ad .* transpose(dcol)),
-        maximum(abs, inv_dcol .* da .* transpose(col))
+        maximum(abs, _lhl_scaled_block(ad, row, dcol)),
+        maximum(abs, _lhl_scaled_block(da, inv.(dcol), col))
     )
     tol = sqrt(eps(real(T))) * largest
     if LinearAlgebra.isdiag(aa)

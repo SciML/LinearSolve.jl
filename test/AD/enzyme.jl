@@ -861,3 +861,89 @@ end
         @test parent(dst) == stored
     end
 end
+
+# The shadow of a sparse matrix shares `colptr` and `rowval` with the primal, so the
+# reverse rule must not insert or drop entries through a wrapper around it.
+@testset "Enzyme reverse keeps a wrapped sparse A" begin
+    loss(A, b) = sum(abs2, solve(LinearProblem(A, b), LUFactorization()).u)
+
+    # Central differences in the stored values of the parent `S`, along the imaginary
+    # axis too when `S` is complex
+    function stored_gradient(wrapper, S, b)
+        h = big"1.0e-25"
+        T = eltype(S)
+        directions = T <: Real ? (1,) : (1, im)
+        return map(eachindex(nonzeros(S))) do k
+            shifted(s) = begin
+                P = SparseMatrixCSC{T <: Real ? BigFloat : Complex{BigFloat}, Int}(S)
+                nonzeros(P)[k] += s
+                sum(abs2, Matrix(wrapper(P)) \ big.(b))
+            end
+            T(sum(d * (shifted(d * h) - shifted(-d * h)) / 2h for d in directions))
+        end
+    end
+
+    full = sparse([4.0 1.0; 2.0 5.0])
+    wrappers = (
+        A -> Hermitian(A, :U), A -> Hermitian(A, :L),
+        A -> Symmetric(A, :U), A -> Symmetric(A, :L),
+        UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular,
+        adjoint, transpose,
+    )
+
+    @testset "$(nameof(typeof(wrapper(full)))) $(findnz(S)[1:2]) b = $b" for wrapper in wrappers,
+            S in (sparse(triu(full)), sparse(tril(full)), full), b in ([1.0, 2.0], [1.0, 0.0])
+
+        parent_S = copy(S)
+        A = wrapper(parent_S)
+        dA = Enzyme.make_zero(A)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active,
+            Duplicated(A, dA), Duplicated(copy(b), zero(b))
+        )
+        @test parent_S.colptr == S.colptr
+        @test parent_S.rowval == S.rowval
+        @test parent_S.nzval == S.nzval
+        @test nonzeros(parent(dA)) ≈ stored_gradient(wrapper, S, b) atol = 1.0e-12
+    end
+
+    complex_full = sparse([4.0 + 1.0im 1.0 + 0.5im; 2.0 - 1.0im 5.0 - 1.0im])
+    @testset "complex $(nameof(typeof(wrapper(complex_full))))" for wrapper in wrappers
+        b = [1.0 + 2.0im, 2.0 - 1.0im]
+        parent_S = copy(complex_full)
+        A = wrapper(parent_S)
+        dA = Enzyme.make_zero(A)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active,
+            Duplicated(A, dA), Duplicated(copy(b), zero(b))
+        )
+        @test parent_S == complex_full
+        @test nonzeros(parent(dA)) ≈ stored_gradient(wrapper, complex_full, b) atol = 1.0e-12
+    end
+
+    # A shadow entry that the wrapper does not read is left as the caller seeded it
+    @testset "seeded $(nameof(typeof(wrapper(full))))" for (wrapper, i, j) in (
+            (A -> Symmetric(A, :U), 2, 1), (A -> Symmetric(A, :L), 1, 2),
+            (UpperTriangular, 2, 1), (LowerTriangular, 1, 2),
+            (UnitUpperTriangular, 1, 1), (UnitLowerTriangular, 1, 1),
+        )
+        A = wrapper(copy(full))
+        dA = Enzyme.make_zero(A)
+        parent(dA)[i, j] = 3.0
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active,
+            Duplicated(A, dA), Duplicated([1.0, 2.0], zeros(2))
+        )
+        @test parent(dA)[i, j] == 3.0
+    end
+
+    @testset "dense Hermitian $uplo" for uplo in (:U, :L)
+        M = [4.0 1.0; 2.0 5.0]
+        A = Hermitian(copy(M), uplo)
+        Enzyme.autodiff(
+            set_runtime_activity(Reverse), Const(loss), Active,
+            Duplicated(A, Enzyme.make_zero(A)), Duplicated([1.0, 2.0], zeros(2))
+        )
+        @test parent(A) == M
+    end
+end

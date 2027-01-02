@@ -680,6 +680,18 @@ end
                     nothing
                 end
             end
+        elseif alg_sym === :NormalCholeskyFactorization &&
+                A <: Union{Diagonal, AbstractSciMLOperator} && !isconcretetype(eltype(A))
+            quote
+                if alg.alg === DefaultAlgorithmChoice.NormalCholeskyFactorization
+                    init_cacheval(
+                        $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
+                        reltol, verbose, assump
+                    )
+                else
+                    nothing
+                end
+            end
         elseif alg_sym === :KrylovJL_GMRES_ILU0
             quote
                 _init_sparse_ilu0_gmres_cacheval(alg, A, b)

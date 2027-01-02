@@ -160,6 +160,50 @@ end
     @test cache.b == [1.0]
 end
 
+@testset "Replacement u = b: $how, warm = $warm" for how in (:assign, :reinit, :new_b),
+        warm in (false, true)
+
+    A = Matrix{Float64}(2I, 6, 6)
+    b = collect(1.0:6)
+    cache = init(
+        LinearProblem(A, b), ButterflyFactorization();
+        alias = LinearAliasSpecifier(; alias_b = false)
+    )
+    warm && solve!(cache)
+    rhs = how === :new_b ? collect(7.0:12) : collect(1.0:6)
+    if how === :assign
+        cache.u = b
+    elseif how === :reinit
+        reinit!(cache; u = b)
+    else
+        reinit!(cache; b = copy(rhs), u = b)
+    end
+    for _ in 1:2
+        sol = solve!(cache)
+        @test sol.u ≈ rhs ./ 2
+        @test cache.u == sol.u
+        @test b == 1:6
+    end
+end
+
+@testset "Replacement u = vec(A): $how, warm = $warm" for how in (:assign, :reinit),
+        warm in (false, true)
+
+    A = fill(2.0, 1, 1)
+    cache = init(
+        LinearProblem(A, [1.0]), ButterflyFactorization();
+        alias = LinearAliasSpecifier(; alias_A = false)
+    )
+    warm && solve!(cache)
+    how === :assign ? (cache.u = vec(A)) : reinit!(cache; u = vec(A))
+    for _ in 1:2
+        sol = solve!(cache)
+        @test sol.u ≈ [0.5]
+        @test cache.u == sol.u
+        @test A == fill(2.0, 1, 1)
+    end
+end
+
 # `n = 102` is padded to 104. A new workspace would allocate several matrices.
 @testset "Refactorization allocates no matrix: n = $n" for n in (100, 102)
     A1 = rand(n, n) + n * I
@@ -173,15 +217,18 @@ end
 end
 
 # 5, 6 and 8 share a workspace of size 8. 3 and 12 need another one.
-@testset "A new size: n = $n to $m" for (n, m) in ((5, 6), (6, 8), (8, 12), (8, 3))
+@testset "A new size: n = $n to $m, new u = $new_u" for (n, m) in
+        ((5, 6), (6, 8), (8, 12), (8, 3)), new_u in (true, false)
+
     cache = init(LinearProblem(rand(n, n) + n * I, rand(n)), ButterflyFactorization())
     solve!(cache)
     A = rand(m, m) + m * I
     b = rand(m)
-    reinit!(cache; A, b, u = zeros(m))
-    @test solve!(cache).u ≈ A \ b
-    y = LinearSolve._adjoint_factorization_solve(cache.alg, cache.cacheval, cache.A, b)
-    @test y ≈ A' \ b
+    new_u ? reinit!(cache; A, b, u = zeros(m)) : reinit!(cache; A, b)
+    sol = solve!(cache)
+    @test sol.u ≈ A \ b
+    @test cache.u == sol.u
+    @test solve!(cache; adjoint = true).u ≈ A' \ b
 end
 
 # `n = 6` is padded. The padding of `b` is mixed into the solution by the transform.

@@ -230,6 +230,7 @@ function SciMLBase.solve!(
     cache_b = cache.b
     M, N = size(cache_A)
     workspace = cache.cacheval[1]
+    buffer = cache.cacheval[3]
     thread = alg.thread
 
     if cache.isfresh
@@ -237,10 +238,13 @@ function SciMLBase.solve!(
         if workspace.n != M
             workspace = RecursiveFactorization.🦋workspace(copy(cache_A), copy(cache_b))
         end
+        if buffer isa Vector && length(buffer) != M
+            buffer = similar(buffer, M)
+        end
         A = pad!(workspace.A, cache_A)
         RecursiveFactorization.🦋mul!(A, workspace.ws)
         F = RecursiveFactorization.lu!(A, Val(false), thread)
-        cache.cacheval = (workspace, F)
+        cache.cacheval = (workspace, F, buffer)
         if !LinearAlgebra.issuccess(F)
             @SciMLMessage("Solver failed", cache.verbose, :solver_failure)
             return SciMLBase.build_linear_solution(
@@ -250,7 +254,7 @@ function SciMLBase.solve!(
         cache.isfresh = false
     end
 
-    workspace, F = cache.cacheval
+    workspace, F, buffer = cache.cacheval
     (; b, U, V, tmp, out) = workspace
     b[1:M] .= cache_b
     b[(M + 1):end] .= 0
@@ -261,9 +265,10 @@ function SciMLBase.solve!(
 
     mul!(b, V, tmp)
     out .= @view b[1:M]
-    u = if cache.u isa Array && size(cache.u) == size(out) && eltype(cache.u) == eltype(out) &&
-            !Base.mightalias(cache.u, cache_A) && !Base.mightalias(cache.u, cache_b)
-        copyto!(cache.u, out)
+    # A `u` assigned after `init` may be the caller's `A` or `b`, so only `buffer` is written.
+    u = if buffer isa Array && size(buffer) == size(out) && eltype(buffer) == eltype(out) &&
+            !Base.mightalias(buffer, cache_A) && !Base.mightalias(buffer, cache_b)
+        cache.u = copyto!(buffer, out)
     else
         out
     end
@@ -287,7 +292,7 @@ function LinearSolve.init_cacheval(
     workspace = RecursiveFactorization.🦋workspace(copy(A), copy(b))
     # Placeholder with the type of the factorization.
     F = RecursiveFactorization.lu!(ones(eltype(A), 1, 1), Val(false), alg.thread)
-    return workspace, F
+    return workspace, F, u
 end
 
 LinearSolve._custom_can_reuse_adjoint_factorization(

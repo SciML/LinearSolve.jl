@@ -549,6 +549,11 @@ multiplies, which can be faster than `RFLUFactorization` on dense square `Array`
 while being less robust for matrices that need pivoting for stability. Only square
 matrices are supported (an assertion fires on the first factorization otherwise).
 
+`solve!` never writes into a `u` assigned after `init` (`cache.u = v` or
+`reinit!(cache; u = v)`). It writes the buffer `init` set up and points `cache.u` back at it.
+When that buffer cannot take the solution (it has a narrower element type, or it is the
+current `A` or `b`), `cache.u` is left alone and the solution is only in `sol.u`.
+
 ## Keyword Arguments
 
   - `thread`: threading choice as `Val{Bool}`, forwarded to

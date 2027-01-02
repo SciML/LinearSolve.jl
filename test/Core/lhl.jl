@@ -665,6 +665,51 @@ end
     @test !cache.cacheval.rejected && !cache.cacheval.assembled
 end
 
+@testset "rectangular sparse Schur coupling stays sparse" begin
+    nd, na = 2048, 128
+    aa = spdiagm(fill(-4.0, na))
+    da = sparse(1:na, 1:na, ones(na), nd, na)
+    ad = sparse(1:na, 1:na, [0.0; fill(2.0, na - 1)], na, nd)
+    J = [spdiagm(fill(-3.0, nd)) da; ad aa]
+    mass = [ones(nd); zeros(na)]
+    dense_bytes = sizeof(Float64) * nd * na
+
+    LinearSolve._lhl_algebraic_scales(aa, da, ad)
+    @test (@allocated LinearSolve._lhl_algebraic_scales(aa, da, ad)) < dense_bytes
+    _, plan = LinearSolve._lhl_schur(J, mass)
+    @test (@allocated LinearSolve._lhl_schur(J, mass)) < dense_bytes
+    @test findnz(plan.ad) == findnz(ad / -4)
+
+    x = ones(nd + na)
+    W = WOperator{true}(Diagonal(mass), 0.5, J, zero(x))
+    b = J * x - 2mass .* x
+    s = solve(LinearProblem(W, b), LHLFactorization())
+    @test SciMLBase.successful_retcode(s)
+    @test s.u ≈ x
+end
+
+@testset "warm Schur solves avoid residual vector allocations" begin
+    n = 4096
+    J = spdiagm(fill(-3.0, n))
+    mass = [ones(n - 1); 0.0]
+    for value in (1.0, 1.0 + 2.0im)
+        x = fill(value, n)
+        W = WOperator{true}(Diagonal(mass), 0.5, J, zero(x))
+        b = J * x - 2mass .* x
+        alg = LHLFactorization()
+        cache = init(LinearProblem(W, b), alg)
+        @test cache.cacheval.schur !== nothing
+        s = solve!(cache)
+        @test SciMLBase.successful_retcode(s)
+        @test s.u ≈ x
+        @test (@allocated solve!(cache)) < sizeof(mass)
+
+        fill!(cache.u, zero(value))
+        @test LinearSolve._lhl_retry!(cache.u, cache.cacheval, b, alg) == ReturnCode.Success
+        @test cache.u ≈ x
+    end
+end
+
 @testset "singular algebraic block and recovery" begin
     b = [1.0, -2.0]
     for J in ([0.0 1.0; 1.0 0.0], sparse([0.0 1.0; 1.0 0.0]))

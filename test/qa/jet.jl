@@ -1,6 +1,15 @@
 using LinearSolve, ForwardDiff, ForwardDiff, RecursiveFactorization, LinearAlgebra, SparseArrays, Test
 using JET
 
+@testset "Weighted LHL residual check is inferred" begin
+    for T in (Float64, ComplexF64)
+        _, schur = LinearSolve._lhl_schur(spdiagm(T[-3, -4]), [1.0, 0.0])
+        r, b = zeros(T, 2), ones(T, 2)
+        @test @inferred LinearSolve._lhl_accurate((; schur), r, b)
+        JET.@test_opt target_modules = (LinearSolve,) LinearSolve._lhl_accurate((; schur), r, b)
+    end
+end
+
 # Loaded for the extension module, matching test/qa/allocations.jl: without both
 # JLLs the BLIS extension never loads and BLISLUFactorization() throws.
 if Sys.islinux()

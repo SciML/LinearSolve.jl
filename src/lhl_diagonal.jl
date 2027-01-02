@@ -91,7 +91,8 @@ function _lhl_algebraic_scales(aa, da, ad)
     for _ in 1:4
         saa = row .* aa .* transpose(col)
         sad = row .* ad .* transpose(dcol)
-        sda = inv.(dcol) .* da .* transpose(col)
+        inv_dcol = inv.(dcol)
+        sda = inv_dcol .* da .* transpose(col)
         rowmax = max.(vec(maximum(abs, saa; dims = 2)), vec(maximum(abs, sad; dims = 2)))
         colmax = max.(vec(maximum(abs, saa; dims = 1)), vec(maximum(abs, sda; dims = 1)))
         drowmax, dcolmax = vec(maximum(abs, sda; dims = 2)), vec(maximum(abs, sad; dims = 1))
@@ -116,23 +117,27 @@ function _lhl_schur(J, mass)
     # when recovering xa, even if the full shifted matrix is well-conditioned.
     # Compare them in scaled variables, because the units of J are arbitrary.
     saa = row .* aa .* transpose(col)
+    inv_dcol = inv.(dcol)
     largest = max(
         maximum(abs, saa),
         maximum(abs, row .* ad .* transpose(dcol)),
-        maximum(abs, inv.(dcol) .* da .* transpose(col))
+        maximum(abs, inv_dcol .* da .* transpose(col))
     )
     tol = sqrt(eps(real(T))) * largest
     if LinearAlgebra.isdiag(aa)
         F = Diagonal(Vector(LinearAlgebra.diag(saa)))
         minimum(abs, F.diag) > tol || return nothing
+        LinearAlgebra.lmul!(Diagonal(row), ad)
+        ldiv!(F, ad)
+        LinearAlgebra.lmul!(Diagonal(col), ad)
     else
         F = lu!(Matrix(saa); check = false)
         issuccess(F) || return nothing
         # Even unit pivots can hide exponential inverse growth. Check once
         # per reduction and retain the factors for all solves.
         LinearAlgebra.opnorm(inv(F), Inf) * tol < 1 || return nothing
+        ad = convert(typeof(ad), col .* (F \ (row .* Matrix(ad))))
     end
-    ad = convert(typeof(ad), col .* (F \ (row .* Matrix(ad))))
     S = _lhl_sparse_sub(J[d, d], da * ad)
     weight = map(x -> _lhl_usable(x) ? inv(x) : one(x), vec(maximum(abs, J; dims = 2)))
     plan = LHLSchur{T, typeof(da)}(
@@ -344,14 +349,18 @@ function _lhl_retry!(x, c, b, alg)
 end
 
 function _lhl_accurate(c, r, b)
+    R = real(eltype(r))
     if c.schur === nothing
         err, size = LinearAlgebra.norm(r, Inf), LinearAlgebra.norm(b, Inf)
     else
         w = c.schur.weight
-        err = mapreduce((w, r) -> abs(w * r), max, w, r)
-        size = mapreduce((w, b) -> abs(w * b), max, w, b)
+        err = size = zero(R)
+        @inbounds for i in eachindex(w, r, b)
+            err = max(err, abs(w[i] * r[i]))
+            size = max(size, abs(w[i] * b[i]))
+        end
     end
-    return isfinite(err) && err <= sqrt(eps(real(eltype(r)))) * size
+    return isfinite(err) && err <= sqrt(eps(R)) * size
 end
 
 function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)

@@ -1,5 +1,13 @@
 using AllocCheck, ForwardDiff, LinearAlgebra, LinearSolve, SparseArrays, Test
 
+@testset "Weighted LHL residual check is allocation-free" begin
+    for T in (Float64, ComplexF64)
+        _, schur = LinearSolve._lhl_schur(spdiagm(T[-3, -4]), [1.0, 0.0])
+        types = (typeof((; schur)), Vector{T}, Vector{T})
+        @test isempty(AllocCheck.check_allocs(LinearSolve._lhl_accurate, types))
+    end
+end
+
 if Sys.islinux()
     import LAPACK_jll, blis_jll
 end

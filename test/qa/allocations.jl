@@ -222,7 +222,20 @@ end
 
 @check_allocs allocation_checked_ilu0_ldiv!(y, P, x) = ldiv!(y, P, x)
 @check_allocs allocation_checked_ilu0_ldiv_ip!(P, x) = ldiv!(P, x)
-@check_allocs allocation_checked_ilu0_refactor!(P, A) = ilu0!(P, A)
+# `ilu0!` contains a deliberately allocating cold path that constructs a new
+# matching after breakdown. These static proofs cover the allocation-free warm
+# numeric kernel it calls; the runtime `precs` checks below cover the public
+# wrapper on healthy warm updates.
+@check_allocs allocation_checked_ilu0_refactor_sparse!(P, A) =
+    LinearSolve._ilu0_factor_hot!(P, A, Val(:none), nothing, false)
+@check_allocs allocation_checked_ilu0_refactor_wuniform!(P, W) =
+    LinearSolve._ilu0_factor_hot!(
+    P, W.J, Val(:uniform), -W.mass_matrix.λ / W.gamma, false
+)
+@check_allocs allocation_checked_ilu0_refactor_wdiagonal!(P, W) =
+    LinearSolve._ilu0_factor_hot!(
+    P, W.J, Val(:diagonal), (-inv(W.gamma), W.mass_matrix.diag), false
+)
 
 function ilu0_precs_warm_allocations(precs, A)
     precs(A, nothing)
@@ -240,14 +253,32 @@ end
 
     @test allocation_checked_ilu0_ldiv!(y, P, x) === y
     @test allocation_checked_ilu0_ldiv_ip!(P, y) === y
-    @test allocation_checked_ilu0_refactor!(P, A) === P
-    @test allocation_checked_ilu0_refactor!(P, W_u) === P
-    @test allocation_checked_ilu0_refactor!(P, W_d) === P
+    @test allocation_checked_ilu0_refactor_sparse!(P, A) === P
+    @test allocation_checked_ilu0_refactor_wuniform!(P, W_u) === P
+    @test allocation_checked_ilu0_refactor_wdiagonal!(P, W_d) === P
 
     precs_t = ILU0Precs{Float64, Int}()
     @test ilu0_precs_warm_allocations(precs_t, A) == 0
     @test ilu0_precs_warm_allocations(precs_t, W_u) == 0
     @test ilu0_precs_warm_allocations(precs_t, W_d) == 0
+
+    # Optional pivot perturbation and an active MC64 fallback reuse their cached
+    # symbolic state in warm loops as well.
+    P_pivot = ilu0(A; pivot_eps = 1.0e-8)
+    @test allocation_checked_ilu0_refactor_sparse!(P_pivot, A) === P_pivot
+    precs_pivot = ILU0Precs{Float64, Int}(pivot_eps = 1.0e-8)
+    @test ilu0_precs_warm_allocations(precs_pivot, A) == 0
+
+    A_match = sparse([1, 2, 1], [1, 1, 2], [2.0, 1.0, 1.0], 2, 2)
+    P_match = ilu0(A_match; matching_fallback = true)
+    @test P_match.match.active
+    @test allocation_checked_ilu0_refactor_sparse!(P_match, A_match) === P_match
+    x_match = ones(2)
+    y_match = similar(x_match)
+    @test allocation_checked_ilu0_ldiv!(y_match, P_match, x_match) === y_match
+    @test allocation_checked_ilu0_ldiv_ip!(P_match, y_match) === y_match
+    precs_match = ILU0Precs{Float64, Int}(matching_fallback = true)
+    @test ilu0_precs_warm_allocations(precs_match, A_match) == 0
 
     alg_def = LinearSolve.DefaultLinearSolver(
         LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES_ILU0

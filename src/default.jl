@@ -562,7 +562,9 @@ function algchoice_to_alg(alg::Symbol)
     elseif alg === :LHLFactorization
         LHLFactorization()
     elseif alg === :KrylovJL_GMRES_ILU0
-        KrylovJL_GMRES(gmres_restart = 30, precs = ILU0Precs())
+        KrylovJL_GMRES(
+            gmres_restart = 30, precs = ILU0Precs(matching_fallback = false)
+        )
     elseif alg === :KrylovJL_GMRES
         KrylovJL_GMRES()
     elseif alg === :GenericLUFactorization

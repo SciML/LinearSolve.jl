@@ -270,6 +270,37 @@ matrix, missing structural diagonals are inserted once at symbolic build time
 when shifted, and warm updates of `gamma` or in-place `J` entries fuse the
 shift directly into the factor buffers with zero allocations.
 
+### Robustness Options
+
+`ILU0Precs` and `ilu0` expose two independent robustness controls:
+
+  - `matching_fallback = true`: if the scalar factorization breaks down,
+    retry once with MC64 row matching and row/column scaling. This is lazy: a
+    matrix that already factors successfully does not pay the matching cost.
+    The matching and scaling are reused across warm value-only updates, and
+    are rebuilt if the matched factorization itself breaks down. Building or
+    rebuilding that matching is a cold recovery step that may allocate;
+    successful warm updates then reuse it without allocating. MC64 is most
+    valuable for structurally nonzero but zero-looking diagonals in index-1
+    DAE and saddle-point-like systems; it cannot repair a structurally
+    singular matrix. The default `matching_fallback = false` keeps the strict
+    unpermuted scalar behavior.
+  - `pivot_eps` (for example `1.0e-8`): opt into static pivot perturbation.
+    Pivots no larger than `pivot_eps` times the maximum absolute entry of
+    the first matrix being factored are replaced by a same-sign (real) or
+    same-phase (complex) pivot of that magnitude. For a time-stepping
+    `WOperator`, the variable mass-matrix shift is excluded from that scale so a
+    tiny initial step does
+    not fix an enormous threshold for the rest of the solve. The cached
+    threshold makes warm updates allocation-free, and a matrix whose pivots
+    are all healthy produces bitwise-identical factors.
+    This is aimed at isolated mid-elimination zero or tiny pivots, not at
+    structurally singular systems. The perturbation changes only the
+    preconditioner, but very small thresholds can make the modified factor
+    ill-conditioned while large thresholds make it a poorer approximation;
+    `pivot_eps` should therefore be tuned rather than treated as a universal
+    accuracy parameter.
+
 ### Automatic Use in `DefaultLinearSolver`
 
 For large or high-fill-in square CPU `SparseMatrixCSC` systems with `Float32`,
@@ -279,10 +310,13 @@ bandwidth `>= sqrt(n)` or `n >= 15_000` with mean bandwidth `>= 0.4 * sqrt(n)`
 and strong diagonal dominance (`|a_ii| > 1.02 * sum_{j != i} |a_ji|`) on at
 least half the columns, or an all-zero prototype),
 `DefaultLinearSolver` automatically uses `ILU0Precs` with right-preconditioned
-GMRES (`gmres_restart = 30`, default `maxiters = 200`). Unconfigured direct
-`solve(prob)` calls tighten tolerances automatically (`1e-12` for `Float64`,
-`5e-6` for `Float32`) while explicit tolerances and `update_tolerances!` calls
-are honored directly. Updating `cache.A` refactors the preconditioner in place,
+GMRES (`gmres_restart = 30`, default `maxiters = 200`). It explicitly uses
+`matching_fallback = false` there so its documented ILU(0)-breakdown to direct
+LU safety fallback is unchanged; pass
+`ILU0Precs(matching_fallback = true)` explicitly to opt into the MC64
+fallback. Unconfigured direct `solve(prob)` calls tighten tolerances
+automatically (`1e-12` for `Float64`, `5e-6` for `Float32`) while explicit
+tolerances and `update_tolerances!` calls are honored directly. Updating `cache.A` refactors the preconditioner in place,
 updating `cache.b` alone never refactorizes, and any ILU(0) breakdown, GMRES
 non-convergence, non-finite entry, or residual-check failure falls back cleanly
 to `SupernodalLUFactorization` (and sparse QR if singular), logging at the
@@ -294,7 +328,9 @@ If a matrix lacks a required diagonal entry (unshifted) or ILU(0) encounters a
 zero pivot or non-finite value, `check = false` (the default) marks
 `issuccess(P) == false` and makes `ldiv!` act as the identity operator so
 Krylov iterations are not poisoned with `NaN`/`Inf`. Pass `check = true` to
-throw `ZeroPivotException` or `ArgumentError` instead.
+throw `ZeroPivotException` or `ArgumentError` instead. When
+`matching_fallback = true` is enabled, these outcomes apply only after the
+MC64 recovery attempt also fails.
 
 ```@docs
 ILU0Preconditioner

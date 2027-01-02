@@ -1029,5 +1029,7 @@ end
 # engages - throws `MethodError: no method matching Float64(::Dual)`.
 @inline LinearSolve.SupernodalLU._costabs(x::Dual) =
     LinearSolve.SupernodalLU._costabs(ForwardDiff.value(x))
+@inline LinearSolve.SupernodalLU._costabs(x::Complex{<:Dual}) =
+    LinearSolve.SupernodalLU._costabs(ForwardDiff.value(abs(x)))
 
 end

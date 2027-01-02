@@ -16,7 +16,7 @@ end
 
 function _make_sparse_ilu0_gmres_placeholder(::Type{Tv}) where {Tv}
     return _SparseILU0GMRESCache{Tv, Int, real(Tv), Tv, Vector{Tv}}(
-        ILU0Precs{Tv, Int}(), nothing, false, false
+        ILU0Precs{Tv, Int}(matching_fallback = false), nothing, false, false
     )
 end
 
@@ -49,7 +49,7 @@ function _fresh_sparse_ilu0_gmres_cache(
         ::_SparseILU0GMRESCache{Tv, Ti, Tr, Tb, S}
     ) where {Tv, Ti, Tr, Tb, S}
     return _SparseILU0GMRESCache{Tv, Ti, Tr, Tb, S}(
-        ILU0Precs{Tv, Ti}(), nothing, false, false
+        ILU0Precs{Tv, Ti}(matching_fallback = false), nothing, false, false
     )
 end
 
@@ -62,7 +62,7 @@ function _init_sparse_ilu0_gmres_cacheval(
         return _shared_sparse_ilu0_gmres_placeholder(Tv)
     end
     return _SparseILU0GMRESCache{Tv, Ti, real(Tb), Tb, S}(
-        ILU0Precs{Tv, Ti}(), nothing, false, false
+        ILU0Precs{Tv, Ti}(matching_fallback = false), nothing, false, false
     )
 end
 

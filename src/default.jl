@@ -666,7 +666,9 @@ end
         verbose::Union{LinearVerbosity, Bool}, assump::OperatorAssumptions,
         A_original
     )
-    caches = map(first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))) do alg_sym
+    alg_syms = first.(EnumX.symbol_map(DefaultAlgorithmChoice.T))
+    plain_dense = A <: Union{Matrix, MatrixOperator{<:Any, <:Matrix}}
+    caches = map(alg_syms) do alg_sym
         if alg_sym === :LHLFactorization
             # Three n×n buffers, wanted only by the split form. Every other `A` — which is
             # nearly every `A` — would pay for them and never use the slot.
@@ -683,6 +685,14 @@ end
         elseif alg_sym === :KrylovJL_GMRES_ILU0
             quote
                 _init_sparse_ilu0_gmres_cacheval(alg, A, b)
+            end
+        elseif alg_sym === :BunchKaufmanFactorization
+            plain_dense && return :(nothing)
+            quote
+                init_cacheval(
+                    $(algchoice_to_alg(alg_sym)), A, b, u, Pl, Pr, maxiters, abstol,
+                    reltol, verbose, assump
+                )
             end
         elseif alg_sym === :KrylovJL_GMRES || alg_sym === :KrylovJL_CRAIGMR || alg_sym === :KrylovJL_LSMR
             quote
@@ -706,6 +716,23 @@ end
                     assump
                 )
             end
+        end
+    end
+    if plain_dense
+        T = eltype(A)
+        bk_slot = Union{Nothing, BunchKaufman{T, Matrix{T}, Vector{BlasInt}}}
+        slots = map(gensym, alg_syms)
+        slot_types = map(alg_syms, slots) do sym, slot
+            sym === :BunchKaufmanFactorization ? bk_slot : :(typeof($slot))
+        end
+        # Keep one cache type for all choices. The first Bunch-Kaufman solve fills its slot.
+        return quote
+            ($(slots...),) = ($(caches...),)
+            residual = similar(b)
+            reduction = init_sparse_reduction(A, assump)
+            DefaultLinearSolverInit{$(slot_types...), typeof(A_original), typeof(residual), typeof(reduction)}(
+                $(slots...), A_original, residual, false, false, false, reduction
+            )
         end
     end
     return Expr(
@@ -1392,6 +1419,29 @@ function _qr_fallback_adjoint_eval(cache::LinearCache, dy, A_backup = cache.cach
     return adjoint(F) \ dy
 end
 
+function _default_supernodal_adjoint_solve(cache::LinearCache, dy)
+    # `SupernodalLUFactor` has no `adjoint`, so the default reverse path cannot use
+    # `F' \ dy`. Match the explicit algorithm: refactorize `A'` and solve.
+    Aadj = _adjoint_operand(SupernodalLUFactorization(), cache.A)
+    return solve(
+        LinearProblem(Aadj, dy), SupernodalLUFactorization();
+        cache.abstol, cache.reltol, cache.verbose
+    )
+end
+
+function _default_adjoint_solve_result(
+        cache::LinearCache, b,
+        fell_back_to_qr::Bool = cache.cacheval isa DefaultLinearSolverInit &&
+            cache.cacheval.fell_back_to_qr && !cache.isfresh
+    )
+    if !fell_back_to_qr && cache.cacheval.SupernodalLUFactorization !== nothing &&
+            cache.alg.alg === DefaultAlgorithmChoice.SupernodalLUFactorization
+        sol = _default_supernodal_adjoint_solve(cache, b)
+        return sol.u, sol.retcode
+    end
+    return defaultalg_adjoint_eval(cache, b, fell_back_to_qr), ReturnCode.Success
+end
+
 """
 ```
 elseif DefaultAlgorithmChoice.LUFactorization === cache.alg
@@ -1446,7 +1496,6 @@ because a later solve on the same matrix can fall back to QR after this one used
                     DefaultAlgorithmChoice.LUFactorization,
                     DefaultAlgorithmChoice.QRFactorization,
                     DefaultAlgorithmChoice.KLUFactorization,
-                    DefaultAlgorithmChoice.SupernodalLUFactorization,
                     DefaultAlgorithmChoice.LDLtFactorization,
                     DefaultAlgorithmChoice.SparspakFactorization,
                     DefaultAlgorithmChoice.BunchKaufmanFactorization,

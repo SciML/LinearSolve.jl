@@ -64,6 +64,15 @@ end
     @test dual_isapprox(sol.u, A_dual \ b_dual; rtol = 1.0e-9)
 end
 
+@testset "ForwardDiff through the default MatrixOperator solve" begin
+    A = [4.0 1.0; 2.0 3.0]
+    b = [1.0, 2.0]
+    problem(t) = LinearProblem(LinearSolve.MatrixOperator(A + t * I), b .+ t)
+    reference = ForwardDiff.derivative(t -> sum((A + t * I) \ (b .+ t)), 0.5)
+    @test ForwardDiff.derivative(t -> sum(solve(problem(t)).u), 0.5) ≈ reference
+    @test ForwardDiff.derivative(t -> sum(solve!(init(problem(t))).u), 0.5) ≈ reference
+end
+
 A, b = h([ForwardDiff.Dual(5.0, 1.0, 0.0), ForwardDiff.Dual(5.0, 0.0, 1.0)])
 prob = LinearProblem(A, b)
 backslash_x_p = A \ b

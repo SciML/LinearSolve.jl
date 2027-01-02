@@ -195,3 +195,21 @@ prob = LinearProblem(A, b)
         @test solve!(cache).u ≈ original \ b2
     end
 end
+
+# `lu!` on a `BandedMatrix` expects `l` spare superdiagonals for the pivoting fill.
+@testset "LowRankUpdatedMatrix with a BandedMatrix base: $T $bands" for T in (Float64, ComplexF64),
+        bands in ((1, 1), (2, 1), (1, 2), (3, 0))
+
+    n = 8
+    A = brand(T, n, n, bands...) + 4I
+    u, v, b = rand(T, n), rand(T, n), rand(T, n)
+    ref = (Matrix(A) + u * v') \ b
+    for alg in (nothing, LUFactorization()), alias_A in (false, true)
+        M = LowRankUpdatedMatrix(copy(A), u, v)
+        sol = solve(
+            LinearProblem(M, b), alg;
+            alias = LinearSolve.SciMLBase.LinearAliasSpecifier(; alias_A)
+        )
+        @test sol.u ≈ ref
+    end
+end

@@ -161,7 +161,9 @@ function supernodal_panel_solve_backend!(
     if operation === :factor_right_upper
         rdiv!(B, UpperTriangular(view(W, 1:np, 1:np)))
     elseif operation === :factor_lower
-        ldiv!(UnitLowerTriangular(view(W, 1:np, 1:np)), B)
+        # `ldiv!` would call LAPACK's `trtrs!`, which OpenBLAS before 0.3.34 runs on
+        # all threads at every size.
+        _panel_unit_lower_trsm!(W, B, np)
     elseif operation === :lower || operation === :upper
         return supernodal_panel_solve_backend!(Val(:blas), W, B, np; operation)
     else

@@ -883,6 +883,14 @@ end
     end
 end
 
+@testset "unit lower solve of the factorization, $T" for T in (Float64, ComplexF64, BigFloat)
+    W = T.(randn(10, 8)) / 4
+    Z0 = T.(randn(8, 5))
+    Z = copy(Z0)
+    supernodal_panel_solve!(W, Z, 8; operation = :factor_lower)
+    @test UnitLowerTriangular(W[1:8, 1:8]) * Z ≈ Z0
+end
+
 @testset "SupernodalLU rejects OffsetArray b and wrong-length cache.b" begin
     A = poisson2d(10)
     n = size(A, 1)

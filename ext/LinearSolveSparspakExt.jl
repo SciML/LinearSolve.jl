@@ -3,11 +3,14 @@ module LinearSolveSparspakExt
 using LinearSolve: LinearSolve, LinearVerbosity, OperatorAssumptions,
     SparspakFactorization
 using SciMLBase: SciMLBase, LinearProblem, ReturnCode, solve
-using LinearAlgebra: LinearAlgebra, I, ldiv!
-using Sparspak: Sparspak
-using Sparspak.SparseCSCInterface: sparspaklu, sparspaklu!
+using LinearAlgebra: LinearAlgebra, I, issuccess, ldiv!
+using Sparspak: Sparspak, sparspaklu, sparspaklu!
 using SparseArrays: SparseArrays, AbstractSparseMatrixCSC, SparseMatrixCSC, nonzeros,
     rowvals, getcolptr, sprand
+
+# Sparspak 0.3.15 does not expose a factorization status.
+const HAS_CHECK = hasmethod(sparspaklu, Tuple{SparseMatrixCSC{Float64, Int}}, (:check,))
+const FACTOR_KWARGS = HAS_CHECK ? (; check = false) : (;)
 
 const PREALLOCATED_SPARSEPAK = sparspaklu(
     SparseMatrixCSC(0, 0, [1], Int[], Float64[]),
@@ -65,27 +68,24 @@ function SciMLBase.solve!(
         else
             false
         end
-        if !skip_symbolic_reuse && !(cache.cacheval === PREALLOCATED_SPARSEPAK) &&
-                !(cached === PREALLOCATED_SPARSEPAK) && alg.reuse_symbolic
-            fact = sparspaklu!(
-                cached,
-                SparseMatrixCSC(
-                    size(A)..., getcolptr(A), rowvals(A),
-                    nonzeros(A)
-                )
-            )
+        reuse_symbolic = !skip_symbolic_reuse && !(cache.cacheval === PREALLOCATED_SPARSEPAK) &&
+            !(cached === PREALLOCATED_SPARSEPAK) && alg.reuse_symbolic
+        matrix = SparseMatrixCSC(size(A)..., getcolptr(A), rowvals(A), nonzeros(A))
+        fact = if reuse_symbolic
+            sparspaklu!(cached, matrix; FACTOR_KWARGS...)
         else
-            fact = sparspaklu(
-                SparseMatrixCSC(
-                    size(A)..., getcolptr(A), rowvals(A),
-                    nonzeros(A)
-                )
-            )
+            sparspaklu(matrix; FACTOR_KWARGS...)
         end
         cache.cacheval = fact
         cache.isfresh = false
     end
-    y = ldiv!(cache.u, LinearSolve.@get_cacheval(cache, :SparspakFactorization), cache.b)
+    fact = LinearSolve.@get_cacheval(cache, :SparspakFactorization)
+    if HAS_CHECK && !issuccess(fact)
+        return SciMLBase.build_linear_solution(
+            alg, cache.u, nothing, nothing; retcode = ReturnCode.Failure
+        )
+    end
+    y = ldiv!(cache.u, fact, cache.b)
     # Sparspak can produce nonfinite output without reporting a factorization error.
     retcode = all(isfinite, y) ? ReturnCode.Success : ReturnCode.Failure
     return SciMLBase.build_linear_solution(alg, y, nothing, nothing; retcode)

@@ -123,26 +123,33 @@ function simplelu_factorize!(lu::LUSolver{T}, pivot = true) where {T}
 end
 
 function simplelu_solve!(lu::LUSolver{T}) where {T}
-    @inbounds for i in 1:(lu.n)
-        lu.x[i] = lu.b[lu.perms[i]]
+    n, A, x = lu.n, lu.A, lu.x
+
+    @inbounds for i in 1:n
+        x[i] = lu.b[lu.perms[i]]
     end
 
-    @inbounds for i in 2:(lu.n)
-        s = zero(T)
-        for j in 1:(i - 1)
-            s += lu.A[i, j] * lu.x[j]
+    # Both substitutions run down the columns of `A`, two columns per pass
+    @inbounds for j in 1:2:(n - 1)
+        xj = x[j]
+        xk = x[j + 1] - A[j + 1, j] * xj
+        x[j + 1] = xk
+        for i in (j + 2):n
+            x[i] = (x[i] - A[i, j] * xj) - A[i, j + 1] * xk
         end
-        lu.x[i] -= s
     end
 
-    lu.x[lu.n] /= lu.A[lu.n, lu.n]
-    @inbounds for i in (lu.n - 1):-1:1
-        s = zero(T)
-        for j in (i + 1):(lu.n)
-            s += lu.A[i, j] * lu.x[j]
+    @inbounds for j in n:-2:2
+        xj = x[j] / A[j, j]
+        x[j] = xj
+        xk = (x[j - 1] - A[j - 1, j] * xj) / A[j - 1, j - 1]
+        x[j - 1] = xk
+        for i in 1:(j - 2)
+            x[i] = (x[i] - A[i, j] * xj) - A[i, j - 1] * xk
         end
-        lu.x[i] -= s
-        lu.x[i] /= lu.A[i, i]
+    end
+    if isodd(n)
+        x[1] /= A[1, 1]
     end
 
     copyto!(lu.b, lu.x)

@@ -36,11 +36,79 @@ function test_interface(alg, prob1, prob2)
     return @test A2 * y ≈ b2
 end
 
+struct AllocatorDepthRHS <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+    max_depth::Base.RefValue{Int}
+end
+
+Base.size(b::AllocatorDepthRHS) = size(b.data)
+function Base.size(b::AllocatorDepthRHS, dim::Integer)
+    ext = Base.get_extension(LinearSolve, :LinearSolveParUExt)
+    b.max_depth[] = max(b.max_depth[], ext.UNCOUNTED_DEPTH[])
+    return size(b.data, dim)
+end
+Base.getindex(b::AllocatorDepthRHS, i::Int, j::Int) = b.data[i, j]
+
+struct ShiftedColumnRHS <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+
+Base.size(b::ShiftedColumnRHS) = size(b.data)
+Base.axes(b::ShiftedColumnRHS) = (axes(b.data, 1), 7:(6 + size(b.data, 2)))
+Base.getindex(b::ShiftedColumnRHS, i::Int, j::Int) = b.data[i, j - 6]
+
 @testset "ParU Factorization" begin
     @test Base.get_extension(LinearSolve, :LinearSolveParUExt) !== nothing
 
     test_interface(ParUFactorization(), prob1, prob2)
     test_interface(ParUFactorization(reuse_symbolic = false), prob1, prob2)
+
+    @testset "Matrix right-hand sides" begin
+        A = sparse([4.0 1.0; 2.0 3.0])
+        B = [1.0 3.0; 2.0 4.0]
+        alg = ParUFactorization()
+        cache = init(LinearProblem(A, B), alg)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ A \ B
+
+        cache.b = reverse(B; dims = 2)
+        @test solve!(cache).u ≈ A \ cache.b
+
+        cache.b = ones(size(B, 1) + 1, size(B, 2))
+        @test_throws DimensionMismatch solve!(cache)
+        cache.b = B
+        @test solve!(cache).u ≈ A \ B
+
+        column = B[:, 1:1]
+        cache.b = column
+        @test solve!(cache).u ≈ A \ column
+
+        tracked = AllocatorDepthRHS(column, Ref(-1))
+        tracked_cache = init(
+            LinearProblem(A, tracked; u0 = similar(column)), alg;
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        tracked.max_depth[] = -1
+        @test solve!(tracked_cache).u ≈ A \ column
+        @test tracked.max_depth[] == 0
+
+        u0 = similar(column)
+        shifted = solve(
+            LinearProblem(A, ShiftedColumnRHS(column); u0), alg;
+            alias = LinearAliasSpecifier(alias_b = true)
+        )
+        @test shifted.u === u0
+        @test shifted.u ≈ A \ column
+
+        cache.b = similar(B, size(B, 1), 0)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test size(sol.u) == size(cache.b)
+
+        singular = solve(LinearProblem(spzeros(size(A)...), B), alg; verbose = false)
+        @test !SciMLBase.successful_retcode(singular)
+    end
 
     @testset "Cache reuse with matrix update" begin
         cache = SciMLBase.init(prob1, ParUFactorization(); cache_kwargs...)

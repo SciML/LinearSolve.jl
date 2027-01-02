@@ -105,9 +105,9 @@ mutable struct ParUCache
     nnz::Int
     # Status of the most recent numeric factorization (mirrors PARU_* constants).
     # Checked before attempting to solve so that a null `num` pointer is never
-    # passed to ParU_C_Solve_Axb after a failed factorization.
+    # passed to ParU after a failed factorization.
     last_factorize_info::Int32
-    # Reusable input/output buffers for ParU_C_Solve_Axb so warm solve! allocates nothing.
+    # Reusable column-major input/output buffers.
     b_vec::Vector{Float64}
     x_vec::Vector{Float64}
 
@@ -304,6 +304,15 @@ function SciMLBase.solve!(
         )
     end
 
+    b = cache.b
+    if b isa AbstractMatrix
+        rows = size(b, 1)
+        expected_rows = size(A, 1)
+        rows == expected_rows || throw(
+            DimensionMismatch(lazy"ParU matrix RHS has $rows rows, expected $expected_rows")
+        )
+    end
+
     ctrl = paru_cache.control
 
     if cache.isfresh
@@ -382,23 +391,35 @@ function SciMLBase.solve!(
         )
     end
 
-    # ParU_C_Solve_Axb(Sym, Num, b, x, Control) — separate reusable input/output buffers
+    nrhs = b isa AbstractMatrix ? Int64(size(b, 2)) : Int64(1)
     b_vec = paru_cache.b_vec
     x_vec = paru_cache.x_vec
-    nb = length(cache.b)
+    nb = length(b)
     if length(b_vec) != nb
         resize!(b_vec, nb)
         resize!(x_vec, nb)
     end
-    copyto!(b_vec, cache.b)
+    copyto!(b_vec, b)
     sym = paru_cache.sym
     num = paru_cache.num
-    info = _with_uncounted_suitesparse_allocator() do
-        ccall(
-            (:ParU_C_Solve_Axb, libparu), Int32,
-            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
-            sym, num, b_vec, x_vec, ctrl
-        )
+    info = if nrhs == 0
+        PARU_SUCCESS
+    elseif b isa AbstractMatrix
+        _with_uncounted_suitesparse_allocator() do
+            return ccall(
+                (:ParU_C_Solve_AXB, libparu), Int32,
+                (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
+                sym, num, nrhs, b_vec, x_vec, ctrl
+            )
+        end
+    else
+        _with_uncounted_suitesparse_allocator() do
+            return ccall(
+                (:ParU_C_Solve_Axb, libparu), Int32,
+                (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Ptr{Cvoid}),
+                sym, num, b_vec, x_vec, ctrl
+            )
+        end
     end
     if info != PARU_SUCCESS
         @SciMLMessage("ParU solve failed (code $info)", cache.verbose, :solver_failure)
@@ -407,9 +428,19 @@ function SciMLBase.solve!(
         )
     end
 
-    copyto!(cache.u, x_vec)
+    u = cache.u
+    if u isa AbstractMatrix && b isa AbstractMatrix
+        dims = size(b)
+        if size(u) != dims
+            dest = similar(u, dims)
+            dest isa typeof(u) || throw(DimensionMismatch("cannot resize the solution buffer"))
+            cache.u = dest
+            u = dest
+        end
+    end
+    copyto!(u, x_vec)
     return SciMLBase.build_linear_solution(
-        alg, cache.u, nothing, nothing; retcode = ReturnCode.Success
+        alg, u, nothing, nothing; retcode = ReturnCode.Success
     )
 end
 

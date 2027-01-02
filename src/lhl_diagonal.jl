@@ -11,8 +11,11 @@ struct LHLSchur{T, M}
     d::Vector{Int}
     a::Vector{Int}
     aa::Union{Diagonal{T, Vector{T}}, LU{T, Matrix{T}, Vector{BlasInt}}}
+    row::Vector{T}
+    col::Vector{T}
     da::M
     ad::M
+    weight::Vector{T}
     rhs_d::Vector{T}
     rhs_a::Vector{T}
 end
@@ -29,6 +32,7 @@ mutable struct LHLDiagonalCache{WS, J, T, M, D, G}
     scale::Vector{T}
     μ::T
     assembled::Bool
+    rejected::Bool
     residual::Vector{T}
     solution::Vector{T}
     product::Union{Nothing, LHLProduct{T}}
@@ -79,15 +83,48 @@ function _lhl_diagonal_cache(original, A, u, alg)
     T = promote_type(eltype(original), eltype(A), eltype(u), eltype(m), typeof(A.gamma))
     J = _lhl_matrix(original, T)
     S, plan, scale, μ, assembled = _lhl_plan(J, m, A.gamma)
+    rejected = assembled && !_lhl_cancellation(J, m, A.gamma)
     ws = _lhl_reduction(S, alg)
     _lhl_load_shift!(ws, -(μ / A.gamma), one(T))
     c = LHLDiagonalCache{typeof(ws), typeof(original), T, typeof(J), typeof(m), typeof(A.gamma)}(
-        ws, original, m, A.gamma, S, plan, scale, μ, assembled,
+        ws, original, m, A.gamma, S, plan, scale, μ, assembled, rejected,
         zeros(T, length(m)), eltype(u) === T ? T[] : zeros(T, length(m)), nothing
     )
     _lhl_refresh_product!(c, A, alg, true)
     _lhl_claim!(A)
     return c
+end
+
+# Algebraic rows and columns scale freely; differential variables use a similarity.
+_lhl_pow2(x) = exp2(round(log2(x)))
+_lhl_usable(x) = isfinite(x) && x > 0
+_lhl_scale_factor(x) = _lhl_usable(x) ? inv(_lhl_pow2(sqrt(x))) : one(x)
+_lhl_similarity_factor(rowmax, colmax) =
+    _lhl_usable(rowmax) && _lhl_usable(colmax) ? _lhl_pow2(sqrt(sqrt(rowmax / colmax))) : one(rowmax)
+
+function _lhl_scaled_block(A, row, col)
+    # Diagonal scaling visits only the stored entries of a sparse block.
+    B = copy(A)
+    LinearAlgebra.lmul!(Diagonal(row), B)
+    return LinearAlgebra.rmul!(B, Diagonal(col))
+end
+
+function _lhl_algebraic_scales(aa, da, ad)
+    R = real(eltype(aa))
+    row, col = ones(R, size(aa, 1)), ones(R, size(aa, 2))
+    dcol = ones(R, size(da, 1))
+    for _ in 1:4
+        saa = _lhl_scaled_block(aa, row, col)
+        sad = _lhl_scaled_block(ad, row, dcol)
+        sda = _lhl_scaled_block(da, inv.(dcol), col)
+        rowmax = max.(vec(maximum(abs, saa; dims = 2)), vec(maximum(abs, sad; dims = 2)))
+        colmax = max.(vec(maximum(abs, saa; dims = 1)), vec(maximum(abs, sda; dims = 1)))
+        drowmax, dcolmax = vec(maximum(abs, sda; dims = 2)), vec(maximum(abs, sad; dims = 1))
+        row .*= _lhl_scale_factor.(rowmax)
+        col .*= _lhl_scale_factor.(colmax)
+        dcol .*= _lhl_similarity_factor.(drowmax, dcolmax)
+    end
+    return row, col, dcol
 end
 
 # Eliminate Jaa once per Jacobian: xa = Jaa \ rhs_a - (Jaa \ Jad) * xd.
@@ -99,24 +136,35 @@ function _lhl_schur(J, mass)
     aa = J[a, a]
     da = J[d, a]
     ad = J[a, d]
+    row, col, dcol = _lhl_algebraic_scales(aa, da, ad)
     # Tiny algebraic pivots relative to either coupling cause cancellation
     # when recovering xa, even if the full shifted matrix is well-conditioned.
-    tol = sqrt(eps(real(T))) * max(maximum(abs, aa), maximum(abs, da), maximum(abs, ad))
+    # Compare them in scaled variables, because the units of J are arbitrary.
+    saa = _lhl_scaled_block(aa, row, col)
+    largest = max(
+        maximum(abs, saa),
+        maximum(abs, _lhl_scaled_block(ad, row, dcol)),
+        maximum(abs, _lhl_scaled_block(da, inv.(dcol), col))
+    )
+    tol = sqrt(eps(real(T))) * largest
     if LinearAlgebra.isdiag(aa)
-        F = Diagonal(Vector(LinearAlgebra.diag(aa)))
+        F = Diagonal(Vector(LinearAlgebra.diag(saa)))
         minimum(abs, F.diag) > tol || return nothing
+        LinearAlgebra.lmul!(Diagonal(row), ad)
         ldiv!(F, ad)
+        LinearAlgebra.lmul!(Diagonal(col), ad)
     else
-        F = lu!(Matrix(aa); check = false)
+        F = lu!(Matrix(saa); check = false)
         issuccess(F) || return nothing
         # Even unit pivots can hide exponential inverse growth. Check once
         # per reduction and retain the factors for all solves.
         LinearAlgebra.opnorm(inv(F), Inf) * tol < 1 || return nothing
-        ad = convert(typeof(ad), F \ Matrix(ad))
+        ad = convert(typeof(ad), col .* (F \ (row .* Matrix(ad))))
     end
     S = _lhl_sparse_sub(J[d, d], da * ad)
+    weight = map(x -> _lhl_usable(x) ? inv(x) : one(x), vec(maximum(abs, J; dims = 2)))
     plan = LHLSchur{T, typeof(da)}(
-        d, a, F, da, ad, zeros(T, length(d)), zeros(T, length(a))
+        d, a, F, row, col, da, ad, weight, zeros(T, length(d)), zeros(T, length(a))
     )
     return S, plan
 end
@@ -149,7 +197,7 @@ function _lhl_same_pattern(S, old)
     return issparsematrixcsc(S) ? _same_structure(S, old) : size(S) == size(old)
 end
 
-function _lhl_plan(J, m, γ, old = nothing)
+function _lhl_plan(J, m, γ, old = nothing; eliminate = true)
     length(m) == size(J, 1) || throw(DimensionMismatch("mass and Jacobian sizes differ"))
     T = eltype(J)
     # Even a constant shift can make J*x and M*x/γ cancel to a spurious
@@ -173,7 +221,8 @@ function _lhl_plan(J, m, γ, old = nothing)
     d = filter(!iszero, convert.(T, m))
     lo, hi = extrema(abs, d)
     if lo > sqrt(eps(real(T))) * hi
-        result = length(d) == length(m) ? (copy(J), nothing) : _lhl_schur(J, m)
+        result = length(d) == length(m) ? (copy(J), nothing) :
+            eliminate ? _lhl_schur(J, m) : nothing
         if result !== nothing
             S, plan = result
             # Bound every row multiplier by one, including on subsequent RHSs.
@@ -206,7 +255,8 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
     fresh || changed || c.gamma != γ || return c.ws
     T = eltype(c.residual)
     rebuild = fresh || c.assembled || (changed && (!isempty(c.scale) || length(m) != length(c.mass) || !_lhl_scalar(m)))
-    rebuild = rebuild || _lhl_cancellation(original, m, γ, T)
+    cancellation = _lhl_cancellation(original, m, γ, T)
+    rebuild = rebuild || cancellation
     # A failed reduction or shift must force fresh analysis on the next solve.
     invalid = c.jac === nothing
     c.jac = nothing
@@ -215,14 +265,18 @@ function _lhl_sync!(c::LHLDiagonalCache, A, alg, isfresh)
                 issparsematrixcsc(original) && _lhl_scalar(m) &&
                 eltype(original) === T && length(m) == size(c.effective, 1) &&
                 _lhl_same_pattern(make_SparseMatrixCSC(original), c.effective) &&
-                !_lhl_cancellation(original, m, γ, T)
+                !cancellation
             copyto!(nonzeros(c.effective), nonzeros(make_SparseMatrixCSC(original)))
             _lhl_do_reduce!(c.ws, c.effective, alg)
             c.μ = isempty(m) ? zero(T) : T(first(m))
             _lhl_refresh_product!(c, A, alg, false)
         else
             J = _lhl_matrix(original, T)
-            S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective)
+            # Only a new Jacobian or mass matrix can lift a rejection.
+            eliminate = fresh || changed || invalid || !c.rejected
+            S, plan, scale, μ, assembled = _lhl_plan(J, m, γ, c.effective; eliminate)
+            # Shift-independent failures stay rejected; cancellation can lift with the next γ.
+            c.rejected = !assembled ? false : cancellation ? c.rejected : true
             new_pattern = !_lhl_same_pattern(S, c.effective)
             if invalid || new_pattern
                 c.ws = _lhl_reduction(S, alg)
@@ -251,7 +305,9 @@ function _lhl_diagonal_ldiv!(x, c)
         return lhl_ldiv!(x, c.ws)
     end
     copyto!(s.rhs_a, view(x, s.a))
+    s.rhs_a .*= s.row
     ldiv!(s.aa, s.rhs_a)
+    s.rhs_a .*= s.col
     copyto!(s.rhs_d, view(x, s.d))
     mul!(s.rhs_d, s.da, s.rhs_a, -1, 1)
     s.rhs_d .*= c.scale
@@ -312,12 +368,22 @@ function _lhl_retry!(x, c, b, alg)
     copyto!(x, s.u)
     mul!(c.residual, K, x)
     c.residual .-= b
-    return _lhl_accurate(c.residual, b) ? ReturnCode.Success : ReturnCode.Failure
+    return _lhl_accurate(c, c.residual, b) ? ReturnCode.Success : ReturnCode.Failure
 end
 
-function _lhl_accurate(r, b)
-    err = LinearAlgebra.norm(r, Inf)
-    return isfinite(err) && err <= sqrt(eps(real(eltype(r)))) * LinearAlgebra.norm(b, Inf)
+function _lhl_accurate(c, r, b)
+    R = real(eltype(r))
+    if c.schur === nothing
+        err, size = LinearAlgebra.norm(r, Inf), LinearAlgebra.norm(b, Inf)
+    else
+        w = c.schur.weight
+        err = size = zero(R)
+        @inbounds for i in eachindex(w, r, b)
+            err = max(err, abs(w[i] * r[i]))
+            size = max(size, abs(w[i] * b[i]))
+        end
+    end
+    return isfinite(err) && err <= sqrt(eps(R)) * size
 end
 
 function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
@@ -332,16 +398,16 @@ function _lhl_solve!(y::AbstractVector, c::LHLDiagonalCache, A, b, alg)
         x .+= r
     end
     # Roundoff in the Schur complement can hide an exactly singular shift.
-    accurate = isempty(c.scale) || _lhl_accurate(_lhl_residual!(r, c, A, x, b), b)
+    accurate = isempty(c.scale) || _lhl_accurate(c, _lhl_residual!(r, c, A, x, b), b)
     # A callback may round either J*x or inv(gamma). Check its correction
     # against the matrix, including for constant diagonals. A failed
     # callback check alone is not evidence that the reduction is unsafe.
     if !c.assembled && !isnothing(A.jacvec) && (steps > 0 || !accurate)
-        accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
+        accurate = _lhl_accurate(c, _lhl_matrix_residual!(r, c, A, x, b), b)
         if !accurate && steps > 0
             _lhl_diagonal_ldiv!(r, c)
             x .+= r
-            accurate = _lhl_accurate(_lhl_matrix_residual!(r, c, A, x, b), b)
+            accurate = _lhl_accurate(c, _lhl_matrix_residual!(r, c, A, x, b), b)
         end
     end
     if !accurate

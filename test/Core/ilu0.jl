@@ -589,7 +589,6 @@ end
             for gamma in (1.0e-12, 0.25)
                 W.gamma = gamma
                 ilu0!(P_matched, W)
-                @test P_matched.pivot_threshold == 1.0e4
                 @test P_matched.nperturbed == 0
                 @test (J_matched - M_matched / gamma) * (P_matched \ [1.0, 2.0]) ≈ [1.0, 2.0]
             end

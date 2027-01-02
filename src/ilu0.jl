@@ -39,13 +39,13 @@ struct ILU0MatchState{Tv, Ti <: Integer}
     perm_cycle_pos::Vector{Int}
     rowscale::Vector{Tv}
     colscale::Vector{Tv}
-    scaled_pivot_threshold::Tv
     src_map::Vector{Int}
     B::SparseMatrixCSC{Tv, Ti}
     base::SparseMatrixCSC{Tv, Ti}
     base_map::Vector{Int}
     base_diag::Vector{Int}
     use_base::Bool
+    unscaled_pivot_threshold::Tv
 end
 
 """
@@ -145,7 +145,7 @@ end
 function _empty_ilu0_match(::Type{Tv}, ::Type{Ti}) where {Tv, Ti <: Integer}
     empty = _empty_csc(Tv, Ti)
     return ILU0MatchState{Tv, Ti}(
-        false, Int[], Int[1], Int[], Tv[], Tv[], zero(Tv), Int[], empty, empty, Int[], Int[], false
+        false, Int[], Int[1], Int[], Tv[], Tv[], Int[], empty, empty, Int[], Int[], false, zero(Tv)
     )
 end
 
@@ -390,7 +390,7 @@ end
 #   Val(:diagonal) -> WOperator with Diagonal mass matrix; shift = (-1/γ, M.diag)
 function _ilu0_factor_core!(
         P::ILU0Preconditioner{Tv}, A::SparseMatrixCSC,
-        shift_mode::Val, shift, check::Bool, pivot_threshold::Tv = P.pivot_threshold
+        shift_mode::Val, shift, check::Bool
     ) where {Tv}
     if !P.has_full_diag
         P.valid = false
@@ -423,6 +423,7 @@ function _ilu0_factor_core!(
     fail_nonfinite = false
     npert = 0
     pivot_eps = P.pivot_eps
+    pivot_threshold = P.pivot_threshold
     if P.use_schedule
         upd_diag_l = P.upd_diag_l
         if !P.has_offdiag && P.diag_full && sorted
@@ -1083,7 +1084,7 @@ end
 function _ilu0_build_match_state(
         S::SparseMatrixCSC, ::Type{Tv}, ::Type{Ti},
         base::SparseMatrixCSC{Tv, Ti}, base_map::Vector{Int}, base_diag::Vector{Int}, use_base::Bool,
-        pivot_eps::Real
+        unscaled_pivot_threshold::Tv
     ) where {Tv, Ti <: Integer}
     n = size(S, 1)
     ms = SupernodalLU.mc64_matching(S)
@@ -1096,12 +1097,11 @@ function _ilu0_build_match_state(
     end
     invrowperm = invperm(ms.rowperm)
     B = _ilu0_permuted_scaled_csc(S, invrowperm, rowscale, colscale, Ti)
-    scaled_threshold = _ilu0_pivot_threshold(convert(Tv, pivot_eps), nonzeros(B))
     src_map = _ilu0_position_map(S, B, invrowperm, n)
     perm_cycle_ptr, perm_cycle_pos = _ilu0_permutation_cycles(ms.rowperm)
     return ILU0MatchState{Tv, Ti}(
-        true, ms.rowperm, perm_cycle_ptr, perm_cycle_pos, rowscale, colscale, scaled_threshold, src_map, B,
-        base, base_map, base_diag, use_base
+        true, ms.rowperm, perm_cycle_ptr, perm_cycle_pos, rowscale, colscale, src_map, B,
+        base, base_map, base_diag, use_base, unscaled_pivot_threshold
     )
 end
 
@@ -1137,19 +1137,18 @@ end
 
 function _ilu0_build_matched_preconditioner(
         source::SparseMatrixCSC, ::Type{Tv}, ::Type{Ti}, shift_mode::Val, shift,
-        pivot_eps::Real, pivot_threshold::Tv, matching_fallback::Bool
+        pivot_eps::Real, unscaled_pivot_threshold::Tv, matching_fallback::Bool
     ) where {Tv, Ti <: Integer}
     base, base_map, base_diag, use_base = _ilu0_effective_base(source, Tv, Ti, shift_mode, shift)
     S = use_base ? base : source
-    state = _ilu0_build_match_state(S, Tv, Ti, base, base_map, base_diag, use_base, pivot_eps)
+    state = _ilu0_build_match_state(S, Tv, Ti, base, base_map, base_diag, use_base, unscaled_pivot_threshold)
     state === nothing && return nothing
     Q = _ilu0_build_and_factor(
         state.B, Tv, Ti, Val(:none), nothing, false, false;
-        pivot_eps, pivot_threshold = state.scaled_pivot_threshold, matching_fallback
+        pivot_eps, matching_fallback
     )
     Q.src_colptr = Vector{Ti}(source.colptr)
     Q.src_rowval = Vector{Ti}(rowvals(source))
-    Q.pivot_threshold = pivot_threshold
     Q.match = state
     return Q
 end
@@ -1246,8 +1245,10 @@ function _ilu0_rebuild_matching_fallback!(
         shift_mode::Val, shift, check::Bool
     ) where {Tv, Ti <: Integer}
     P.matching_fallback || return P
+    unscaled_pivot_threshold = P.match.active ? P.match.unscaled_pivot_threshold : P.pivot_threshold
     Q = _ilu0_build_matched_preconditioner(
-        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), P.pivot_threshold, P.matching_fallback
+        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), unscaled_pivot_threshold,
+        P.matching_fallback
     )
     if Q === nothing || !issuccess(Q)
         return _ilu0_matching_failure(P, source, shift_mode, shift, check)
@@ -1278,7 +1279,8 @@ function _ilu0_rebuild_scalar_if_valid!(
         P::ILU0Preconditioner{Tv, Ti}, source::SparseMatrixCSC, shift_mode::Val, shift
     ) where {Tv, Ti <: Integer}
     Q = _ilu0_build_scalar_preconditioner(
-        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), P.pivot_threshold, P.matching_fallback
+        source, Tv, Ti, shift_mode, shift, abs(P.pivot_eps), P.match.unscaled_pivot_threshold,
+        P.matching_fallback
     )
     issuccess(Q) || return P
     return _ilu0_copy_preconditioner!(P, Q)
@@ -1295,9 +1297,7 @@ function _ilu0_factor_hot!(
     if P.match.active
         representable = _ilu0_refresh_matched_values!(P, source, shift_mode, shift)
         if representable
-            _ilu0_factor_core!(
-                P, P.match.B, Val(:none), nothing, check_scalar, P.match.scaled_pivot_threshold
-            )
+            _ilu0_factor_core!(P, P.match.B, Val(:none), nothing, check_scalar)
         else
             P.valid = false
         end

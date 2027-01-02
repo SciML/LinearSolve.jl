@@ -249,6 +249,21 @@ function LinearSolve.init_cacheval(
 end
 
 @static if Base.USE_GPL_LIBS
+    @static if VERSION >= v"1.14.0-DEV.0"
+        function LinearSolve.init_cacheval(
+                alg::LUFactorization,
+                A::Union{Symmetric{T, SparseMatrixCSC{T, Ti}}, Hermitian{T, SparseMatrixCSC{T, Ti}}},
+                b, u, Pl, Pr, maxiters::Int, abstol, reltol,
+                verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+            ) where {T <: BLASELTYPES, Ti <: Union{Int32, Int64}}
+            # Julia's sparse wrapper LU promotes single precision to UMFPACK's types.
+            Tv = T <: Real ? Float64 : ComplexF64
+            Tv === Float64 && Ti === Int64 && return PREALLOCATED_UMFPACK
+            return SparseArrays.UMFPACK.UmfpackLU(
+                SparseMatrixCSC{Tv, Ti}(0, 0, Ti[1], Ti[], Tv[])
+            )
+        end
+    end
     function LinearSolve.init_cacheval(
             alg::LUFactorization, A::AbstractSparseArray{Float64, Int64}, b, u,
             Pl, Pr,
@@ -1244,6 +1259,13 @@ function LinearSolve._custom_adjoint_factorization_solve(
     return adjoint(factorization) \ b
 end
 
+function LinearSolve._basic_qr_active_cols(
+        ::SparseColumnPivotedQRFactorization,
+        F::SCPQR.SparseColumnPivotedQRFactorization
+    )
+    return F.q_eff[1:LinearAlgebra.rank(F)]
+end
+
 # SparseColumnPivotedQR's ldiv! only accepts vector right-hand sides; batched
 # (matrix) right-hand sides solve column-by-column against the one factorization.
 function LinearSolve._ldiv!(
@@ -1294,17 +1316,69 @@ end
     function LinearSolve.init_cacheval(
             alg::CHOLMODFactorization,
             A::Union{
-                SparseMatrixCSC{T, Int}, Symmetric{T, SparseMatrixCSC{T, Int}},
-                Hermitian{T, SparseMatrixCSC{T, Int}},
+                SparseMatrixCSC{T, Ti}, Symmetric{T, SparseMatrixCSC{T, Ti}},
+                Hermitian{T, SparseMatrixCSC{T, Ti}},
             }, b, u,
             Pl, Pr,
             maxiters::Int, abstol, reltol,
             verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
         ) where {
-            T <:
-            BLASELTYPES,
+            T <: BLASELTYPES, Ti <: Union{Int32, Int},
         }
-        cholesky(sparse(reshape([one(T)], 1, 1)))
+        cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    # A serialized CHOLMOD factor has a null pointer and throws when displayed, so these
+    # are built on first use and `__init__` discards any built during precompilation.
+    const PREALLOCATED_CHOLMOD_SLOT_F64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}}(nothing)
+    const PREALLOCATED_CHOLMOD_SLOT_C64 =
+        Ref{Union{Nothing, SparseArrays.CHOLMOD.Factor{ComplexF64, Int}}}(nothing)
+
+    function _cholmod_placeholder(slot, ::Type{T}) where {T}
+        F = slot[]
+        F === nothing || return F
+        return slot[] = cholesky(sparse(reshape([one(T)], 1, 1)))
+    end
+
+    const PREALLOCATED_SPQR_F64 = qr(sparse(reshape([1.0], 1, 1)))
+    const PREALLOCATED_SPQR_C64 = qr(sparse(reshape([1.0 + 0im], 1, 1)))
+
+    for (T, cholmod, spqr) in (
+            (:Float64, :PREALLOCATED_CHOLMOD_SLOT_F64, :PREALLOCATED_SPQR_F64),
+            (:ComplexF64, :PREALLOCATED_CHOLMOD_SLOT_C64, :PREALLOCATED_SPQR_C64),
+        )
+        @eval begin
+            function LinearSolve.init_cacheval(
+                    alg::CholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::NormalCholeskyFactorization,
+                    A::Union{
+                        SparseMatrixCSC{$T, Int}, Symmetric{$T, SparseMatrixCSC{$T, Int}},
+                    }, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return _cholmod_placeholder($cholmod, $T)
+            end
+
+            function LinearSolve.init_cacheval(
+                    alg::QRFactorization, A::SparseMatrixCSC{$T, Int}, b, u, Pl, Pr,
+                    maxiters::Int, abstol, reltol,
+                    verbose::Union{LinearVerbosity, Bool}, assumptions::OperatorAssumptions
+                )
+                return $spqr
+            end
+        end
     end
 end # @static if Base.USE_GPL_LIBS
 
@@ -1476,7 +1550,30 @@ end
         λ[F.prow, :] = v
         return λ
     end
+
+    _is_basic_qr(::SparseArrays.SPQR.QRSparse) = true
+    _cached_factorization_adjoint_solve(F::SparseArrays.SPQR.QRSparse, b) =
+        _spqr_adjoint_solve(F, b)
+    function _basic_qr_active_cols(::QRFactorization, F::SparseArrays.SPQR.QRSparse)
+        rnk = LinearAlgebra.rank(F)
+        return isempty(F.pcol) ? collect(1:rnk) : F.pcol[1:rnk]
+    end
 end # @static if Base.USE_GPL_LIBS
+
+function LinearSolve._outer_add!(
+        dA::SparseArrays.SparseMatrixCSC, u::AbstractVector, v::AbstractVector
+    )
+    rows = SparseArrays.rowvals(dA)
+    vals = SparseArrays.nonzeros(dA)
+    colptr = SparseArrays.getcolptr(dA)
+    @inbounds for col in 1:size(dA, 2)
+        vc = conj(v[col])
+        for idx in colptr[col]:(colptr[col + 1] - 1)
+            vals[idx] += u[rows[idx]] * vc
+        end
+    end
+    return dA
+end
 
 function LinearSolve.pattern_changed(
         fact::Nothing,
@@ -1516,6 +1613,10 @@ const _ILU0_GMRES_HIGH_FILL_MIN_SIZE = 1_024
 const _ILU0_GMRES_LARGE_MIN_SIZE = 15_000
 const _ILU0_GMRES_HIGH_FILL_BW_RATIO = 1.0
 const _ILU0_GMRES_LARGE_BW_RATIO = 0.4
+# Moderate-bandwidth 2D stencils need a meaningful diagonal-dominance margin before
+# ILU(0)-GMRES beats SupernodalLU on both first solve and same-pattern refactorization
+# (weakly shifted 2D FD with ratio ~1.0025 takes >100 iterations vs ~40 at >=1.02).
+const _ILU0_GMRES_LARGE_DD_FACTOR = 1.02
 const _ILU0_GMRES_MIN_AVG_DEG = 3.5
 const _ILU0_GMRES_MAX_DENSITY = 0.02
 
@@ -1563,7 +1664,7 @@ function _use_sparse_ilu0_gmres(
             end
         end
         has_diag || return false
-        if diag_abs > oftype(diag_abs, 1.001) * off_abs
+        if diag_abs > oftype(diag_abs, _ILU0_GMRES_LARGE_DD_FACTOR) * off_abs
             dd_cols += 1
         end
     end
@@ -1660,6 +1761,34 @@ function LinearSolve.init_cacheval(
         assumptions::OperatorAssumptions
     )
     return nothing
+end
+
+# CHOLMOD needs a `SparseMatrixCSC`, so a wrapped one is factorized as the matrix it
+# stands for, and the slot is typed from a 1x1 of that type without factorizing `A`
+@static if Base.USE_GPL_LIBS
+    function LinearSolve.init_cacheval(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{T, <:AbstractSparseMatrixCSC},
+                Transpose{T, <:AbstractSparseMatrixCSC},
+            }, b, u, Pl, Pr,
+            maxiters::Int, abstol, reltol, verbose::Union{LinearVerbosity, Bool},
+            assumptions::OperatorAssumptions
+        ) where {T <: BLASELTYPES}
+        Ti = eltype(rowvals(parent(A)))
+        return cholesky(sparse(Ti[1], Ti[1], [one(T)], 1, 1))
+    end
+
+    function LinearSolve.do_factorization(
+            alg::CholeskyFactorization,
+            A::Union{
+                Adjoint{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+                Transpose{<:BLASELTYPES, <:AbstractSparseMatrixCSC},
+            }, b, u
+        )
+        Ti = eltype(rowvals(parent(A)))
+        return LinearSolve.do_factorization(alg, SparseMatrixCSC{eltype(A), Ti}(A), b, u)
+    end
 end
 
 LinearSolve.PrecompileTools.@compile_workload begin

@@ -311,6 +311,8 @@ mutable struct LinearCache{TA, Tb, Tu, Tp, Talg, Tc, Tl, Tr, Ttol, Tlv <: Linear
     generic_factorization_work::Union{Nothing, TA}
 end
 
+@inline _cache_A_updated!(cache, A) = nothing
+
 # `@inline` is load-bearing: `name` must constant-propagate into the body so the
 # branch chain and `fieldtype` fold away. Without it, the warm refactorization
 # loop's `cache.isfresh = false`-style assignments inside `solve!` degrade to
@@ -334,6 +336,7 @@ end
         x isa FT || (x = convert(FT, x))
     end
     if name === :A
+        _cache_A_updated!(cache, x)
         setfield!(cache, :isfresh, true)
         setfield!(cache, :precsisfresh, true)
         setfield!(cache, :generic_factorization_invalid, false)

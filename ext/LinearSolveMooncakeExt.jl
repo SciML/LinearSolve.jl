@@ -11,9 +11,6 @@ using SciMLBase: SciMLBase
 @from_chainrules MinimalCtx Tuple{
     typeof(SciMLBase.solve), LinearProblem, SciMLLinearSolveAlgorithm,
 } true ReverseMode
-@from_chainrules MinimalCtx Tuple{
-    Type{<:LinearProblem}, AbstractMatrix, AbstractVector, SciMLBase.NullParameters,
-} true ReverseMode
 
 function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearProblem)
     f.data.A .+= t.A
@@ -30,9 +27,90 @@ function Mooncake.increment_and_get_rdata!(f, r::NoRData, t::LinearCache)
     return NoRData()
 end
 
-# rrules for LinearCache
-@from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, SciMLLinearSolveAlgorithm} true ReverseMode
-@from_chainrules MinimalCtx Tuple{typeof(init), LinearProblem, Nothing} true ReverseMode
+# `init` keeps `prob.A` / `prob.b` when the corresponding alias flag is true.
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(init), LinearProblem, Union{SciMLLinearSolveAlgorithm, Nothing},
+}
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(Core.kwcall), NamedTuple, typeof(init), LinearProblem,
+    Union{SciMLLinearSolveAlgorithm, Nothing},
+}
+
+function _init_rrule!!(_prob, _alg, args, kwargs)
+    prob = primal(_prob)
+    cache = init(prob, primal(_alg), map(primal, args)...; kwargs...)
+    y = zero_fcodual(cache)
+    A_alias = cache.A === prob.A
+    b_alias = cache.b === prob.b
+    fields = merge(
+        y.dx.fields, (;
+            A = A_alias ? _prob.dx.data.A : y.dx.fields.A,
+            b = b_alias ? _prob.dx.data.b : y.dx.fields.b,
+        )
+    )
+    function init_adjoint(::NoRData)
+        if !A_alias
+            _prob.dx.data.A .+= fields.A
+        end
+        if !b_alias
+            _prob.dx.data.b .+= fields.b
+        end
+        return ntuple(_ -> NoRData(), 3 + length(args))
+    end
+    return CoDual(cache, typeof(y.dx)(fields)), init_adjoint
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(init)}, _prob::CoDual{<:LinearProblem},
+        _alg::CoDual{<:Union{SciMLLinearSolveAlgorithm, Nothing}}, args::Vararg{Any, N}
+    ) where {N}
+    return _init_rrule!!(_prob, _alg, args, (;))
+end
+
+function Mooncake.rrule!!(
+        ::CoDual{typeof(Core.kwcall)}, _kwargs::CoDual{<:NamedTuple},
+        ::CoDual{typeof(init)}, _prob::CoDual{<:LinearProblem},
+        _alg::CoDual{<:Union{SciMLLinearSolveAlgorithm, Nothing}}, args::Vararg{Any, N}
+    ) where {N}
+    kwargs = primal(_kwargs)
+    y, pb = _init_rrule!!(_prob, _alg, args, kwargs)
+    function init_kw_adjoint(y_rdata)
+        rd = pb(y_rdata)
+        return (NoRData(), rdata(Mooncake.zero_tangent(kwargs)), rd...)
+    end
+    return y, init_kw_adjoint
+end
+
+# Pre-factorization `A` snapshots for caches whose `solve!` overwrites `cache.A` in-place.
+const _SAVED_A_LOCK = ReentrantLock()
+const _SAVED_A = WeakKeyDict{LinearCache, Any}()
+
+_preserves_matrix(::LinearSolve.AbstractKrylovSubspaceMethod) = true
+function _preserves_matrix(alg::LinearSolve.DefaultLinearSolver)
+    return alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_GMRES ||
+        alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_CRAIGMR ||
+        alg.alg === LinearSolve.DefaultAlgorithmChoice.KrylovJL_LSMR
+end
+_preserves_matrix(alg) = false
+
+function LinearSolve._cache_A_updated!(cache::LinearCache, A)
+    lock(_SAVED_A_LOCK) do
+        if haskey(_SAVED_A, cache) && !_preserves_matrix(cache.alg)
+            _SAVED_A[cache] = convert(typeof(cache.A), copy(A))
+        end
+    end
+    return nothing
+end
+@is_primitive MinimalCtx ReverseMode Tuple{
+    typeof(LinearSolve._cache_A_updated!), LinearCache, Any,
+}
+function Mooncake.rrule!!(
+        ::CoDual{typeof(LinearSolve._cache_A_updated!)},
+        _cache::CoDual{<:LinearCache}, _A::CoDual
+    )
+    LinearSolve._cache_A_updated!(primal(_cache), primal(_A))
+    return zero_fcodual(nothing), _ -> (NoRData(), NoRData(), NoRData())
+end
 
 # rrules for solve!
 @is_primitive MinimalCtx Tuple{typeof(SciMLBase.solve!), LinearCache, SciMLLinearSolveAlgorithm, Vararg}
@@ -57,7 +135,16 @@ function Mooncake.rrule!!(
     alg = primal(_alg)
 
     (; A, b, sensealg) = cache
-    A_orig = copy(A)
+    was_fresh = cache.isfresh
+    preserves_A = _preserves_matrix(alg)
+    A_saved = if preserves_A || was_fresh
+        convert(typeof(A), copy(A))
+    else
+        saved = lock(_SAVED_A_LOCK) do
+            get(_SAVED_A, cache, nothing)
+        end
+        convert(typeof(A), copy(saved === nothing ? A : saved))
+    end
     b_orig = copy(b)
 
     @assert sensealg isa LinearSolveAdjoint "Currently only `LinearSolveAdjoint` is supported for adjoint sensitivity analysis."
@@ -71,14 +158,19 @@ function Mooncake.rrule!!(
                 can_reuse_factorization || alg isa LinearSolve.AbstractKrylovSubspaceMethod ||
                     alg isa LinearSolve.DefaultLinearSolver
             )
-            A_ = alg isa LinearSolve.AbstractFactorization ? deepcopy(A) :
-                alias_A ? deepcopy(A) : A
+            A_ = alg isa LinearSolve.AbstractFactorization ? deepcopy(A_saved) :
+                alias_A ? deepcopy(A_saved) : A_saved
         end
     else
-        A_ = deepcopy(A)
+        A_ = deepcopy(A_saved)
     end
 
     sol = zero_fcodual(solve!(cache))
+    if was_fresh && !cache.isfresh && !preserves_A
+        lock(_SAVED_A_LOCK) do
+            _SAVED_A[cache] = convert(typeof(A_saved), copy(A_saved))
+        end
+    end
     # The route this solve took: a later solve on the same matrix can fall back to QR
     # after this one used LU, and the pullback must still use this solve's LU.
     fell_back = cache.cacheval isa LinearSolve.DefaultLinearSolverInit &&
@@ -91,8 +183,6 @@ function Mooncake.rrule!!(
     # Keep the forward solution for the pullback, so it need not re-factorise and
     # re-solve the system to recover it (`cache.u` may be overwritten by later solves).
     u_fwd = copy(sol.x.u)
-    setfield!(cache, :A, convert(typeof(cache.A), copy(A_orig)))
-    cache.b = copy(b_orig)
 
     function solve!_adjoint(::NoRData)
         ∂∅ = NoRData()
@@ -105,7 +195,7 @@ function Mooncake.rrule!!(
             return (∂∅, rdata(_cache.dx), ∂∅, ntuple(_ -> ∂∅, length(args))...)
         end
 
-        A_adj = A_ === nothing ? A_orig : A_
+        A_adj = A_ === nothing ? A_saved : A_
         λ = LinearSolve._adjoint_solve(
             cache, ∂u, A_adj; use_override = true, fell_back, A_fwd, fwd
         )
@@ -113,7 +203,7 @@ function Mooncake.rrule!!(
         tu = adjoint(u_fwd)
         ∂A = .-(λ .* tu)
         ∂A = LinearSolve._add_nonsquare_pullback!(
-            ∂A, cache, A_orig, b_orig, u_fwd, λ, ∂u;
+            ∂A, cache, A_saved, b_orig, u_fwd, λ, ∂u;
             A_adj, use_override = true, fell_back, A_fwd, fwd
         )
         ∂b = λ

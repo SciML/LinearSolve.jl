@@ -151,7 +151,7 @@ linearsolve_internal_accesses = (
     :_has_ldiv, :_init_cacheval,
     :_isidentity_struct, Symbol("_ldiv!"), :_original_A, :_qr_fallback_adjoint_eval, :_select_eigenpairs,
     Symbol("_solve_default!"), :_snapshot_forward_solver, :_sym_givens, :_used_sparse_qr_fallback,
-    :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
+    Symbol("_cache_A_updated!"), :cudss_loaded, :cudss_lu_instance, :default_alias_A, :default_num_eigenpairs,
     :default_tol,
     :defaultalg, :defaultalg_adjoint_eval, :do_factorization, :error_no_cudss_lu,
     :handle_sparsematrixcsc_lu, :init_cacheval, :init_sparse_reduction, :is_cusparse,
@@ -204,6 +204,9 @@ external_internal_accesses = (
     # Krylov / Mooncake / EnumX / PureKLU / MKL_jll / OpenBLAS_jll
     :ktypeof, Symbol("warm_start!"), Symbol("increment_and_get_rdata!"), Symbol("rrule!!"),
     :symbol_map, :KLU_OK, :KLU_SINGULAR, :is_available,
+    # Core.kwcall is the keyword-call primitive Mooncake rules dispatch on.
+    # Mooncake.zero_tangent builds the kwargs reverse for those rules.
+    :kwcall, :zero_tangent,
     # Reactant has no public callback or non-wrapper registration API; these hooks
     # preserve the solve as one operation and let it traverse LinearSolution.
     Symbol("@reactant_overlay"), :Ops, :_parent_type, :julia_callback,

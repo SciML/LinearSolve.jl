@@ -161,6 +161,18 @@ This is where the saving compounds. One factorization of `A` and one `k × k` fa
 serve the whole sequence. Assigning a new matrix to the cache marks it stale and rebuilds
 both.
 
+When the base matrix stays the same and only the update changes, [`update_lowrank!`](@ref)
+keeps the factorization of `A` and rebuilds `A⁻¹U` and the capacitance factorization:
+
+```@example lowrank
+u2 = rand(n)
+v2 = rand(n)
+LS.update_lowrank!(cache, u2, v2)
+assembled2 = Matrix(A) + u2 * v2'
+cache.b = b
+LA.norm(LS.solve!(cache).u - assembled2 \ b) / LA.norm(b)
+```
+
 ## Choosing the inner factorization
 
 The algorithm you pass factorizes `A`, not the sum, so pick it to suit `A`. With no
@@ -251,9 +263,11 @@ the updated matrix may still be invertible.
   - **Only the enumerated factorizations take the fast path.** The table above is the whole
     list. Iterative and matrix-free algorithms do not use the identity, though `mul!` means
     they can still consume the type as an operator.
-  - **The update is fixed once constructed.** Changing `U`, `V`, or `C` means building a new
-    `LowRankUpdatedMatrix` and assigning it to the cache. The base factorization is reused
-    across right-hand sides, not across different updates.
+  - **Assigning a new wrapper refactorizes `A`.** Changing `U`, `V`, or `C` by building a
+    new `LowRankUpdatedMatrix` and assigning it to the cache marks the cache stale, so the
+    next solve refactorizes the base matrix. When `A` is unchanged, call
+    [`update_lowrank!`](@ref) to keep that factorization and rebuild only `A⁻¹U` and the
+    capacitance factorization.
 
 ## Reference
 

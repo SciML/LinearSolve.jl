@@ -84,6 +84,9 @@ Because the setup is charged once and the per-solve cost is dominated by the exi
 factorization of `A`, the update is close to free across a sequence of right-hand sides.
 The [caching interface](@ref "Linear Solve with Caching Interface") applies unchanged:
 `LS.init` once, then assign `cache.b` and call `LS.solve!` for each new right-hand side.
+A new update with the same base matrix goes through [`update_lowrank!`](@ref), which keeps
+the factorization of `A`. Assigning a new `LowRankUpdatedMatrix` to `cache.A` marks the
+cache fresh and refactorizes `A`.
 
 ## Limits
 
@@ -112,4 +115,5 @@ themselves are documented on the
 
 ```@docs
 LowRankUpdatedMatrix
+update_lowrank!
 ```
